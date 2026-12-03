@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createLinkSupport } from './_link-support.js';
+import { createLinkSupport, makeRealSymlink } from './_link-support.js';
 
 const srcDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src');
 const load = (/** @type {string} */ rel) => import(pathToFileURL(path.join(srcDir, rel)).href);
@@ -465,7 +465,11 @@ try {
       {
         const linkRoot = tmp('home-symlink');
         const linkHome = path.join(linkRoot, 'home-link');
-        w18LinkReady = links.makeLink(fakeMdh, linkHome, 'dir');
+        // 用 junction 兜底：Windows 上目录 junction **不需要**管理员/开发者模式，而符号链接需要；
+        // 非 Windows 平台 type 被忽略（等同普通软链）。这样「realpath 同口径」在所有平台都有观测面，
+        // 不会因为 CI 建链权限差异让 batch98 ① 在 Windows 上静默逃逸。
+        w18LinkReady = makeRealSymlink(fakeMdh, linkHome, 'junction');
+        if (!w18LinkReady && links.supported()) w18LinkReady = links.makeLink(fakeMdh, linkHome, 'dir');
         if (w18LinkReady) {
           const prevMdh = process.env.MINGDAO_HOME;
           process.env.MINGDAO_HOME = linkHome; // deny 侧是链接路径，目标侧是 realpath —— 必须仍拒

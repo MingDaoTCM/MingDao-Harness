@@ -134,13 +134,15 @@ const yieldTick = () => new Promise((resolve) => setImmediate(resolve));
 
 let failed = 0;
 let aborted = false;
+/** @type {string[]} 失败批次名（用于最后的 GitHub 注解——日志下载需权限，注解匿名可读）。 */
+const failedBatches = [];
 for (const f of selected) {
   console.log(`\n=== ${f} ===`);
   const r = spawnSync(process.execPath, [path.join(dir, f)], {
     stdio: 'inherit',
     env: { ...process.env, MINGDAO_MUTATE_LOCK: String(process.pid) },
   });
-  if (r.status !== 0) failed += 1;
+  if (r.status !== 0) { failed += 1; failedBatches.push(f); }
   // 批次之间再查一次：子进程若被强杀（SIGKILL）会留下"补丁 + 标记"，这里当场自愈；
   // 若文件被第三方改过则停下来，绝不在未知状态上继续变异。
   const after = scanResidue({ root: path.join(dir, '..', '..'), mode: 'check' });
@@ -156,4 +158,8 @@ for (const f of selected) {
 lock.release();
 if (aborted) process.exit(1);
 console.log(`\n批次：${selected.length - failed}/${selected.length} 全中${selected.length !== files.length ? `（--changed 只跑了 ${selected.length}/${files.length}）` : ''}`);
+// v0.11.0（CI 实跑）：失败批次名打成 GitHub 注解。此前 CI 变异红时只能下载日志排查，而日志接口
+// 需要仓库权限（匿名 403）——Windows 腿这次红在变异步，只能靠猜是哪个批次。注解是匿名可读的
+// （RELEASE-CHECKLIST §1.1 早已用过同一手法），一次失败就能直接读到批次名。
+if (failed) console.log(`::error title=变异验证失败（${failed}/${selected.length} 批）::${failedBatches.join('、')}`);
 process.exit(failed ? 1 : 0);
