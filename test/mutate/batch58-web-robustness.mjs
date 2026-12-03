@@ -80,16 +80,18 @@ M.mutate({
 });
 
 // ⑥ 会话 claim 释放失效：finishChat 与 res.close 兜底都调它，把它改成 no-op 等价于整体漏放
+// v0.11.0：释放逻辑迁到 `web/chat-lifecycle.js#createSessionClaim().release()`（server.js 只留
+// `releaseSessionClaim = sessionClaim.release` 接线），锚点跟随到该模块。
 M.mutate({
   name: '⑥ 会话 claim 释放失效（finishChat / res.close 都放不掉）',
-  file: 'src/web/server.js',
-  from: `    releaseSessionClaim = () => {
-      if (sessionClaimReleased) return;
-      sessionClaimReleased = true;
-      for (const k of claimedKeys) busySessions.delete(k);
-      claimedKeys.clear();
-    };`,
-  to: `    releaseSessionClaim = () => {};`,
+  file: 'src/web/chat-lifecycle.js',
+  from: `    release: () => {
+      if (released) return;
+      released = true;
+      for (const k of claimed) busySessions.delete(k);
+      claimed.clear();
+    },`,
+  to: `    release: () => {},`,
   expect: ['会话 claim 必须释放'],
   run: SUITE,
 });
@@ -115,13 +117,20 @@ M.mutate({
 });
 
 // ⑧ 不置 failed：任务保持 running，prune 也删不掉
+//
+// v0.11.0 实测：这条变异**应用成功但测试仍绿**——重构把断连监听收进
+// `web/chat-lifecycle.js#attachClientDisconnect` 后，`finishChat` 里的 `res.end()` 会触发
+// `onClientClose`，它看到 entry 仍 running 就补一个 `entry.status = 'failed'`；于是 /api/tasks
+// 的终态照样 failed，"收尾自己没置终态"被兜底盖住了（不是等价变异，是**门禁看不出由谁决定终态**）。
+// 修法：断言加在"终态由 finishChat 自己写出"这一层——web-server.log 的 `chat 收尾 <taskId>
+// status=failed` 行（finishChat 在 res.end 之前同步写）。见 test/web-robustness.js 的 faultScenario。
 M.mutate({
   name: '⑧ finishChat 不置 failed（任务仍 running）',
   file: 'src/web/server.js',
   from: `        prefix = explicit ? String(cause.prefix ?? '') : '对话失败：';
         entry.status = 'failed';`,
   to: `        prefix = explicit ? String(cause.prefix ?? '') : '对话失败：';`,
-  expect: ['任务终态必须是 failed', 'running 必须归零'],
+  expect: ['任务终态必须是 failed', 'running 必须归零', 'finishChat 必须自己把任务收敛为 failed'],
   run: SUITE,
 });
 
@@ -136,12 +145,18 @@ M.mutate({
 });
 
 // ⑩ 路由层拿不到 finishChat：早期 await 抛出的意外异常（工作空间锁）失去最外层收尾入口
+//
+// 实测（v0.11.0）：删掉 entry.finish 后，早期异常虽被 misc.js 兜住并回了 SSE error，但**整个
+// finishChat 从没跑过**——5s 进度计时器没清、claim 没放、也没有 `chat 收尾` 日志行；而
+// /api/tasks 的 failed 由 `res.close` 断连兜底补出。旧 expect 只写 'running 必须归零'（兜底后
+// 照样满足）→ 实际先炸的是"计时器没清"，关键词对不上，**这条在重构前就已经是逃逸**（本轮实测）。
+// 现按门禁加固后的真实首炸点取关键词：`chat 收尾 … status=failed` 日志行缺失（finishChat 没跑）。
 M.mutate({
   name: '⑩ 删除路由层收尾入口 entry.finish（finishChat 不再覆盖早期异常）',
   file: 'src/web/server.js',
   from: '    entry.finish = finishChat; // 路由层最外层 try/catch/finally 的入口（见 routes/domains/misc.js）',
   to: '    // 变异：路由层拿不到收尾入口',
-  expect: ['running 必须归零'],
+  expect: ['finishChat 必须自己把任务收敛为 failed', 'finishChat 必须 clearInterval(progressTimer)', 'running 必须归零'],
   run: SUITE,
 });
 

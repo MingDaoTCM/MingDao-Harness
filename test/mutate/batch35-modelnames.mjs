@@ -93,11 +93,14 @@ M.mutate({
 });
 
 // ⑨ 路由默认值写死：WebUI 开启自动路由时又把具体版本号塞回 config.routing.planner
+// v0.11.0（安全审计 #8：内存 cfg 先改后写盘）：POST /api/config 改成"先在副本 draft 上算、
+// persist 成功后才 commit"，锚点从 `cfg.routing?.planner` 跟到 `draft.routing?.planner`
+// （"运行时从 API 名单解析官方名"的语义未变）。
 M.mutate({
   name: '⑨ 路由默认 planner 写死回具体版本号',
   file: 'src/web/routes/domains/config.js',
-  from: '          planner: cfg.routing?.planner || defaults.planner.model,',
-  to: "          planner: cfg.routing?.planner || 'deepseek-v4-pro',",
+  from: '          planner: draft.routing?.planner || defaults.planner.model,',
+  to: "          planner: draft.routing?.planner || 'deepseek-v4-pro',",
   expect: ['路由默认 planner 必须是 API 官方名'],
   run: SUITE,
 });

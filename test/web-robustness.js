@@ -334,6 +334,17 @@ try {
     const task = tasksResp.tasks.find((t) => t.message === message.slice(0, 40));
     assert.ok(task, `${sc.name}：任务应仍可在 /api/tasks 中查到（收尾不是删除）`);
     assert.equal(task.status, 'failed', `${sc.name}：任务终态必须是 failed`);
+    // v0.11.0（回合生命周期收进 web/chat-lifecycle.js 后的门禁加固）：
+    // 断连兜底 `onClientClose` 会在 `res.close` 时看到 entry 仍 running 就补一个 failed——于是
+    // 只断言 /api/tasks 的终态**抓不到**「finishChat 自己没置 failed」这条变异（变异把
+    // `entry.status = 'failed'` 删掉后 /api/tasks 照样 failed，实测逃逸）。终态到底由谁决定必须可验：
+    // finishChat 在 res.end 之前写 `chat 收尾 <taskId> status=…`（web-server.log），status 必须是 failed。
+    // 这是日志里真实出现的行（与 §145 读 web-server.log 同一口径），不是源码文本绊线。
+    const srvLog = fs.readFileSync(path.join(home, 'logs', 'web-server.log'), 'utf8');
+    assert.ok(
+      srvLog.includes(`chat 收尾 ${task.id} status=failed`),
+      `${sc.name}：finishChat 必须自己把任务收敛为 failed（不能留给 res.close 断连兜底）——实际日志尾部：${JSON.stringify(srvLog.split('\n').slice(-3))}`
+    );
     // 忙状态：true 一次、false 一次（重复收尾不得二次通知）
     assert.deepEqual(busyCalls, [true, false], `${sc.name}：onBusy 必须恰好 true→false（实际 ${JSON.stringify(busyCalls)}）`);
     // 5s 进度计时器必须被清

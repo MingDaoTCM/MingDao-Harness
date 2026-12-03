@@ -21,9 +21,11 @@ const SEC = (n) => () => M.section(n);
 
 // ── §144（§137 五处 + §93 一处，行为化）────────────────────────────────────
 M.mutate({
-  name: '① §93 忙锁不释放（删掉 claimedKeys 的 delete 循环）→ §144 第二轮被误判「忙」',
-  file: 'src/web/server.js',
-  from: '      for (const k of claimedKeys) busySessions.delete(k);\n',
+  name: '① §93 忙锁不释放（删掉 claimed 的 delete 循环）→ §144 第二轮被误判「忙」',
+  // v0.11.0：释放逻辑迁到 `web/chat-lifecycle.js#createSessionClaim().release()`（§144 仍是
+  // 真起 Web 服务驱动"同一会话第二轮立即发起"的那条行为断言）。
+  file: 'src/web/chat-lifecycle.js',
+  from: '      for (const k of claimed) busySessions.delete(k);\n',
   to: '      // 变异：不释放占用的键\n',
   expect: ['忙锁释放不彻底'],
   run: SEC('144'),

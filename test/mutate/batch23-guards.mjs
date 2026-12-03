@@ -12,12 +12,15 @@ const M = makeMutator();
 const SEC = (n) => () => M.section(n);
 
 // ── ①§93 忙锁键随会话改名迁移（加固：行尾归一化 + 标注绊线）──
+// v0.11.0：claim 的生命周期收进 `web/chat-lifecycle.js#createSessionClaim`，server.js 只留接线
+// （`sessionClaim.claim(session.file)`）。§93 的文本绊线已随之改为检查这一行（见 HEAD 的 smoke 提交），
+// 故变异锚点跟到同一行。
 M.mutate({
-  name: '① §93 会话改名后不迁移忙锁键（删掉 claimSessionKey 调用）',
+  name: '① §93 会话改名后不迁移忙锁键（删掉 sessionClaim.claim 调用）',
   file: 'src/web/server.js',
-  from: '              claimSessionKey(session.file); // 忙锁键同步迁移，否则新文件名发起的回合不会被判「忙」\n',
+  from: '              sessionClaim.claim(session.file); // 忙锁键同步迁移，否则新文件名发起的回合不会被判「忙」\n',
   to: '',
-  expect: ['会话改名后必须调用 claimSessionKey(session.file)'],
+  expect: ['会话改名后必须调用 sessionClaim.claim(session.file)'],
   run: SEC('93'),
 });
 
