@@ -73,7 +73,7 @@ M.mutate({
 M.mutate({
   name: '⑤b 全失败结论被当成 inconclusive（按成功 TTL 缓存）',
   file: 'src/model-discovery.js',
-  from: "      info.state = 'unreachable';\n      info.reason = f.kind;",
+  from: "      // 这里显式覆盖，否则\"连上了但全失败\"会被按成功 TTL 缓存 10 分钟。\n      info.state = 'unreachable';\n      info.reason = f.kind;",
   to: '      info.reason = f.kind; // 变异：全失败不覆盖 state',
   expect: ['每一次尝试都失败'],
   run: HARDENING,
