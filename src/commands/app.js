@@ -22,6 +22,7 @@ import { resolveProviderConfig } from '../providers/index.js';
 import {
   APP_DEFAULT_MODEL,
   TTS_SAMPLE_RATE,
+  apiRoot,
   streamAppChat,
   uploadAppFile,
   transcribeAudio,
@@ -143,17 +144,23 @@ export function blockTypeForFile(filename) {
 }
 
 /**
- * 把 OpenAI 兼容的 baseUrl 还原成应用接口的 API 根。
+ * 把 OpenAI 兼容的 baseUrl 还原成应用接口的 API 根（CLI 侧入口）。
+ *
+ * **单一来源**：规则必须与 `deepseek-app.js#apiRoot()` 完全一致——那里是真正拼
+ * `{root}/anthropic/v1/messages` 的地方。此前这里自己实现了一遍「先剥尾部 `/v1`」，
+ * 于是 `https://api.deepseek.com/anthropic/v1` 被先剥成 `.../anthropic`，apiRoot 再也认不出
+ * anthropic 前缀，最终拼成 `/anthropic/anthropic/v1/messages`（404；审计 P2 PoC）。
+ * 现在只做委托：两处规则永远同步，新增写法只改 apiRoot 一处即可。
  *
  * 为什么必须做：`models.js` 里 DeepSeek 预设的 baseUrl 是 `https://api.deepseek.com/v1`
  * （OpenAI 兼容层在其后拼 `/chat/completions`），而应用接口的路径是
  * `{root}/anthropic/v1/messages` 与 `{root}/v1/tools/asr`——直接拿带 `/v1` 的 baseUrl 会拼成
- * `/v1/anthropic/v1/messages`（404）。所以这里去掉末尾的 `/v1`。
+ * `/v1/anthropic/v1/messages`（404）。
  * @param {string} baseUrl
  * @returns {string}
  */
 export function normalizeAppBaseUrl(baseUrl) {
-  return String(baseUrl || '').trim().replace(/\/+$/, '').replace(/\/v1$/i, '').replace(/\/+$/, '');
+  return apiRoot(baseUrl);
 }
 
 /**
@@ -624,14 +631,18 @@ export async function handleApp(cmd, args, overrides = {}) {
   /**
    * 用量入账（cache-stats）：应用接口的 usage 是 Anthropic 字段，先归一成 prompt/completion。
    * **记账失败只 warn**——不得吞掉已经产出的回答，也不得把成功改成失败。
+   *
+   * 审计 P1（v0.11.0 patch）：`usage == null`（服务端没回用量）此前直接 return，这次真实调用
+   * 在账本里**完全不存在**——日费用护栏既看不到金额也看不到「用量未知」信号（静默失明）。
+   * 现在照样落一条记录：`usageUnknown: true`（cachestats 支持该字段，todayCost 会汇总成
+   * 「今日 N 次用量未知」），金额记 null——「未知 ≠ 0」，绝不假装没花钱。
    * @param {any} usage
    * @param {number} requestStartAt
    */
   const recordCostUsage = (usage, requestStartAt) => {
     const normalized = appUsageToCost(usage);
-    if (!normalized) return;
     try {
-      const written = recordUsageFn(model, normalized, { requestStartAt });
+      const written = recordUsageFn(model, normalized || {}, { requestStartAt, ...(normalized ? {} : { usageUnknown: true }) });
       if (written && written.ok === false) {
         console.warn(`[MingDao] 应用模式用量记账失败（不影响输出）：${written.error || '未知原因'}`);
       }

@@ -41,6 +41,9 @@ const SUITES = [
   ['permission-hardening', 'node', ['test/permission-hardening.js']],
   // v0.11.0 patch（审计 Agent/工具域 P2）：bash 超时 ok:false / glob 扫描截断必须可见
   ['tools-hardening', 'node', ['test/tools-hardening.js']],
+  // v0.11.0 patch（审计 Provider / 应用协议 / CLI）：usage 合并 / badFrames→truncated / sawFrame 字节 /
+  // 预检 inconclusive / apiRoot 单一来源 / 退出码 / 命令层净化 / jsonMode 静默 / sync EOF / parseAt 范围
+  ['provider-cli-hardening', 'node', ['test/provider-cli-hardening.js']],
   // v0.10.1 遗留安全批（v0.8.1 审计 H-1/H-2/H-3 + 自审 H-10）：提权型包装器前缀、软 deny 大小写与
   // cmd /c 归一化、bash 沙箱降级用户可见披露、/api/chat 无令牌不得用请求体提权到 auto
   ['permissions-batch93', 'node', ['test/permissions-batch93.js']],
@@ -60,6 +63,8 @@ const SUITES = [
   ['request-path-locks', 'node', ['test/request-path-locks.js']],
   // v0.10.1（报告2 M-07）：写配置失败必须 500 + ok:false（磁盘满/只读不得报成功）
   ['config-save-failure', 'node', ['test/config-save-failure.js']],
+  // v0.11.0（安全审计 #4）：hook 崩溃/不存在/非 0 退出且无输出必须 fail-closed（block），不得 approve
+  ['hooks-hardening', 'node', ['test/hooks-hardening.js']],
   // v0.7.0 §1.2：覆盖率口径（最内层区间计数；三口径 + ratchet）
   ['coverage-metric', 'node', ['test/coverage-metric.js']],
   // v0.7.0 §1.2：补盲——sync 状态增量 / Pack 能力与版本 / 路径围栏（此前 0 条变异）

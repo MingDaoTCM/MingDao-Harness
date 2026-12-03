@@ -588,7 +588,10 @@ async function main() {
         if (hint) io.print(style(hint, C.yellow));
       }
       try {
-        await finalizeSession({ cfg, provider, model: titleModel(cfg, modelName), home, workingDir, messages, turns: 1, lastText: res.text || '' });
+        // v0.11.0 patch（审计 P1）：会话收尾走调用方的 io（净化后的出口），并把 jsonMode 传下去——
+        // 此前 `--format json` 时项目记忆提示会直接 console.log 到 stdout，把唯一一行 JSON 污染成
+        // 不可解析（审计 PoC：stdout 前后夹着「📝 项目记忆…」）。jsonMode 下必须完全静默。
+        await finalizeSession({ cfg, provider, model: titleModel(cfg, modelName), home, workingDir, messages, turns: 1, lastText: res.text || '', io, jsonMode });
       } catch {}
       try {
         await maybeAutoSync();
@@ -609,12 +612,14 @@ async function main() {
           })
         );
         recordUsage(res.perf?.usedModel || modelName, res.usage, /** @type {any} */ (res.perf));
-        process.exitCode = res.truncated || res.aborted ? 1 : 0;
+        // 审计 P1（v0.11.0 patch）：跑满步数（capHit）/被中断（aborted）与截断一样是**非正常收尾**，
+        // 必须计入退出码（此前 json 只算 truncated/aborted，文本模式连 aborted 都不算 → 脚本看到 0）。
+        process.exitCode = res.truncated || res.capHit || res.aborted ? 1 : 0;
       } else {
         io.printUsageLine({ modelName, usage: res.usage, durationMs: res.durationMs });
         if (res.aborted) io.print(style('（已中断）', C.dim));
         recordUsage(res.perf?.usedModel || modelName, res.usage, /** @type {any} */ (res.perf));
-        process.exitCode = res.truncated ? 1 : 0;
+        process.exitCode = res.truncated || res.capHit || res.aborted ? 1 : 0;
       }
     } catch (/** @type {any} */ err) {
       if (jsonMode) {

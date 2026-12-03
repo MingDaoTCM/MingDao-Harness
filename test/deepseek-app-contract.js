@@ -15,6 +15,9 @@
 //
 // **口径声明**：这些断言描述**目标行为**，不是当前实现的反向特征测试——基线出现失败是缺陷探针，
 // 修实现让它变绿，不许改断言迁就实现（移植时逐条保留原断言，未按仓库风格改写口径）。
+// v0.11.0 patch 例外（审计 P0，**纠正错误期望，不是放宽**）：DS-03 原断言 `usage==={output_tokens:1}`
+// 把「message_delta 整体覆盖 message_start 的 input/cache」这个 bug 钉成了期望；官方用法是两事件
+// 拆分下发，正确形状必须是合并结果。详见 DS-03 注释与提交信息。
 // 所有网络均为假 fetch；全局网络护栏会拦截任何未注入的真实请求。
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -197,7 +200,13 @@ test('DS-03 阳性对照：任意分块与多字节字符的完整 SSE 必须成
   assert.equal(result.ok, true);
   assert.equal(result.text, '完整回答');
   assert.equal(result.stopReason, 'end_turn');
-  assert.deepEqual(result.usage, { output_tokens: 1 });
+  // v0.11.0 patch（审计 P0）：**纠正错误期望，不是放宽**。官方流把 usage 拆在两个事件里：
+  // message_start.message.usage = { input_tokens }，message_delta.usage = { output_tokens }。
+  // 本夹具同时下发了这两个事件，正确结果只能是**合并后**的 { input_tokens:1, output_tokens:1 }。
+  // 原断言（只等于 { output_tokens:1 }）等于把「message_delta 整体覆盖 input/cache」这个 bug
+  // 钉成期望——应用模式账本 prompt=0、日费用护栏恒放行正是它导致的（PoC：input=12000/cache=10000
+  // + output=500 → 换算后 prompt=0）。修实现后此处必须改成合并形状，否则契约套件本身就是缺陷。
+  assert.deepEqual(result.usage, { input_tokens: 1, output_tokens: 1 });
 });
 
 test('DS-04 同一 SSE 事件的多个 data 行必须合并后解析', async () => {

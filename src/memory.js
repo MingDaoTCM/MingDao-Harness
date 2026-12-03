@@ -15,6 +15,9 @@ import { tokenize } from './session-index.js';
 // 复核建议：后续把本文件的同步临界区正式登记进清单，或把 /memory 路径迁到异步版。
 import { atomicWriteFileSync, appendFilePrivateSync, atomicWritePrivateSync, withFileLockSync as lockFileSync, withFileLock } from './atomic-write.js';
 import { recordAuxUsageAsync } from './cachestats.js';
+// v0.11.0 patch（审计 P1）：项目记忆提示必须走调用方的 io（jsonMode 静默）；没有 io 的调用方
+// （WebUI 会话收尾）回退到**净化后**的 stdout——记忆条目来自模型输出，属于外部内容。
+import { sanitizeKeepingSgr } from './ui.js';
 
 export function memoryFile() {
   return path.join(mingdaoHome(), 'AGENTS.md');
@@ -511,7 +514,13 @@ export async function extractAndAppendProjectMemory(/** @type {any} */ { cfg, pr
 }
 
 // 会话收尾：写日志 + 自动记忆（turns 太少的一次性会话只记日志不提取）
-export async function finalizeSession(/** @type {any} */ { cfg, provider, model, home, workingDir, messages, turns, lastText }) {
+//
+// v0.11.0 patch（审计 P1）：新增 `io` / `jsonMode`——
+//   · CLI/REPL 传入自己的 io，项目记忆提示走 `io.print`（已带 sanitizeKeepingSgr）；
+//   · `--format json` 时必须**完全静默**：stdout 只能有唯一一行 JSON（此前提示先落到 stdout，
+//     下游 JSON.parse 直接失败）；
+//   · 没有 io 的调用方（WebUI 收尾）回退到净化后的 console.log（记忆条目是模型产出，不能原样直通）。
+export async function finalizeSession(/** @type {any} */ { cfg, provider, model, home, workingDir, messages, turns, lastText, io = null, jsonMode = false }) {
   const firstUser = messages.find((/** @type {any} */ m) => m.role === 'user')?.content || '';
   try {
     // v0.3.1 P1-3 修复：journal 归属信息——优先工作空间名，回退目录 basename（不再恒 null）
@@ -546,14 +555,18 @@ export async function finalizeSession(/** @type {any} */ { cfg, provider, model,
   const hadToolWork = messages.some((/** @type {any} */ m) => m.role === 'tool');
   if (workingDir && (hadToolWork || turns >= 2)) {
     const mem = await extractAndAppendProjectMemory({ cfg, provider, model, messages, workingDir });
-    if (mem.written) {
+    if (mem.written && !jsonMode) {
       // 让用户看得见自动记忆写了什么（可据此发现被注入的指令）
+      const print = (/** @type {string} */ line) => {
+        if (io && typeof io.print === 'function') io.print(line); // io.print 自带 sanitizeKeepingSgr
+        else console.log(sanitizeKeepingSgr(line));
+      };
       try {
         const preview = mem.lines.slice(0, 2).map((/** @type {string} */ l) => '   · ' + String(l).slice(0, 70));
-        console.log(`📝 项目记忆：本次自动写入 ${mem.written} 条 → ${mem.file}`);
-        for (const l of preview) console.log(l);
-        if (mem.lines.length > preview.length) console.log(`   · …（共 ${mem.lines.length} 条）`);
-        console.log('   （直接编辑该文件即可增删；关闭自动记忆：config.autoProjectMemory=false）');
+        print(`📝 项目记忆：本次自动写入 ${mem.written} 条 → ${mem.file}`);
+        for (const l of preview) print(l);
+        if (mem.lines.length > preview.length) print(`   · …（共 ${mem.lines.length} 条）`);
+        print('   （直接编辑该文件即可增删；关闭自动记忆：config.autoProjectMemory=false）');
       } catch {}
     }
   }

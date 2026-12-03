@@ -6,6 +6,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { listPacks, loadPack, loadPackStatic, validateManifest, coreVersionOf, SUPPORTED_PACK_API, CONSTRAINT_KINDS, packedDirsForHelp, packTrustState, trustPack, untrustPack } from '../packs.js';
 import { loadConfig } from '../config.js';
+import { sanitizeKeepingSgr } from '../ui.js';
+
+// 输出净化（审计 P1，v0.11.0 patch）：命令层要打印的外部内容（模型输出/文件名/远端索引/账本/
+// 同步日志/任务正文）不得原样直通终端——OSC 52 可写剪贴板、OSC 0 可改窗口标题、CSI 可清屏伪造界面。
+// 统一走 ui.js 的 sanitizeKeepingSgr（只放行 SGR 颜色），非字符串参数原样交给 console.log。
+const safeLog = (/** @type {any} */ ...args) => console.log(...args.map((/** @type {any} */ a) => (typeof a === 'string' ? sanitizeKeepingSgr(a) : a)));
 
 const HELP = `用法：
   mingdao pack list                 已发现的 Pack（名/版本/来源/兼容状态）
@@ -31,7 +37,7 @@ export async function handlePack(cmd, args) {
   const sub = String(args[0] || '').trim();
 
   if (!sub || sub === 'help' || sub === '--help') {
-    console.log(HELP);
+    safeLog(HELP);
     return true;
   }
 
@@ -40,12 +46,12 @@ export async function handlePack(cmd, args) {
     // 用户按文档在 config.json 里声明了目录，`mingdao pack list` 却看不见它（info 同病）。
     const found = listPacks(loadConfig() || {}, process.cwd());
     if (!found.length) {
-      console.log('未发现任何 Pack。');
-      console.log(`放置位置（三级遮蔽）：<项目>/.mingdao/packs/ > ${packedDirsForHelp()} > 内置 packs/`);
-      console.log('或运行 mingdao pack new <名字> 生成脚手架。');
+      safeLog('未发现任何 Pack。');
+      safeLog(`放置位置（三级遮蔽）：<项目>/.mingdao/packs/ > ${packedDirsForHelp()} > 内置 packs/`);
+      safeLog('或运行 mingdao pack new <名字> 生成脚手架。');
       return true;
     }
-    console.log(`共 ${found.length} 个 Pack（内核 ${coreVersionOf()}）：`);
+    safeLog(`共 ${found.length} 个 Pack（内核 ${coreVersionOf()}）：`);
     for (const p of found) {
       // 未信任的项目级 Pack 会被 mountPacks 跳过——列表里必须**看得出来**，
       // 否则用户会以为它生效了（这正是原缺陷「静默」的另一半）。
@@ -54,8 +60,8 @@ export async function handlePack(cmd, args) {
         : p.error
           ? `❌ ${p.error}`
           : `✅ apiVersion ${p.apiVersion}`;
-      console.log(`  ${p.name}${p.displayName ? '（' + p.displayName + '）' : ''} v${p.version || '?'} · 来源 ${p.source} · ${status}`);
-      console.log(`      ${p.dir}`);
+      safeLog(`  ${p.name}${p.displayName ? '（' + p.displayName + '）' : ''} v${p.version || '?'} · 来源 ${p.source} · ${status}`);
+      safeLog(`      ${p.dir}`);
     }
     return true;
   }
@@ -63,7 +69,7 @@ export async function handlePack(cmd, args) {
   if (sub === 'trust' || sub === 'untrust') {
     const dir = String(args[1] || '').trim();
     if (!dir) {
-      console.log(`[错误] 用法：mingdao pack ${sub} <项目目录>（会作用于该目录下的 .mingdao/packs）`);
+      safeLog(`[错误] 用法：mingdao pack ${sub} <项目目录>（会作用于该目录下的 .mingdao/packs）`);
       process.exitCode = 1;
       return true;
     }
@@ -71,52 +77,52 @@ export async function handlePack(cmd, args) {
     const abs = path.resolve(dir);
     const root = path.basename(abs) === 'packs' && path.basename(path.dirname(abs)) === '.mingdao' ? abs : path.join(abs, '.mingdao', 'packs');
     if (!fs.existsSync(root)) {
-      console.log(`[错误] 未找到 Pack 目录：${root}`);
-      console.log('        该目录不存在时无需信任（没有项目级 Pack 会被加载）。');
+      safeLog(`[错误] 未找到 Pack 目录：${root}`);
+      safeLog('        该目录不存在时无需信任（没有项目级 Pack 会被加载）。');
       process.exitCode = 1;
       return true;
     }
     if (sub === 'untrust') {
       const r = untrustPack(root);
       if (r.error) {
-        console.log(`[错误] ${r.error}`);
+        safeLog(`[错误] ${r.error}`);
         process.exitCode = 1;
         return true;
       }
-      console.log(`✓ 已撤销信任：${r.dir}（该项目的 Pack 不再挂载）`);
+      safeLog(`✓ 已撤销信任：${r.dir}（该项目的 Pack 不再挂载）`);
       return true;
     }
     const st = packTrustState(root);
     const r = trustPack(root);
     if (r.error) {
-      console.log(`[错误] ${r.error}`);
+      safeLog(`[错误] ${r.error}`);
       process.exitCode = 1;
       return true;
     }
-    console.log(`✓ 已信任项目级 Pack 目录：${r.dir}`);
-    console.log(`  内容指纹 ${String(r.sha256 || '').slice(0, 16)}…${st.reason === 'changed' ? '（与上次信任时不同，已更新为当前内容）' : ''}`);
-    console.log('  ⚠ 该目录下的 pack.mjs 会以完整 Node 权限在本进程内执行——只信任你自己审过的代码。');
-    console.log('  指纹变化后信任自动失效，需要重新执行本命令。');
+    safeLog(`✓ 已信任项目级 Pack 目录：${r.dir}`);
+    safeLog(`  内容指纹 ${String(r.sha256 || '').slice(0, 16)}…${st.reason === 'changed' ? '（与上次信任时不同，已更新为当前内容）' : ''}`);
+    safeLog('  ⚠ 该目录下的 pack.mjs 会以完整 Node 权限在本进程内执行——只信任你自己审过的代码。');
+    safeLog('  指纹变化后信任自动失效，需要重新执行本命令。');
     return true;
   }
 
   if (sub === 'verify') {
     const dir = String(args[1] || '').trim();
     if (!dir) {
-      console.log('[错误] 用法：mingdao pack verify <目录>');
+      safeLog('[错误] 用法：mingdao pack verify <目录>');
       process.exitCode = 1;
       return true;
     }
     const abs = path.resolve(dir);
     if (!fs.existsSync(abs)) {
-      console.log(`[错误] 目录不存在：${abs}`);
+      safeLog(`[错误] 目录不存在：${abs}`);
       process.exitCode = 1;
       return true;
     }
     // 静态校验优先（不 import 代码）——把可操作的错误一次性列全
     const mf = path.join(abs, 'pack.json');
     if (!fs.existsSync(mf)) {
-      console.log(`[错误] 缺少 pack.json（${abs}）`);
+      safeLog(`[错误] 缺少 pack.json（${abs}）`);
       process.exitCode = 1;
       return true;
     }
@@ -124,14 +130,14 @@ export async function handlePack(cmd, args) {
     try {
       manifest = JSON.parse(fs.readFileSync(mf, 'utf8'));
     } catch (/** @type {any} */ err) {
-      console.log(`[错误] pack.json 解析失败：${err?.message || err}`);
+      safeLog(`[错误] pack.json 解析失败：${err?.message || err}`);
       process.exitCode = 1;
       return true;
     }
     const v = validateManifest(manifest);
     if (!v.ok) {
-      console.log(`[失败] ${manifest?.name || path.basename(abs)} 的 manifest 校验未通过：`);
-      v.errors.forEach((/** @type {any} */ e, /** @type {number} */ i) => console.log(`  ${i + 1}. ${e}`));
+      safeLog(`[失败] ${manifest?.name || path.basename(abs)} 的 manifest 校验未通过：`);
+      v.errors.forEach((/** @type {any} */ e, /** @type {number} */ i) => safeLog(`  ${i + 1}. ${e}`));
       process.exitCode = 1;
       return true;
     }
@@ -140,35 +146,35 @@ export async function handlePack(cmd, args) {
     if (!runtime) {
       const st2 = loadPackStatic(abs);
       if (!st2.ok) {
-        console.log(`[失败] ${manifest.name} 静态校验未通过：`);
-        st2.errors.forEach((/** @type {any} */ e, /** @type {number} */ i) => console.log(`  ${i + 1}. ${e}`));
+        safeLog(`[失败] ${manifest.name} 静态校验未通过：`);
+        st2.errors.forEach((/** @type {any} */ e, /** @type {number} */ i) => safeLog(`  ${i + 1}. ${e}`));
         process.exitCode = 1;
         return true;
       }
-      console.log(`[通过·静态] ${manifest.name} v${manifest.version}（apiVersion ${manifest.apiVersion}，内核窗口 ${manifest.engines?.mingdao}）`);
-      console.log('  已校验：manifest 字段 / 兼容窗口 / 声明文件齐全 / pack.mjs 存在性。**未执行 Pack 代码。**');
-      console.log('  约束与提示词段的合法性由代码在装载时产出，静态阶段无法校验；需要时请加 --runtime（会执行代码）。');
+      safeLog(`[通过·静态] ${manifest.name} v${manifest.version}（apiVersion ${manifest.apiVersion}，内核窗口 ${manifest.engines?.mingdao}）`);
+      safeLog('  已校验：manifest 字段 / 兼容窗口 / 声明文件齐全 / pack.mjs 存在性。**未执行 Pack 代码。**');
+      safeLog('  约束与提示词段的合法性由代码在装载时产出，静态阶段无法校验；需要时请加 --runtime（会执行代码）。');
       return true;
     }
-    console.log('  ⚠ --runtime：即将 import pack.mjs——它会在**本进程内以完整 Node 权限执行**。');
+    safeLog('  ⚠ --runtime：即将 import pack.mjs——它会在**本进程内以完整 Node 权限执行**。');
     const res = await loadPack(abs);
     if (!res.ok) {
-      console.log(`[失败] ${manifest.name} 加载校验未通过：`);
-      res.errors.forEach((/** @type {any} */ e, /** @type {number} */ i) => console.log(`  ${i + 1}. ${e}`));
+      safeLog(`[失败] ${manifest.name} 加载校验未通过：`);
+      res.errors.forEach((/** @type {any} */ e, /** @type {number} */ i) => safeLog(`  ${i + 1}. ${e}`));
       process.exitCode = 1;
       return true;
     }
     const c = res.contributions;
-    console.log(`[通过·运行时] ${manifest.name} v${manifest.version}（apiVersion ${manifest.apiVersion}，内核窗口 ${manifest.engines?.mingdao}）`);
-    console.log(`  工具 ${Array.isArray(c.tools) ? c.tools.length : 0} 个 · 约束 ${Array.isArray(c.constraints) ? c.constraints.length : 0} 条 · 提示词段 ${Array.isArray(c.promptSections) ? c.promptSections.length : 0} 段`);
-    for (const w of Array.isArray(res.warnings) ? res.warnings : []) console.log(`  ⚠ ${w}`);
+    safeLog(`[通过·运行时] ${manifest.name} v${manifest.version}（apiVersion ${manifest.apiVersion}，内核窗口 ${manifest.engines?.mingdao}）`);
+    safeLog(`  工具 ${Array.isArray(c.tools) ? c.tools.length : 0} 个 · 约束 ${Array.isArray(c.constraints) ? c.constraints.length : 0} 条 · 提示词段 ${Array.isArray(c.promptSections) ? c.promptSections.length : 0} 段`);
+    for (const w of Array.isArray(res.warnings) ? res.warnings : []) safeLog(`  ⚠ ${w}`);
     return true;
   }
 
   if (sub === 'new') {
     const name = String(args[1] || '').trim();
     if (!/^[a-z0-9][a-z0-9-]{1,31}$/.test(name)) {
-      console.log('[错误] 用法：mingdao pack new <名字>（小写字母/数字/连字符，2–32 位）');
+      safeLog('[错误] 用法：mingdao pack new <名字>（小写字母/数字/连字符，2–32 位）');
       process.exitCode = 1;
       return true;
     }
@@ -178,7 +184,7 @@ export async function handlePack(cmd, args) {
     // 并在下一步提示里给出 trust 命令（项目级必须显式信任才挂载）。
     const dir = path.resolve(process.cwd(), '.mingdao', 'packs', name);
     if (fs.existsSync(dir)) {
-      console.log(`[错误] 目录已存在：${dir}`);
+      safeLog(`[错误] 目录已存在：${dir}`);
       process.exitCode = 1;
       return true;
     }
@@ -229,11 +235,11 @@ export function createPack(ctx) {
 }
 `
     );
-    console.log(`✓ 已生成脚手架：${dir}`);
-    console.log('下一步：');
-    console.log(`  1. 编辑 ${path.join(dir, 'pack.json')}（描述/权限）与 pack.mjs（工具/约束）`);
-    console.log(`  2. mingdao pack trust ${path.dirname(path.dirname(dir))}   # 项目级 Pack 必须显式信任才会挂载`);
-    console.log(`  2. mingdao pack verify ${dir}`);
+    safeLog(`✓ 已生成脚手架：${dir}`);
+    safeLog('下一步：');
+    safeLog(`  1. 编辑 ${path.join(dir, 'pack.json')}（描述/权限）与 pack.mjs（工具/约束）`);
+    safeLog(`  2. mingdao pack trust ${path.dirname(path.dirname(dir))}   # 项目级 Pack 必须显式信任才会挂载`);
+    safeLog(`  2. mingdao pack verify ${dir}`);
     return true;
   }
 
@@ -241,12 +247,12 @@ export function createPack(ctx) {
     const name = String(args[1] || '').trim();
     const found = listPacks(loadConfig() || {}, process.cwd()).find((p) => p.name === name);
     if (!found) {
-      console.log(`[错误] 未发现 Pack "${name}"。可用：mingdao pack list`);
+      safeLog(`[错误] 未发现 Pack "${name}"。可用：mingdao pack list`);
       process.exitCode = 1;
       return true;
     }
     if (found.error) {
-      console.log(`[错误] ${name} 校验未通过：${found.error}`);
+      safeLog(`[错误] ${name} 校验未通过：${found.error}`);
       process.exitCode = 1;
       return true;
     }
@@ -258,27 +264,27 @@ export function createPack(ctx) {
     // 与 `pack verify` 同口径：默认不执行代码，要执行必须显式确认（先 trust）。
     if (found.gate) {
       const root = found.gateDir || found.dir;
-      console.log(`[错误] ${name} 未信任，拒绝加载（不执行其代码）。`);
-      console.log(`  原因：项目内的 pack.mjs 会以**完整 Node 权限在本进程内执行**，不受 permission 模式约束。`);
-      console.log(`  ${found.gate === 'changed' ? '该目录内容在信任后发生过变化，需重新确认。' : '确认这个目录是你信任的代码后，执行：'}`);
-      console.log(`    mingdao pack trust ${root}`);
+      safeLog(`[错误] ${name} 未信任，拒绝加载（不执行其代码）。`);
+      safeLog(`  原因：项目内的 pack.mjs 会以**完整 Node 权限在本进程内执行**，不受 permission 模式约束。`);
+      safeLog(`  ${found.gate === 'changed' ? '该目录内容在信任后发生过变化，需重新确认。' : '确认这个目录是你信任的代码后，执行：'}`);
+      safeLog(`    mingdao pack trust ${root}`);
       process.exitCode = 1;
       return true;
     }
     const res = await loadPack(found.dir);
     if (!res.ok) {
-      console.log(`[错误] ${name} 加载失败：${res.errors.join('；')}`);
+      safeLog(`[错误] ${name} 加载失败：${res.errors.join('；')}`);
       process.exitCode = 1;
       return true;
     }
     const c = res.contributions;
-    console.log(`${found.name}${found.displayName ? '（' + found.displayName + '）' : ''} v${res.manifest.version}`);
-    console.log(`  来源     ${found.source} · ${found.dir}`);
-    console.log(`  兼容     apiVersion ${res.manifest.apiVersion} · engines.mingdao ${res.manifest.engines?.mingdao}`);
-    console.log(`  描述     ${res.manifest.description || '（无）'}`);
-    console.log(`  工具     ${(Array.isArray(c.tools) ? c.tools : []).map((/** @type {any} */ t) => `pack__${found.name}__${t.name}`).join(', ') || '（无）'}`);
-    console.log(`  约束     ${(Array.isArray(c.constraints) ? c.constraints : []).map((/** @type {any} */ x) => `${x.id}(${x.kind})`).join(', ') || '（无）'}`);
-    console.log(`  提示词段 ${(Array.isArray(c.promptSections) ? c.promptSections : []).map((/** @type {any} */ s) => s.id).join(', ') || '（无）'}`);
+    safeLog(`${found.name}${found.displayName ? '（' + found.displayName + '）' : ''} v${res.manifest.version}`);
+    safeLog(`  来源     ${found.source} · ${found.dir}`);
+    safeLog(`  兼容     apiVersion ${res.manifest.apiVersion} · engines.mingdao ${res.manifest.engines?.mingdao}`);
+    safeLog(`  描述     ${res.manifest.description || '（无）'}`);
+    safeLog(`  工具     ${(Array.isArray(c.tools) ? c.tools : []).map((/** @type {any} */ t) => `pack__${found.name}__${t.name}`).join(', ') || '（无）'}`);
+    safeLog(`  约束     ${(Array.isArray(c.constraints) ? c.constraints : []).map((/** @type {any} */ x) => `${x.id}(${x.kind})`).join(', ') || '（无）'}`);
+    safeLog(`  提示词段 ${(Array.isArray(c.promptSections) ? c.promptSections : []).map((/** @type {any} */ s) => s.id).join(', ') || '（无）'}`);
     return true;
   }
 

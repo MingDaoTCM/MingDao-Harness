@@ -198,6 +198,9 @@ function virtualBytes(/** @type {number} */ byteLength) {
   assert.equal(normalizeAppBaseUrl('https://api.deepseek.com/v1/'), 'https://api.deepseek.com');
   assert.equal(normalizeAppBaseUrl('  https://api.deepseek.com  '), 'https://api.deepseek.com');
   assert.equal(normalizeAppBaseUrl('https://gw.example.com/openai/v1'), 'https://gw.example.com/openai');
+  // v0.11.0 patch（审计 P2）：.../anthropic/v1 必须归到根，不能再剥成 .../anthropic（否则
+  // deepseek-app.apiRoot 会拼出 /anthropic/anthropic/v1/messages）。CLI 已改为复用 apiRoot()。
+  assert.equal(normalizeAppBaseUrl('https://api.deepseek.com/anthropic/v1'), 'https://api.deepseek.com');
   assert.equal(normalizeAppBaseUrl(''), '');
   ok('⑦ baseUrl 归一化：剥掉 OpenAI 兼容层的 /v1（否则应用端点 404）');
 }

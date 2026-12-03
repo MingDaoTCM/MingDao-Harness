@@ -14214,7 +14214,9 @@ process.exit(0);
       assert.ok((p.toolCallInconclusive || 0) >= 1, '不可判定的样本数必须如实记录');
       assert.ok(/未能判定/.test(p.note) && /max_tokens/.test(p.note), `必须说明"未能判定"及其原因（被 max_tokens 截断），实际：${p.note}`);
       assert.ok(/不要.*据此判定/.test(p.note), '必须明确"不要据此判定不支持工具调用"（真机上这条误判会直接把可用端点否掉）');
-      assert.equal(p.state, 'unreachable', '工具调用不可判定时，粗三态不得谎报 ok-tools');
+      // v0.11.0 patch（审计 P2）：已连通但样本不可判定必须单列 'inconclusive'，不能写成 'unreachable'——
+      // 后者是"没打通"，只缓存 60s；把"已连通"的结论塞进 unreachable 会让它每分钟失效、每回合重探。
+      assert.equal(p.state, 'inconclusive', '工具调用不可判定时，粗态必须是 inconclusive（既不得谎报 ok-tools，也不得说成 unreachable）');
     }
     // ⑩-4 不可达（连接被拒）——8081/8082 当时的形态
     {

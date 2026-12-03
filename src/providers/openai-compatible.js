@@ -319,6 +319,11 @@ export async function parseStream(/** @type {any} */ body, /** @type {any} */ on
         break;
       }
       buf += decoder.decode(value, { stream: true });
+      // v0.11.0 patch（审计 P2）：**收到字节即视为「上游已受理」**，不能只在完整行（含 `\n`）被
+      // 消费后才回调。否则末帧不带换行就断流（网关在尾部 ECONNRESET）时，上层 sawFrame 仍为 false，
+      // 会把「上游已产出并可能已计费的一帧」误判成「未收帧」→ 重发**非幂等 POST**（重复计费）。
+      // 该回调只刷新上层「活着」判据（首 token/流式空闲），不代表整帧可解析。
+      if (value.byteLength > 0) onActivity?.();
       let nl;
       while ((nl = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, nl);
@@ -375,6 +380,11 @@ export async function parseStream(/** @type {any} */ body, /** @type {any} */ on
   // v0.6.3（M-16）：网关**提前关流**（既没 [DONE] 也没 finish_reason）此前被当成正常完成，
   // 半个回答被当完整交付、无任何告警——空完成与真完成在账本/界面上完全一样。
   // 判据：既没拿到 [DONE]（doneFlag），也没有 finish_reason，却已经有正文/工具调用。
-  const truncated = !doneFlag && finish == null && (content.length > 0 || reasoning.length > 0 || calls.size > 0);
+  //
+  // v0.11.0 patch（审计 P1）：**坏帧必须有消费者**。此前坏帧只 warn + 计数，`badFrames` 无人读，
+  // 「前半段 + 一个吞掉后半段的坏帧 + finish_reason:stop」仍被判成功（PoC：text='前半段',
+  // finish='stop', truncated=false, badFrames=1）——半截回答被当完整交付。坏帧意味着**有内容
+  // 已确认丢失**，与提前关流同属「回答不完整」，必须置 truncated，让上层/账本/退出码看见。
+  const truncated = badFrames > 0 || (!doneFlag && finish == null && (content.length > 0 || reasoning.length > 0 || calls.size > 0));
   return { text: content, reasoning, toolCalls: toolCalls.length ? toolCalls : null, usage, finish, truncated, badFrames };
 }

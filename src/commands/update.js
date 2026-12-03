@@ -4,15 +4,21 @@ import fs from 'node:fs';
 import { DEFAULT_MODEL } from '../models.js';
 import path from 'node:path';
 import { loadConfig } from '../config.js';
+import { sanitizeKeepingSgr } from '../ui.js';
+
+// 输出净化（审计 P1，v0.11.0 patch）：命令层要打印的外部内容（模型输出/文件名/远端索引/账本/
+// 同步日志/任务正文）不得原样直通终端——OSC 52 可写剪贴板、OSC 0 可改窗口标题、CSI 可清屏伪造界面。
+// 统一走 ui.js 的 sanitizeKeepingSgr（只放行 SGR 颜色），非字符串参数原样交给 console.log。
+const safeLog = (/** @type {any} */ ...args) => console.log(...args.map((/** @type {any} */ a) => (typeof a === 'string' ? sanitizeKeepingSgr(a) : a)));
 
 export async function handleUpdateFamily(/** @type {any} */ cmd, /** @type {any} */ args) {
   // 价格表外置刷新（Hermes C1）：mingdao update --pricing —— 从 cfg.pricing.source 拉取官方价格 JSON
   if (cmd === 'update' && args.includes('--pricing')) {
     const cfg = loadConfig();
-    if (!cfg) { console.log('[错误] 未初始化配置：请先运行 mingdao init'); process.exitCode = 1; return true; }
+    if (!cfg) { safeLog('[错误] 未初始化配置：请先运行 mingdao init'); process.exitCode = 1; return true; }
     const { refreshPricingFromSource } = await import('../pricing.js');
     const r = await refreshPricingFromSource(cfg);
-    console.log(r.lines.join('\n'));
+    safeLog(r.lines.join('\n'));
     process.exitCode = r.ok ? 0 : 1;
     return true;
   }
@@ -22,14 +28,14 @@ export async function handleUpdateFamily(/** @type {any} */ cmd, /** @type {any}
     const { updateCheck, mingdaoUpdate } = await import('../update.js');
     const checkOnly = args.includes('--check');
     const r = await (checkOnly ? updateCheck() : mingdaoUpdate());
-    console.log(r.lines?.join('\n') || '');
+    safeLog(r.lines?.join('\n') || '');
     process.exitCode = r.ok ? 0 : 1;
     return true;
   }
   if (cmd === 'rollback' && args.length === 0) {
     const { mingdaoRollback } = await import('../update.js');
     const r = mingdaoRollback();
-    console.log(r.lines?.join('\n') || '');
+    safeLog(r.lines?.join('\n') || '');
     process.exitCode = r.ok ? 0 : 1;
     return true;
   }
@@ -39,7 +45,7 @@ export async function handleUpdateFamily(/** @type {any} */ cmd, /** @type {any}
     const { runBatch } = await import('../batch.js');
     const cfgB = loadConfig();
     if (!cfgB) {
-      console.log('[错误] 未初始化配置：请先运行 mingdao init');
+      safeLog('[错误] 未初始化配置：请先运行 mingdao init');
       process.exitCode = 1;
       return true;
     }
@@ -56,7 +62,7 @@ export async function handleUpdateFamily(/** @type {any} */ cmd, /** @type {any}
       else if (!srcFile) srcFile = a;
     }
     if (!srcFile) {
-      console.log('用法：mingdao batch <问题文件|-> 每行一个问题（--model 名 --max-tokens n --max-cost 元）');
+      safeLog('用法：mingdao batch <问题文件|-> 每行一个问题（--model 名 --max-tokens n --max-cost 元）');
       process.exitCode = 1;
       return true;
     }
@@ -65,16 +71,16 @@ export async function handleUpdateFamily(/** @type {any} */ cmd, /** @type {any}
       const raw = srcFile === '-' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(srcFile, 'utf8');
       questions = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, 1000);
     } catch (err) {
-      console.log('[错误] 读取问题文件失败：' + ((/** @type {any} */ (err))?.message || err));
+      safeLog('[错误] 读取问题文件失败：' + ((/** @type {any} */ (err))?.message || err));
       process.exitCode = 1;
       return true;
     }
     if (!questions.length) {
-      console.log('[错误] 问题文件为空');
+      safeLog('[错误] 问题文件为空');
       process.exitCode = 1;
       return true;
     }
-    console.log(`Batch 半价批处理：${questions.length} 个问题 · 模型 ${model}（价格 ×${0.5}，结果异步返回，最长 24h）`);
+    safeLog(`Batch 半价批处理：${questions.length} 个问题 · 模型 ${model}（价格 ×${0.5}，结果异步返回，最长 24h）`);
     const ac = new AbortController();
     // v0.4.7（T22）：保存引用，收尾时只摘掉自己这一个监听——removeAllListeners('SIGINT')
     // 会把同进程其他关闭钩子（如 WebUI 的 SIGINT/SIGTERM 处理）一并拆掉，一旦 batch 被库/服务复用即成隐患。
@@ -88,19 +94,19 @@ export async function handleUpdateFamily(/** @type {any} */ cmd, /** @type {any}
       maxTokens,
       maxCost,
       signal: ac.signal,
-      onStatus: (/** @type {any} */ st) => console.log('  ' + st),
+      onStatus: (/** @type {any} */ st) => safeLog('  ' + st),
     });
     process.removeListener('SIGINT', onSigint);
     if (r.error) {
-      console.log('[错误] ' + r.error);
+      safeLog('[错误] ' + r.error);
       process.exitCode = 1;
       return true;
     }
     const rr = /** @type {any} */ (r);
-    console.log(`✓ 完成 ${rr.results.length} 条 · ↑${rr.usage.prompt_tokens} ↓${rr.usage.completion_tokens} tokens · 费用 ${rr.cost == null ? '未知（该模型无价格数据，已记为「未知」而非免费；可配 config.pricing.overrides）' : `≈¥${rr.cost.toFixed(5)}（已按半价）`}`);
-    if (r.deduped) console.log(`  （去重合并 ${r.deduped} 条重复问题，结果已回填全部位置）`);
-    console.log(`  结果文件：${r.outputFile}`);
-    console.log(`  任务 ID：${r.batchId}（结果已计入 /cost 分账）`);
+    safeLog(`✓ 完成 ${rr.results.length} 条 · ↑${rr.usage.prompt_tokens} ↓${rr.usage.completion_tokens} tokens · 费用 ${rr.cost == null ? '未知（该模型无价格数据，已记为「未知」而非免费；可配 config.pricing.overrides）' : `≈¥${rr.cost.toFixed(5)}（已按半价）`}`);
+    if (r.deduped) safeLog(`  （去重合并 ${r.deduped} 条重复问题，结果已回填全部位置）`);
+    safeLog(`  结果文件：${r.outputFile}`);
+    safeLog(`  任务 ID：${r.batchId}（结果已计入 /cost 分账）`);
     return true;
   }
 
@@ -112,16 +118,16 @@ export async function handleUpdateFamily(/** @type {any} */ cmd, /** @type {any}
       const bd = costBreakdown();
       const packs = bd.byPack || [];
       if (!packs.length) {
-        console.log('暂无垂域 Pack 费用记录（Pack 内模型调用需经 ctx.llm，才会被归因）。');
+        safeLog('暂无垂域 Pack 费用记录（Pack 内模型调用需经 ctx.llm，才会被归因）。');
         return true;
       }
-      console.log('按垂域 Pack 分账（ctx.llm 归因）：');
-      console.log('  Pack                 调用   ↑prompt    ↓completion   ≈费用');
+      safeLog('按垂域 Pack 分账（ctx.llm 归因）：');
+      safeLog('  Pack                 调用   ↑prompt    ↓completion   ≈费用');
       for (const p of packs) {
-        console.log(`  ${String(p.pack).padEnd(20)} ${String(p.calls).padStart(4)}   ${String(p.prompt).padStart(8)}   ${String(p.completion).padStart(11)}   ¥${p.cost.toFixed(5)}`);
+        safeLog(`  ${String(p.pack).padEnd(20)} ${String(p.calls).padStart(4)}   ${String(p.prompt).padStart(8)}   ${String(p.completion).padStart(11)}   ¥${p.cost.toFixed(5)}`);
       }
       const total = packs.reduce((s, p) => s + p.cost, 0);
-      console.log(`  合计 ≈¥${total.toFixed(5)}（这些费用已包含在回合级总账中，此处仅作归因拆分，不重复计费）`);
+      safeLog(`  合计 ≈¥${total.toFixed(5)}（这些费用已包含在回合级总账中，此处仅作归因拆分，不重复计费）`);
       return true;
     }
     const valid = args.length === 0 || (args.length >= 1 && args[0] === 'report' && args.length <= 2 && (!args[1] || args[1] === 'all' || /^\d{4}-\d{2}$/.test(args[1])));
@@ -130,16 +136,16 @@ export async function handleUpdateFamily(/** @type {any} */ cmd, /** @type {any}
     const months = args.length === 0 ? null : args[1] && args[1] !== 'all' ? args[1] : null;
     const rows = costMonthlyReport(months);
     if (!rows.length) {
-      console.log(args.length === 0 ? '暂无费用数据（对话若干轮后自动累积）。' : `没有 ${months || '任何'} 月份的记录。`);
+      safeLog(args.length === 0 ? '暂无费用数据（对话若干轮后自动累积）。' : `没有 ${months || '任何'} 月份的记录。`);
       return true;
     }
     if (args.length === 0) {
       const total = rows.reduce((s, r) => s + r.cost, 0);
-      console.log(`累计费用 ≈¥${total.toFixed(5)}（${rows.length} 个月份）· 最近：`);
+      safeLog(`累计费用 ≈¥${total.toFixed(5)}（${rows.length} 个月份）· 最近：`);
       for (const r of rows.slice(-3)) {
-        console.log(`  ${r.month}：≈¥${r.cost.toFixed(5)}${r.rate != null ? ` · 命中 ${(r.rate * 100).toFixed(0)}%` : ''}`);
+        safeLog(`  ${r.month}：≈¥${r.cost.toFixed(5)}${r.rate != null ? ` · 命中 ${(r.rate * 100).toFixed(0)}%` : ''}`);
       }
-      console.log('月度报告导出：mingdao cost report [YYYY-MM|all]');
+      safeLog('月度报告导出：mingdao cost report [YYYY-MM|all]');
       return true;
     }
     const bar = (/** @type {any} */ cost, /** @type {any} */ max) => '█'.repeat(Math.max(1, Math.round((cost / max) * 20)));
@@ -175,7 +181,7 @@ export async function handleUpdateFamily(/** @type {any} */ cmd, /** @type {any}
     }
     const outFile = path.join(process.cwd(), `mingdao-cost-report-${rows.length === 1 ? rows[0].month : 'all'}.md`);
     fs.writeFileSync(outFile, md.join('\n') + '\n');
-    console.log(`✓ 已导出 ${rows.length} 个月份报告 → ${outFile}`);
+    safeLog(`✓ 已导出 ${rows.length} 个月份报告 → ${outFile}`);
     return true;
   }
 
@@ -185,16 +191,16 @@ export async function handleUpdateFamily(/** @type {any} */ cmd, /** @type {any}
     const n = Number(args[0]) || 20;
     const rows = listAudit(n);
     if (!rows.length) {
-      console.log(`暂无审计记录（工具调用将自动记录到 ${auditFile()}）。`);
+      safeLog(`暂无审计记录（工具调用将自动记录到 ${auditFile()}）。`);
       return true;
     }
-    console.log(`审计日志（最近 ${rows.length} 条）：${auditFile()}`);
+    safeLog(`审计日志（最近 ${rows.length} 条）：${auditFile()}`);
     for (const r of rows) {
       const when = new Date(r.at).toISOString().slice(0, 19).replace('T', ' ');
       const status = r.denied ? `✖拒绝(${r.reason || ''})` : r.ok ? '✓' : '✖错误';
       const extra = !r.denied && r.timedOut ? '（超时）' : !r.denied && r.exitCode !== null && r.exitCode !== undefined ? `（exit ${r.exitCode}）` : '';
       const sess = r.session ? `  [会话 ${String(r.session).slice(0, 28)}]` : '';
-      console.log(`  ${when}  ${status} ${r.tool} ${(r.args || '').slice(0, 80)} ${extra}${sess}`);
+      safeLog(`  ${when}  ${status} ${r.tool} ${(r.args || '').slice(0, 80)} ${extra}${sess}`);
     }
     return true;
   }

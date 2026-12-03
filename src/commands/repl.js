@@ -769,6 +769,7 @@ export async function runRepl(ctx) {
         messages,
         turns: stats.turns,
         lastText,
+        io, // v0.11.0 patch：项目记忆提示走净化后的 io.print（与 CLI 同一出口）
       });
     } catch {}
     io.stopSpinner();

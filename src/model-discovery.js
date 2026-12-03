@@ -73,8 +73,10 @@ const PREFILL_ATTEMPT_MS = 20000;
 export const PROBE_FAIL_TTL_MS = 60 * 1000;
 
 /** 这条预检结论是不是"失败结论"（纯函数）：失败结论不得长期缓存/备忘（见 PROBE_FAIL_TTL_MS）。
- *  **只**把"没打通/没结论"算失败；`ok-textonly`、`unstable-tools` 是**结论**（端点答了，只是不/不稳定
- *  支持工具调用），按完整 TTL 缓存——否则每个回合都要再往慢引擎上打 4 个探针请求，正好是反效果。
+ *  **只**把"没打通"算失败；`ok-textonly`、`unstable-tools`、`inconclusive` 是**结论**（端点答了，
+ *  只是不/不稳定支持工具调用，或样本不可判定），按完整 TTL 缓存——否则每个回合都要再往慢引擎上
+ *  打 4 个探针请求，正好是反效果。v0.11.0 patch（审计 P2）：`inconclusive` 必须留在这里（不能并进
+ *  unreachable），否则 60s 就失效、每回合重探。
  *  @param {any} v */
 export function probeVerdictFailed(/** @type {any} */ v) {
   if (!v) return true; // 压根没拿到结论（抛错/无端点）——同样不能长期当"可用"
@@ -256,7 +258,9 @@ export function modelNameMismatch(/** @type {any} */ configured, /** @type {any}
  *     （固定 ~2000 tokens），并与**本机历史值**比对，显著变慢就提示"可能仍有旧请求占着，建议重启引擎"。
  *
  * 返回（关键字段）：
- *   state        'ok-tools' | 'unstable-tools' | 'ok-textonly' | 'unreachable'（粗三态，兼容旧调用）
+ *   state        'ok-tools' | 'unstable-tools' | 'ok-textonly' | 'inconclusive' | 'unreachable'
+ *                （粗态，兼容旧调用；v0.11.0 patch 新增 'inconclusive'——**已连通但样本不可判定**，
+ *                 与 'unreachable'（没打通）必须分开：前者按成功 TTL 缓存，后者只缓存 60s）
  *   reason       失败原因（v0.6.13 修复新增）：'refused'（连接被拒）/ 'reset'（被断开）/
  *                'timeout'（超时）/ 'inconclusive'（样本不可判定）/ 'http-404' 等 / null（可用）
  *   toolState    'stable-tools' | 'unstable-tools' | 'no-tools' | 'unknown'（细三态，N/3）
@@ -549,7 +553,12 @@ export async function probeEndpoint(/** @type {any} */ cfg, /** @type {string} *
     info.ttftMs = median(info.ttftSamples);
     const n = info.toolCallRuns;
     info.toolState = n === 0 ? 'unknown' : info.toolCallHits === n ? 'stable-tools' : info.toolCallHits === 0 ? 'no-tools' : 'unstable-tools';
-    info.state = info.toolState === 'stable-tools' ? 'ok-tools' : info.toolState === 'unstable-tools' ? 'unstable-tools' : info.toolState === 'unknown' ? 'unreachable' : 'ok-textonly';
+    // v0.11.0 patch（审计 P2）：**已连通但样本不可判定**不能再写成 'unreachable'。
+    // 此前 toolState==='unknown' 被并进 'unreachable'，而 probeVerdictFailed() 只把 unreachable
+    // 当失败结论 → 只缓存 PROBE_FAIL_TTL_MS（60s）→ 每个回合都重新打 3 个探针。
+    // 现在单列 'inconclusive'：它是一条**结论**（端点答了，只是样本被 max_tokens 截断等），
+    // 按成功 TTL（PROBE_TTL_MS）缓存；真正的「没打通」仍是 'unreachable'（60s 后重测）。
+    info.state = info.toolState === 'stable-tools' ? 'ok-tools' : info.toolState === 'unstable-tools' ? 'unstable-tools' : info.toolState === 'unknown' ? 'inconclusive' : 'ok-textonly';
     // v0.6.13 修复：**连上了、但一个有效样本都没拿到**时必须分清是哪一种——
     //   · 每一次尝试都以失败告终（HTTP 4xx 拒掉 / 首帧超时 / 连接被拒）→ 用**分类后的失败原因**出结论
     //     （404 → "探针被拒绝：HTTP 404（端点未实现该探针请求）"；首帧超时 → "探针超时：1.5s 内没有首帧"），

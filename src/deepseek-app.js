@@ -499,7 +499,15 @@ export function applyAppEvent(ev, out, openBlocks, onDelta) {
     const delta = ev.delta || {};
     if (delta.title) { out.title = String(delta.title); onDelta?.({ type: 'title', title: out.title }); }
     if (delta.stop_reason) { out.stopReason = String(delta.stop_reason); onDelta?.({ type: 'stop', reason: out.stopReason }); }
-    if (ev.usage) { out.usage = ev.usage; onDelta?.({ type: 'usage', usage: ev.usage }); }
+    // 审计 P0（v0.11.0 patch）：官方把 usage **拆在两个事件**里下发——
+    // `message_start.message.usage` 带 input/cache（prompt 侧），`message_delta.usage` 只带 output。
+    // 此前这里整体覆盖，message_delta 一到就把 input_tokens/cache 全丢掉 → 应用模式账本 prompt=0、
+    // 日费用护栏恒放行（PoC：input=12000/cache=10000 + output=500 → 换算后 prompt=0）。
+    // 必须合并：prompt 侧取自 message_start，output 侧以 message_delta 的累计值为准。
+    if (ev.usage) {
+      out.usage = { ...(out.usage || {}), ...ev.usage };
+      onDelta?.({ type: 'usage', usage: out.usage });
+    }
     return;
   }
 }

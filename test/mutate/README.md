@@ -19,7 +19,34 @@ node test/mutate/run.mjs batch12    # 只跑某一批
 
 ## 变异总数
 
-变异总数：892（由 `scripts/doc-lint.mjs` 守卫：文档里的数字必须等于各 `batch*.mjs` 里真实的 `name:` 条数，漂移即 CI 红）。
+变异总数：926（由 `scripts/doc-lint.mjs` 守卫：文档里的数字必须等于各 `batch*.mjs` 里真实的 `name:` 条数，漂移即 CI 红）。
+
+> v0.11.0（patch，会话与持久化域 11 条）：新增 `batch96-session-persist-v0110`（11 条）——删除不持会话主文件锁
+> （并发写者把主文件重建出来）/ 删除把锁文件一起搬走（正被持有的锁被搬离，互斥当场失效）/ 改名退回「先查后 rename」
+> （rename 覆盖语义让并发改名静默吃掉一整份会话）/ 改名冲突不换随机后缀重试 / 追加写不补残尾换行（新消息被拼进
+> 半截行）/ 追加写后不 fsync / `loadSession` 坏行静默丢弃 / 修补器对尾部残行仍一律拒绝（崩溃后悬空 tool/turn 永不
+> 合闭）/ 裁剪按字符数截断（中文行被切坏）/ cachestats 坏行不计数 / 费用护栏不告警坏行（少计不可见）。
+> 本批新增 11 条（全仓总数含并行道批次；`883 → 892 → 901 → 915 → 926` 为各道增量累加）。
+
+> v0.11.0（patch，Provider / 应用协议 / CLI 14 条）：新增 `batch95-provider-cli-v0110`（14 条）——
+> `message_delta` 的 usage 整体覆盖 `message_start`（input/cache 丢失 → 应用模式账本 prompt=0、
+> 日费用护栏恒放行） / 应用模式 `usage=null` 直接不记账（连「用量未知」都没有） / SSE 坏帧只
+> warn+计数（半截回答判成功） / `sawFrame` 只在完整行置位（末帧无换行断流 → 重发非幂等 POST） /
+> 预检「已连通但样本不可判定」被写成 unreachable（60s 失效 → 每回合重探） / CLI 自己再剥一次
+> `/v1`（`.../anthropic/v1` → `/anthropic/anthropic/v1/messages`） / CLI 退出码漏 capHit/aborted /
+> `finalizeSession` 无视 jsonMode 污染 `--format json` 的 stdout / 无 io 回退不净化 / sync 隐藏提问
+> 在 stdin EOF 不 reject（悬空、exit 0） / `parseAt` 不校验时·分范围（`99:99`/`09:60` 静默归一） /
+> `hasAfter` 把空数组当依赖（`--at` 缺值 → 立即执行） / schedule 删·暂停·恢复不存在 id 仍 exit 0 /
+> 命令层 `console.log` 绕过净化（OSC 52 写剪贴板原样输出）。
+> 本批新增 14 条（`batches 883 → 897` 为本批增量；全仓总数含并行道批次）。
+
+> v0.11.0（patch，安全与 Web 边界 9 条）：新增 `batch97-web-security-v0110`（9 条）——无令牌沙箱
+> 降级门禁失效（safe→off 放行）/ 写配置先改内存后写盘（500 却已生效）/ Authorization 只掩 Bearer
+> （Basic/Digest/Token 明文）/ env 例外排除整个 `pwd` 段（`*_PWD` 透传给模型 bash）/ hook 崩溃
+> fail-open（非 0 退出且无输出仍 approve）/ 「可空原子 + 下界重复」漏判（`^(a?){30,}$` 放行）/
+> 路径围栏不排除家目录凭证目录（cwd=~ 零确认读 credentials.json）/ `/api/chat` 先开 SSE 200 再读
+> body（坏 JSON/超限都回 200 + error 帧）/ 断连监听注册太晚（预检窗口 RST 后幽灵回合）。
+> 本批新增 9 条（`batches 892 → 901` 为本批增量；全仓总数含并行道批次）。
 
 > v0.11.0（patch，审计 Agent/工具域 7 条）：新增 `batch94-agent-tool-v0110`（9 条）——只读 git 工具
 > 执行仓库配置的 `core.fsmonitor` 钩子 / 子进程 env 透传 API Key / `GIT_*` 注入缝未清空；

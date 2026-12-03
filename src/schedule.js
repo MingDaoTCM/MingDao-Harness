@@ -41,11 +41,20 @@ export function parseInterval(/** @type {any} */ s) {
 }
 
 // 解析 --at：'YYYY-MM-DD HH:MM' 或 'HH:MM'（今天；已过则明天）
+//
+// v0.11.0 patch（审计 P2）：**必须显式校验时/分范围**。此前只做 Date 构造 + 日期 round-trip：
+//   · '99:99'（HH:MM 形态）→ setHours 归一成 +4 天多（PoC 实测 +81h 级别的"明天"），静默接受；
+//   · '09:60' → 归一成 10:00（用户以为 09:60 会被拒绝，实际改到了另一个时间）；
+//   · '2026-01-01 25:00' 这类靠日期 round-trip 能拦住，但 hour/minute 超限的错误来源应当统一在入口拒绝。
+// 计费/排期时间错了就是"任务在用户没预期的时间跑"，必须 fail-closed：不合法就返回 null，由命令层报错退非零。
 export function parseAt(/** @type {any} */ s) {
   const t = String(s).trim();
   const full = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/.exec(t);
   if (full) {
-    const d = new Date(Number(full[1]), Number(full[2]) - 1, Number(full[3]), Number(full[4]), Number(full[5]));
+    const hour = Number(full[4]);
+    const minute = Number(full[5]);
+    if (hour > 23 || minute > 59) return null; // 显式范围校验（不依赖 Date 的静默归一）
+    const d = new Date(Number(full[1]), Number(full[2]) - 1, Number(full[3]), hour, minute);
     // 质检 L3：Date 对非法日期（如 2026-02-30）会静默回滚成 3 月——round-trip 校验拒绝
     if (d.getFullYear() === Number(full[1]) && d.getMonth() === Number(full[2]) - 1 && d.getDate() === Number(full[3]) && !isNaN(d.getTime())) {
       return d.getTime();
@@ -54,8 +63,11 @@ export function parseAt(/** @type {any} */ s) {
   }
   const hm = /^(\d{2}):(\d{2})$/.exec(t);
   if (hm) {
+    const hour = Number(hm[1]);
+    const minute = Number(hm[2]);
+    if (hour > 23 || minute > 59) return null; // v0.11.0 patch：'99:99'/'09:60' 必须拒绝
     const d = new Date();
-    d.setHours(Number(hm[1]), Number(hm[2]), 0, 0);
+    d.setHours(hour, minute, 0, 0);
     if (d.getTime() <= Date.now()) d.setDate(d.getDate() + 1);
     return d.getTime();
   }
@@ -156,7 +168,11 @@ function prepareSchedule(/** @type {any} */ home, /** @type {any} */ question, /
   }
   const interval = every != null ? parseInterval(every) : null;
   const afterList = Array.isArray(after) ? after.filter(Boolean).map(String) : after ? String(after).split(',').map((x) => x.trim()).filter(Boolean) : [];
-  const hasAfter = afterList.length > 0 || (after !== undefined && after !== null);
+  // v0.11.0 patch（审计 P2）：`hasAfter` **只认 afterList.length**。
+  // 此前还接受「after !== undefined && after !== null」，而命令层固定传 `after: []`——
+  // 于是 `--at` 缺值时 at 是 undefined、after 是空数组，判据误以为"有依赖"，落进空依赖分支
+  // 变成**立即执行**（用户以为排了时间，实际马上就跑）。空数组不是依赖。
+  const hasAfter = afterList.length > 0;
   if (at == null && interval == null && !hasAfter) return { error: '需要 --at、--every 或 --after 之一' }; // 质检 L2：hasAfter 已蕴含后两子条件
   if (at != null && parseAt(at) == null) return { error: `无法解析时间 "${at}"（格式：YYYY-MM-DD HH:MM 或 HH:MM）` };
   if (every != null && interval == null) return { error: `无法解析周期 "${every}"（格式：<数字>s|m|h|d）` };
