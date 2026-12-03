@@ -3,7 +3,7 @@
 // 目标：把本版 7 个安全/Web 边界修复逐条改回缺陷，对应回归套件必须当场红，且失败输出里
 // 出现该条 `expect` 关键词（关键词 = 断言原文，防止「红是红了，但不是你改坏的那条」）。
 //
-// 覆盖（9 条）：
+// 覆盖（10 条）：
 //   ① 无令牌沙箱降级门禁失效（与 permission=auto 口径不对称的原始缺陷）；
 //   ② 写配置先改内存后写盘（500「未保存」但进程已生效）；
 //   ③ Authorization 只掩 Bearer（Basic/Digest/Token 明文进审计/同步）；
@@ -12,7 +12,8 @@
 //   ⑥ 「可空原子 + 下界重复」整类漏判（`^(a?){30,}$` 放行 → 长文本冻结事件循环）；
 //   ⑦ 路径围栏不排除家目录里的凭证/私钥目录（cwd=~ 时零确认读 credentials.json）；
 //   ⑧ /api/chat 先 writeHead(200 SSE) 再读 body（坏 JSON/超限都回 200 + error 帧）；
-//   ⑨ 断连监听注册太晚（预检窗口里客户端 RST 后仍产生幽灵回合）。
+//   ⑨ 断连监听注册太晚（预检窗口里客户端 RST 后仍产生幽灵回合）；
+//   ⑩ 断连后 await 边界不收手（锁释放后仍继续请求模型）。
 //
 // 用法：node test/mutate/batch97-web-security-v0110.mjs
 import { makeMutator } from './lib.mjs';
@@ -106,12 +107,23 @@ M.mutate({
 });
 
 // ⑨ 断连监听注册太晚：预检/发起窗口里客户端 RST 后仍产生幽灵回合。
+// v0.11.1：断连监听已从 server.js#handleChat 抽到 web/chat-lifecycle.js，锚点随源码走（缺陷语义不变）。
 M.mutate({
   name: '⑨ 断连监听缺失（预检窗口 RST 后仍是幽灵回合）',
-  file: 'src/web/server.js',
-  from: '    res.on(\'close\', onClientClose);',
-  to: '    void onClientClose; // 变异：不挂断连监听',
-  expect: ['断连后回合必须按失败收尾'],
+  file: 'src/web/chat-lifecycle.js',
+  from: "  res.on('close', onClientClose);",
+  to: '  void onClientClose; // 变异：不挂断连监听',
+  expect: ['断连后回合必须按失败收尾', '断连后不得留下幽灵 running 回合'],
+  run: WEB,
+});
+
+// ⑩ await 边界不收手：断连标志已置，但 ensureLive() 永远返回 true → 锁释放后照常请求模型。
+M.mutate({
+  name: '⑩ 断连后 await 边界不收手（幽灵回合继续请求模型）',
+  file: 'src/web/chat-lifecycle.js',
+  from: '    if (!closed) return true;',
+  to: '    if (true) return true; // 变异：await 边界不再收手',
+  expect: ['断连后回合必须按失败收尾', '断连后不得再向模型发起回合请求'],
   run: WEB,
 });
 

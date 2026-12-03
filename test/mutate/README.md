@@ -19,7 +19,7 @@ node test/mutate/run.mjs batch12    # 只跑某一批
 
 ## 变异总数
 
-变异总数：927（由 `scripts/doc-lint.mjs` 守卫：文档里的数字必须等于各 `batch*.mjs` 里真实的 `name:` 条数，漂移即 CI 红）。
+变异总数：928（由 `scripts/doc-lint.mjs` 守卫：文档里的数字必须等于各 `batch*.mjs` 里真实的 `name:` 条数，漂移即 CI 红）。
 
 > v0.11.0（patch，会话与持久化域 11 条）：新增 `batch96-session-persist-v0110`（11 条）——删除不持会话主文件锁
 > （并发写者把主文件重建出来）/ 删除把锁文件一起搬走（正被持有的锁被搬离，互斥当场失效）/ 改名退回「先查后 rename」
@@ -40,13 +40,14 @@ node test/mutate/run.mjs batch12    # 只跑某一批
 > 命令层 `console.log` 绕过净化（OSC 52 写剪贴板原样输出）。
 > 本批新增 15 条（`batches 883 → 898` 为本批增量；全仓总数含并行道批次）。
 
-> v0.11.0（patch，安全与 Web 边界 9 条）：新增 `batch97-web-security-v0110`（9 条）——无令牌沙箱
+> v0.11.0（patch，安全与 Web 边界 10 条）：新增 `batch97-web-security-v0110`（10 条）——无令牌沙箱
 > 降级门禁失效（safe→off 放行）/ 写配置先改内存后写盘（500 却已生效）/ Authorization 只掩 Bearer
 > （Basic/Digest/Token 明文）/ env 例外排除整个 `pwd` 段（`*_PWD` 透传给模型 bash）/ hook 崩溃
 > fail-open（非 0 退出且无输出仍 approve）/ 「可空原子 + 下界重复」漏判（`^(a?){30,}$` 放行）/
 > 路径围栏不排除家目录凭证目录（cwd=~ 零确认读 credentials.json）/ `/api/chat` 先开 SSE 200 再读
-> body（坏 JSON/超限都回 200 + error 帧）/ 断连监听注册太晚（预检窗口 RST 后幽灵回合）。
-> 本批新增 9 条（`batches 892 → 901` 为本批增量；全仓总数含并行道批次）。
+> body（坏 JSON/超限都回 200 + error 帧）/ 断连监听注册太晚（预检窗口 RST 后幽灵回合）/
+> 断连后 await 边界不收手（锁释放后仍请求模型）。
+> 本批新增 10 条（`batches 892 → 902` 为本批增量；全仓总数含并行道批次）。
 
 > v0.11.0（patch，审计 Agent/工具域 7 条）：新增 `batch94-agent-tool-v0110`（9 条）——只读 git 工具
 > 执行仓库配置的 `core.fsmonitor` 钩子 / 子进程 env 透传 API Key / `GIT_*` 注入缝未清空；

@@ -38,6 +38,8 @@ import { buildUserContent } from './attachments.js';
 import { appModeEnabled, shouldRunAppMode } from './app-mode.js';
 import { supportsAppTools } from '../deepseek-app.js';
 import { runAppModeChat } from './app-mode-run.js';
+// v0.11.0 §9：断连监听 / await 边界检查 / 会话 claim 生命周期收进独立模块（行数回收，行为不变）。
+import { attachClientDisconnect, createSessionClaim } from './chat-lifecycle.js';
 import { MAX_CONCURRENT, SECURITY_HEADERS } from './constants.js';
 // v0.6.13（A）：进度行文案与 Agent 共用同一份纯函数（口径不漂移）
 import { createAgent, formatTurnProgress } from '../agent.js';
@@ -754,7 +756,7 @@ export async function runWebServer({ host = '127.0.0.1', port = 3820, authToken,
         entry.pendingAsk = null;
       }
       entry.abortHandler = null;
-      // ② 释放会话 claim（未占用时是 no-op；重复调用由 sessionClaimReleased 防抖）
+      // ② 释放会话 claim（未占用时是 no-op；重复调用由模块内部的 released 防抖）
       try {
         releaseSessionClaim();
       } catch {}
@@ -797,44 +799,11 @@ export async function runWebServer({ host = '127.0.0.1', port = 3820, authToken,
     srvlog('chat 开始 ' + taskId + ' session=' + (body.file || '新会话') + ' 消息长度=' + String(body.message || '').length);
     tasks.set(taskId, entry);
     notifyBusy(); // 进入 running → 忙
-    // v0.11.0（安全审计 #9 / P2）：**断连监听必须在 tasks.set 之后立刻挂上**。
-    // 旧实现要等会话 claim、自动路由、工作空间、Provider 创建/预检等多个 await 之后才注册
-    // `res.on('close')`——这段窗口里浏览器关页/RST 完全无人处理，`resClosed` 也无人置位：
-    // 预检（冷路由模型 5–15s）照跑，随后 runTurn 照常执行（实测 RST@700ms 后回合仍跑 64 秒），
-    // 既白烧 token 又留下"幽灵回合"。这里先置 `resClosed`、解挂起确认、按拒绝处理并 abort。
-    /** @type {boolean} */
-    let resClosed = false;
-    const onClientClose = () => {
-      if (resClosed) return;
-      resClosed = true;
-      // 诊断（v0.4.2 network error 排查）：区分「服务端正常收尾」与「客户端中途断开」
-      if (!res.writableEnded && entry.status === 'running') {
-        srvlog('chat 客户端断连 ' + taskId + ' 已跑=' + Math.round((Date.now() - entry.startedAt) / 1000) + 's status=' + entry.status + ' writableEnded=' + res.writableEnded);
-      }
-      if (entry.pendingAsk) {
-        try {
-          entry.pendingAsk.resolve('');
-        } catch {}
-        entry.pendingAsk = null;
-      }
-      if (entry.status === 'running') {
-        try {
-          entry.abortHandler?.();
-        } catch {}
-        entry.status = 'failed';
-        notifyBusy();
-        entry.durationMs = Date.now() - entry.startedAt;
-        pruneTasks();
-      }
-    };
-    res.on('close', onClientClose);
-    /** 断连后每个 await 边界立刻收手（运行期靠 abortHandler，await 窗口靠这个检查）。
-     * @returns {boolean} false = 已断连且本回合已收尾，调用方必须 return。 */
-    const ensureLive = () => {
-      if (!resClosed) return true;
-      finishChat(chatFailure('客户端已断开连接，本回合已取消（未执行的工具调用不会运行）。'));
-      return false;
-    };
+    // v0.11.0（安全审计 #9）：断连监听必须在 tasks.set 之后**立刻**挂上（预检/RST 窗口的幽灵回合），
+    // 断连后每个 await 边界收手——状态机见 web/chat-lifecycle.js（行为与切分前逐字一致）。
+    const ensureLive = attachClientDisconnect({
+      res, entry, taskId, log: srvlog, onBusyChanged: notifyBusy, prune: pruneTasks, finish: finishChat, failure: chatFailure,
+    });
     // 每帧带 streamSeq/id（切片 B1）：流游标随本 task 新建，两个并发请求互不占号。
     const send = createSseWriter(res, taskId);
     entry.send = send;
@@ -979,29 +948,12 @@ export async function runWebServer({ host = '127.0.0.1', port = 3820, authToken,
       finishChat(chatFailure('该会话已有任务在运行：请等待它完成，或新建会话后再并行（不同会话之间仍可并行）。'));
       return;
     }
-    busySessions.add(sessKey);
-    // v0.6.2（自评报告 P2-4）：占位键必须能**随会话改名迁移**。
-    // 原实现把 sessKey 固定在请求开始时的 session.file 上：自动标题改名后（同一请求内
-    // session.file 被改写成新名字），用**新文件名**发起的 /api/chat 不会被判「忙」——
-    // 同一会话文件可被两个回合并发追加消息（交错/丢一轮）。
-    const claimedKeys = new Set([sessKey]);
-    /** 占位迁移：改名后把锁键移到新文件名（旧键一并保留到释放，避免中间态漏放） */
-    const claimSessionKey = (/** @type {any} */ key) => {
-      if (!key || claimedKeys.has(key)) return;
-      claimedKeys.add(key);
-      busySessions.add(key);
-    };
-    let sessionClaimReleased = false;
-    releaseSessionClaim = () => {
-      if (sessionClaimReleased) return;
-      sessionClaimReleased = true;
-      for (const k of claimedKeys) busySessions.delete(k);
-      claimedKeys.clear();
-    };
-    // v0.11.0（#9）：**claim 只在回合结束时释放**（finishChat 中的 releaseSessionClaim）。
-    // 旧实现在 res close 时就释放：客户端断连但回合（尤其是预检/工具执行中的长回合）仍在跑时，
-    // 同一会话的第二轮会被受理 → 两个回合并发写同一个会话文件（交错/丢一轮）。
-    // 断连不再直接放锁：onClientClose 会 abort，等 runTurn/早期 await 真正收尾后由 finishChat 放。
+    // v0.6.2（自评报告 P2-4）：占位键必须能**随会话改名迁移**（见 web/chat-lifecycle.js）。
+    // v0.11.0（#9）：claim **只在回合结束时释放**（finishChat 中的 releaseSessionClaim）——
+    // 断连不再直接放锁：onClientClose 只 abort，等 runTurn/早期 await 真正收尾后由 finishChat 放，
+    // 否则长回合仍在跑时同会话第二轮会被受理，两个回合并发写同一个会话文件（交错/丢一轮）。
+    const sessionClaim = createSessionClaim(busySessions, sessKey);
+    releaseSessionClaim = sessionClaim.release;
 
     // 自动路由（与 CLI 一致）：规划/生成类任务 → planner（大输出），执行类 → executor；
     // 会话粘滞 + 分类缓存（评估 P2-1），路由结果挂在会话对象上（进程内，不落盘）
@@ -1119,7 +1071,7 @@ export async function runWebServer({ host = '127.0.0.1', port = 3820, authToken,
     }
 
     // v0.8.1：应用模式（联网搜索 / 深度思考 / 阅读链接）——独立路径，实现见 web/app-mode-run.js。
-    if (shouldRunAppMode(body, cfg, runModel)) return await runAppModeChat({ cfg, body, session, built, userMessage, home, taskId, send, srvlog, entry, res, fs, path, withSessionLock, appendMessages, renameSessionFile, moveSessionWorkspace, claimSessionKey, chatFailure, finishChat });
+    if (shouldRunAppMode(body, cfg, runModel)) return await runAppModeChat({ cfg, body, session, built, userMessage, home, taskId, send, srvlog, entry, res, fs, path, withSessionLock, appendMessages, renameSessionFile, moveSessionWorkspace, claimSessionKey: sessionClaim.claim, chatFailure, finishChat });
     const systemPrompt = buildSystemPrompt({ workingDir: taskDir, withJournal: body.withJournal === true, projectMemory: projectMemorySnapshot, presetBlock });
     let messages =
       session.messages?.length && session.messages[0]?.role === 'system'
@@ -1340,7 +1292,7 @@ export async function runWebServer({ host = '127.0.0.1', port = 3820, authToken,
             const renamed = renameSessionFile(fs, path, home, session, title);
             if (renamed) {
               await moveSessionWorkspace(oldName, path.basename(renamed)); // 会话改名 → 工作空间映射跟随
-              claimSessionKey(session.file); // 忙锁键同步迁移，否则新文件名发起的回合不会被判「忙」
+              sessionClaim.claim(session.file); // 忙锁键同步迁移，否则新文件名发起的回合不会被判「忙」
             }
           }
         } catch {}
