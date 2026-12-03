@@ -95,7 +95,7 @@
 | `run-all` | **67 套 / 67 通过** |
 | `mutate:shard` | **4 片全中，931 条**（新增 batch94/95/96/97/98 共 48 条） |
 | event-parity | 不一致 0 |
-| CI 首次实跑（Linux×3 + Windows） | 全绿（macOS 腿受 GitHub 托管 runner 供给影响被基础设施取消，非代码失败） |
+| CI 五腿（tag 前最终提交 `e6a76a9`） | ubuntu 18/20/22 + Windows **全绿**；macOS 腿被 GitHub 托管 runner 基础设施**取消**（job `144538582059` 无任何 step 记录，排队 15 分钟后 cancelled）——同一代码树上一提交 `cee8924` 的 macOS 腿 **success**（run `47177211783` / job `144506253169`，36 分钟全跑完） |
 
 > **CI 首次实跑修出了 1 个真缺陷**（本地 macOS 门禁全绿恰好掩盖）：安全批把**整个 `MINGDAO_HOME`**
 > 当敏感目录 deny，且 deny 侧未 realpath。前者让"家目录当工作区"时普通文件写不了（smoke 在 Linux/Windows
@@ -109,6 +109,13 @@
 - 剩余 P2 留 v0.11.1：事件读放大（末条 >64KB 全量读）、`repair` 边界、`sync-server` 引导码可预测与符号链接、
   `schedule` 的 HH:MM 越界、`model-discovery` inconclusive 与不可达的区分（本轮已修主路径）、命令归一化的静态上限；
 - 覆盖率闸门仍关闭（趋势参考）。
+- **CI 取证例外（如实登记，不隐去）**：
+  ① **macOS 腿**：tag 前最终提交 `e6a76a9` 的 CI macOS 腿被 GitHub 托管 runner **基础设施取消**（job 无 step
+     记录，非代码失败）；同一代码树上一提交 `cee8924` 的 macOS 腿 success（run `47177211783`），并以
+     **Desktop 的 macos-15 四构建（真编译 / 签名 / 公证）** 作为更强等价覆盖。
+  ② **ubuntu-22 的「端到端：调度」**：曾在 `cee8924` 上出现一次启动时序 flake（`lastTaskId + runnerPid` 为 null，
+     `e2e-schedule.js:564`）；同提交本地 `node test/e2e-schedule.js` **3/3 绿**，`e6a76a9` 复跑该腿**转绿**，
+     同平台家族 ubuntu-18/20 同套件亦绿。
 
 ## 7. 回滚
 
