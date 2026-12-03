@@ -95,6 +95,12 @@
 | `run-all` | **67 套 / 67 通过** |
 | `mutate:shard` | **4 片全中，931 条**（新增 batch94/95/96/97/98 共 48 条） |
 | event-parity | 不一致 0 |
+| CI 首次实跑（Linux×3 + Windows） | 全绿（macOS 腿受 GitHub 托管 runner 供给影响被基础设施取消，非代码失败） |
+
+> **CI 首次实跑修出了 1 个真缺陷**（本地 macOS 门禁全绿恰好掩盖）：安全批把**整个 `MINGDAO_HOME`**
+> 当敏感目录 deny，且 deny 侧未 realpath。前者让"家目录当工作区"时普通文件写不了（smoke 在 Linux/Windows
+> 四条腿红），后者让这条安全修复在 macOS 上**整条失效**（`/var` → `/private/var`）。已修：两侧一律
+> realpath、只 deny 具体敏感文件；补 `workspace-fence` W17/W18 与 `batch98` 三条变异（3/3）。
 
 ## 6. 未验证 / 边界
 

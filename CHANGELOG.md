@@ -35,6 +35,8 @@
 > `runWebServer` 1036→986、`handleChat` 723→673（只许降不许升的基线守住了）。
 > **门禁**：typecheck 0 / strict 0 / preflight ✓ / smoke ✓ / `run-all` **67 套全绿** /
 > 变异 **931 条 · 4 片全中**（新增 batch94/95/96/97/98 共 48 条）/ event-parity 0 / doc-lint ✓。
+> **CI 首次实跑修正**：`fs-tools` 围栏在 Linux/Windows 误拒「家目录当工作区」，且 macOS 上因 `/var` 符号链接
+> 让 deny 侧 realpath 不同口径而整条失效 → 两侧一律 realpath + 只 deny 具体敏感文件（违规计数 928→931，新增 batch98）。
 > **边界**：部分 P2（读放大、repair 边界、sync-server 引导码、TOCTOU 之外的时序、schedule 越界）留待 v0.11.1；
 > `desktop.yml` 与 `.github` 改动无法本地验证，需下次 tag 实跑；Linux deb 真机验收清单仍需人工走。
 
