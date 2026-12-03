@@ -13,7 +13,7 @@ const SUITE = () => M.suite('test/agent-context-hardening.js');
 M.mutate({
   name: '① D1 收尾恢复"删除最后一条 assistant 的 tool_calls"（旧 stripOrphanCalls）',
   file: 'src/agent.js',
-  from: ['    if (!missing.length) return;', '    let insertAt = idx + 1;'].join('\n'),
+  from: ['  if (!missing.length) return;', '  let insertAt = idx + 1;'].join('\n'),
   to: [
     '    if (!missing.length) return;',
     '    // mutated：回到旧实现——只清最后一条消息的 tool_calls（末条是 tool 时静默失效）',
@@ -31,7 +31,7 @@ M.mutate({
 M.mutate({
   name: '② D1 只在 assistant 是最后一条消息时补齐（末条为 tool 时静默失效）',
   file: 'src/agent.js',
-  from: '    if (idx < 0) return;\n    const answered = new Set();',
+  from: '  if (idx < 0) return;\n  const answered = new Set();',
   to: '    if (idx < 0 || idx !== messages.length - 1) return; // mutated：末条是 tool 时不补\n    const answered = new Set();',
   expect: ['缺失的第 2 个调用必须被补齐'],
   run: SUITE,
@@ -40,7 +40,7 @@ M.mutate({
 M.mutate({
   name: '③ D1 占位追加到历史末尾（不紧跟 assistant 的 tool 块）→ 顺序非法',
   file: 'src/agent.js',
-  from: "    messages.splice(insertAt, 0, ...missing.map((id) => ({ role: 'tool', tool_call_id: id, content: INTERRUPTED_TOOL_CONTENT })));",
+  from: "  messages.splice(insertAt, 0, ...missing.map((id) => ({ role: 'tool', tool_call_id: id, content: INTERRUPTED_TOOL_CONTENT })));",
   to: "    messages.push(...missing.map((id) => ({ role: 'tool', tool_call_id: id, content: INTERRUPTED_TOOL_CONTENT }))); // mutated：追加到末尾",
   expect: ['tool 响应必须紧跟 assistant'],
   run: SUITE,

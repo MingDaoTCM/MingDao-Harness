@@ -212,6 +212,125 @@ async function runToolBatch(
 }
 
 /**
+ * step 边界事件的状态机（v0.11.0 patch，审计 Agent 域 P2；从 createAgent 抽出，显式传 emitEvent）。
+ *
+ * step.start 在本步开始时写、step.end 在**下一步开始前 / 回合收尾**补写，因此即使某个出口提前
+ * return，事件流里也不会留下永远不结束的 step。事件侧步号独立成**每次请求单调 +1** 的计数器：
+ * 内存降级重试会把预算步数 `steps -= 1` 后重试同一步，若事件号取自预算步数，同一个 step 号会
+ * 发两次 step.start（步号不再唯一）；正常路径与预算步数一致，重试路径不会重号。
+ *
+ * @param {(type: string, data: any) => void} emitEvent 事件双写出口
+ * @returns {{ beginStep: (round: number) => void, closeStep: (status: string) => void }} 步边界 API
+ */
+function createStepTracker(emitEvent) {
+  /** @type {{step:number,round:number}|null} */
+  let openStep = null;
+  let eventStep = 0;
+  /** @param {string} status */
+  const closeStep = (status) => {
+    if (!openStep) return;
+    const s = openStep;
+    openStep = null;
+    emitEvent('step.end', { step: s.step, round: s.round, status });
+  };
+  /** @param {number} round */
+  const beginStep = (round) => {
+    closeStep('next');
+    eventStep += 1;
+    openStep = { step: eventStep, round };
+    emitEvent('step.start', { step: eventStep, round });
+  };
+  return { beginStep, closeStep };
+}
+
+/**
+ * 工具收尾抛错时的兜底队列项（v0.11.0 patch，审计 Agent 域 P1；从 runTurnInner 抽出）。
+ *
+ * 工具**已经执行**，历史里必须有一条同 id 的 tool 响应（否则下一轮 API 因 tool_calls 无响应
+ * 报 400）；成败按失败记并带上原因，模型才能判断是工具失败还是展示层失败。
+ *
+ * @param {any} prep 该工具调用的 prep（读 idx / tc.id）
+ * @param {any} err 收尾抛出的错误
+ * @returns {{idx: number, msg: any}} 交给 pendingToolMessages 的队列项
+ */
+function toolFinishFailureEntry(prep, err) {
+  return {
+    idx: prep.idx,
+    msg: {
+      role: 'tool',
+      tool_call_id: prep.tc?.id,
+      content: JSON.stringify({ ok: false, error: `工具收尾失败：${String(err?.message || err)}` }),
+    },
+  };
+}
+
+/**
+ * 工具结果渲染失败时的可见告警（v0.11.0 patch，审计 Agent 域 P1；从 finishTool 抽出）。
+ *
+ * 渲染是**展示层**：它抛错（自定义主题/终端/WebUI 渲染器异常）不得冒泡中断收尾——否则审计、
+ * 账本、tool 回填全部丢失，并行批次里还会连坐兄弟。告警本身也吞错。
+ *
+ * @param {any} io 终端/WebUI 适配器
+ * @param {any} prep 该工具调用的 prep（读 name）
+ * @param {any} renderErr 渲染器抛出的错误
+ * @returns {void}
+ */
+function warnRenderToolFailure(io, prep, renderErr) {
+  try {
+    io.print?.(style(`⚠ 工具结果渲染失败（${prep.name}）：${String(renderErr?.message || renderErr)}`, C.yellow));
+  } catch {}
+}
+
+/** 中断补齐时插入的 tool 占位正文（与 finishTurn 的配对补齐同源）。 */
+const INTERRUPTED_TOOL_CONTENT = '（已中断，未执行）';
+
+/**
+ * 回合收尾的**唯一配对补齐点**（审计 v0.6.29 C-01 / 严重-1；从 runTurnInner 的 finishTurn 抽出）。
+ *
+ * 旧实现 `stripOrphanCalls()` 只会把**最后一条** assistant 的 tool_calls 清空：中断发生在工具
+ * 执行期间时，末条往往是 `tool` 消息，清理静默失效，留下 assistant(2 个 tool_calls) + tool(仅第
+ * 1 个) 的残缺历史。OpenAI 兼容端点要求 tool_calls 与 tool 消息严格一一对应，这份历史会让会话
+ * **从此每一轮都 400**（WebUI 还会把它 appendMessages 落盘成永久坏会话）。
+ *
+ * 正确做法是**补齐**而不是删除：按最后一条带 tool_calls 的 assistant 的 id 集合，给没有对应 tool
+ * 响应的调用插入 `{role:'tool', tool_call_id, content:'（已中断，未执行）'}`。保留 assistant.tool_calls
+ * 是必须的——删掉它会让同批次**已经执行**的工具结果与历史错位。插入点紧跟该 assistant 之后
+ * **连续**的 tool 消息块（历史修复时也不会被后续消息隔开）。
+ *
+ * @param {any[]} messages 会话消息数组（原地补齐，返回前不复制）
+ * @returns {void}
+ */
+function fillInterruptedToolCalls(messages) {
+  let idx = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m?.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length) {
+      idx = i;
+      break;
+    }
+  }
+  if (idx < 0) return;
+  const answered = new Set();
+  for (let i = idx + 1; i < messages.length; i++) {
+    const m = messages[i];
+    if (m?.role === 'tool' && m.tool_call_id != null) answered.add(String(m.tool_call_id));
+  }
+  const missing = [];
+  const seen = new Set();
+  for (const tc of messages[idx].tool_calls) {
+    if (!tc || tc.id == null) continue; // 无 id 无法配对（SSE 兜底 id 已保证有 id）
+    const key = String(tc.id);
+    if (answered.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    missing.push(tc.id);
+  }
+  if (!missing.length) return;
+  let insertAt = idx + 1;
+  while (insertAt < messages.length && messages[insertAt]?.role === 'tool') insertAt += 1;
+  messages.splice(insertAt, 0, ...missing.map((id) => ({ role: 'tool', tool_call_id: id, content: INTERRUPTED_TOOL_CONTENT })));
+}
+
+/**
  * 创建 Agent 循环（调用方只需传 provider/permission/io/modelName/workingDir，其余可选）
  * @param {{ provider: any, permission: any, io: any, modelName: any, workingDir: any,
  *   cfg?: any, undoStore?: any, maxSteps?: number, mcp?: any, onCompact?: any, sessionRef?: any,
@@ -258,30 +377,9 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
       }
     } catch {}
   };
-  // step 边界：step.start 在本步开始时写；step.end 在**下一步开始前 / 回合收尾**补写，
-  // 因此即使某个出口提前 return，事件流里也不会留下永远不结束的 step。
-  /** @type {{step:number,round:number}|null} */
-  let openStep = null;
-  // 事件侧步号（v0.11.0 patch，审计 Agent 域 P2，PoC 已复现）：内存降级重试会把预算步数
-  // `steps -= 1` 后重试同一步。若 step 事件号也取自预算步数，同一个 step 号会**发两次
-  // step.start**（事件侧车与账本 modelRound 里"同一步"出现两次请求，步号不再唯一）。
-  // 这里把事件步号独立成**每次请求单调 +1** 的计数器：正常路径与预算步数一致，
-  // 重试路径不会重号（重试本身是真实请求，理应有自己的 step 区间）。
-  let eventStep = 0;
-  /** @param {string} status */
-  const closeStep = (status) => {
-    if (!openStep) return;
-    const s = openStep;
-    openStep = null;
-    emitEvent('step.end', { step: s.step, round: s.round, status });
-  };
-  /** @param {number} round */
-  const beginStep = (round) => {
-    closeStep('next');
-    eventStep += 1;
-    openStep = { step: eventStep, round };
-    emitEvent('step.start', { step: eventStep, round });
-  };
+  // step 边界事件状态机由模块级 createStepTracker 维护（v0.11.0 patch，审计 Agent 域 P2：
+  // 事件步号独立单调递增，内存降级重试不再对同一步发两次 step.start）。
+  const { beginStep, closeStep } = createStepTracker(emitEvent);
   // safeBudget 恒用：即使用户显式 contextBudget 也套「窗口−输出−余量」上限与 75% 舒适区，
   // 防显式值撑爆窗口（本地模型窗口可能只有 32k/131k，用户却留了默认 128000）。
   const safeB = safeBudget(cfg, caps);
@@ -1028,48 +1126,9 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
       return null;
     }
   };
-  // 回合收尾的唯一配对补齐点（审计 v0.6.29 C-01 / 严重-1）。
-  //
-  // 旧实现 `stripOrphanCalls()` 只会把**最后一条** assistant 的 tool_calls 清空：
-  // 中断发生在工具执行期间时，末条往往是 `tool` 消息，清理静默失效，留下
-  // assistant(2 个 tool_calls) + tool(仅第 1 个) 的残缺历史。OpenAI 兼容端点要求
-  // tool_calls 与 tool 消息严格一一对应，这份历史会让会话**从此每一轮都 400**
-  //（WebUI 还会把它 appendMessages 落盘成永久坏会话）。
-  //
-  // 正确做法是**补齐**而不是删除：按最后一条带 tool_calls 的 assistant 的 id 集合，
-  // 给没有对应 tool 响应的调用插入 `{role:'tool', tool_call_id, content:'（已中断，未执行）'}`。
-  // 保留 assistant.tool_calls 是必须的——删掉它会让同批次**已经执行**的工具结果与历史错位。
-  // 插入点紧跟该 assistant 之后**连续**的 tool 消息块（历史修复时也不会被后续消息隔开）。
-  const INTERRUPTED_TOOL_CONTENT = '（已中断，未执行）';
-  const finishTurn = () => {
-    let idx = -1;
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const m = messages[i];
-      if (m?.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length) {
-        idx = i;
-        break;
-      }
-    }
-    if (idx < 0) return;
-    const answered = new Set();
-    for (let i = idx + 1; i < messages.length; i++) {
-      const m = messages[i];
-      if (m?.role === 'tool' && m.tool_call_id != null) answered.add(String(m.tool_call_id));
-    }
-    const missing = [];
-    const seen = new Set();
-    for (const tc of messages[idx].tool_calls) {
-      if (!tc || tc.id == null) continue; // 无 id 无法配对（SSE 兜底 id 已保证有 id）
-      const key = String(tc.id);
-      if (answered.has(key) || seen.has(key)) continue;
-      seen.add(key);
-      missing.push(tc.id);
-    }
-    if (!missing.length) return;
-    let insertAt = idx + 1;
-    while (insertAt < messages.length && messages[insertAt]?.role === 'tool') insertAt += 1;
-    messages.splice(insertAt, 0, ...missing.map((id) => ({ role: 'tool', tool_call_id: id, content: INTERRUPTED_TOOL_CONTENT })));
-  };
+  // 回合收尾的唯一配对补齐点（审计 v0.6.29 C-01 / 严重-1）：实现已抽到模块级
+  // fillInterruptedToolCalls（成对保留判据单源，见该函数的 JSDoc）。
+  const finishTurn = () => fillInterruptedToolCalls(messages);
   // D5（审计 v0.6.29 H-02 / 高-2）：本批工具结果先在内存里按 `tool_calls` 原序排队，
   // 整批结束后统一回填。旧实现里「拒绝/参数解析失败」在 prepTool 就地 push、成功项在
   // finishTool 才 push，批次 [A 成功, B 被拒] 的历史顺序会变成 B → A，与 assistant.tool_calls
@@ -1902,16 +1961,10 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
           ts.calls += 1;
           ts.ms += ms;
           toolStats.set(prep.name, ts);
-          // v0.11.0 patch（审计 Agent 域 P1，PoC 已复现）：渲染是**展示层**。它抛错（自定义主题/
-          // 终端/WebUI 渲染器异常）若冒泡，收尾会从这一步中断——审计、账本、tool 回填全部丢失，
-          // 并行批次里还会连坐兄弟。这里单独兜住：展示失败打一条可见 warn，工具结果照常回填。
-          try {
-            io.renderTool(prep.name, prep.args, result, ms);
-          } catch (/** @type {any} */ renderErr) {
-            try {
-              io.print?.(style(`⚠ 工具结果渲染失败（${prep.name}）：${String(renderErr?.message || renderErr)}`, C.yellow));
-            } catch {}
-          }
+          // v0.11.0 patch（审计 Agent 域 P1）：渲染属展示层，抛错只打可见 warn（见模块级
+          // warnRenderToolFailure），工具结果照常回填，不连坐兄弟。
+          try { io.renderTool(prep.name, prep.args, result, ms); }
+          catch (/** @type {any} */ renderErr) { warnRenderToolFailure(io, prep, renderErr); }
           // v0.3.1 P1-2 修复：write/edit 成功落盘的路径记入交付物（CLI/REPL 续跑检查点用）
           if ((prep.name === 'write' || prep.name === 'edit') && prep.args?.path && result && result.ok !== false) {
             const p = String(prep.args.path);
@@ -1993,19 +2046,11 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
           });
         }
 
-        // v0.11.0 patch（审计 Agent 域 P1）：收尾抛错时的兜底回填。工具**已经执行**，历史里必须有
-        // 一条同 id 的 tool 响应（否则下一轮 API 因 tool_calls 无响应报 400）；成败按失败记，
-        // 并带上原因，模型才能判断是工具失败还是展示层失败。
-        function finishToolFailed(/** @type {any} */ prep, /** @type {any} */ err) {
-          pendingToolMessages.push({
-            idx: prep.idx,
-            msg: {
-              role: 'tool',
-              tool_call_id: prep.tc?.id,
-              content: JSON.stringify({ ok: false, error: `工具收尾失败：${String(err?.message || err)}` }),
-            },
-          });
-        }
+        // v0.11.0 patch（审计 Agent 域 P1）：收尾抛错时的兜底回填（队列项构造见模块级
+        // toolFinishFailureEntry）——保证 assistant.tool_calls ↔ tool 响应仍一一对应。
+        const finishToolFailed = (/** @type {any} */ prep, /** @type {any} */ err) => {
+          pendingToolMessages.push(toolFinishFailureEntry(prep, err));
+        };
 
         let i = 0;
         while (i < res.toolCalls.length) {
