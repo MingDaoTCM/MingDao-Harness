@@ -318,6 +318,26 @@ function messagesFromEvents(file, events = null) {
   }
 }
 
+/** 坏行告警去重：`文件路径 → <文件尺寸>:<坏行数>`（同一份坏文件每进程只报一次）。 */
+const corruptSessionLinesWarned = new Map();
+
+/**
+ * 会话文件有坏行时打一条**可见** warn（同一份坏文件不重复刷屏）。
+ * @param {string} file @param {number} corrupt @param {number} size @param {string} sample
+ */
+function warnCorruptSessionLines(file, corrupt, size, sample) {
+  try {
+    const key = `${size}:${corrupt}`;
+    if (corruptSessionLinesWarned.get(file) === key) return;
+    corruptSessionLinesWarned.set(file, key);
+    console.warn(
+      `[MingDao] ⚠ 会话文件有 ${corrupt} 行无法解析（已跳过，历史可能不完整）：${file}` +
+        (sample ? `；首条坏行示例：${JSON.stringify(sample)}` : '') +
+        '——常见原因是进程崩溃/掉电写了一半；可人工修复该行后重新打开（新写入已自动补换行，不会再粘连）。'
+    );
+  } catch {}
+}
+
 /**
  * 读取会话。默认（`eventSource` 缺省或 `events`）尝试事件日志派生，但必须通过**对拍兜底**：
  * 派生结果与消息文件逐条等价才采用；不一致就 warn（带文件与首个差异位置）并回退到消息数组。
@@ -326,6 +346,10 @@ function messagesFromEvents(file, events = null) {
  *
  * v0.7.0 B2-b：默认已翻到 `events`；证据见 `docs/EVENT-SOURCE-EVIDENCE.md`。
  *
+ * v0.11.0（会话与持久化域 P1）：无法解析的行**不再静默丢弃**——崩溃留下的半截行此前被
+ * `catch {}` 吞掉，用户只看到「历史少了几条」而没有任何信号。现在统计坏行数并按
+ * 「文件 + 尺寸 + 坏行数」去重告警（同一份坏文件不刷屏，文件再变就重新告警）。
+ *
  * @param {any} file
  * @param {any} [cfg] 传入时尊重 `cfg.eventSource` 与 `cfg.eventLog === false`（后者只影响修补器）
  * @returns {{file:any, messages:any[]}} 形状与旧版完全一致
@@ -333,6 +357,8 @@ function messagesFromEvents(file, events = null) {
 export function loadSession(file, cfg = null) {
   const raw = fs.readFileSync(file, 'utf8');
   const messages = [];
+  let corrupt = 0;
+  let corruptSample = '';
   for (const line of raw.split('\n')) {
     if (!line.trim()) continue;
     try {
@@ -340,8 +366,12 @@ export function loadSession(file, cfg = null) {
       if (m && typeof m === 'object' && ['system', 'user', 'assistant', 'tool'].includes(m.role)) {
         messages.push(m);
       }
-    } catch {}
+    } catch {
+      corrupt += 1;
+      if (!corruptSample) corruptSample = line.slice(0, 80);
+    }
   }
+  if (corrupt > 0) warnCorruptSessionLines(String(file), corrupt, raw.length, corruptSample);
   let result = messages;
   // v0.7.1 性能：事件真源翻转后，一次 loadSession 之前要读事件日志**两次**（派生 + 修补）。
   // 这里只 `readEvents` 一次，把同一份产物同时喂给 `messagesFromEvents` 与 `repairSessionEvents`。

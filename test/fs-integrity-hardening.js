@@ -568,6 +568,127 @@ function overlaps(/** @type {[string, number, number][]} */ spans) {
   safeRm(home2);
 }
 
+// ===========================================================================
+// E6（v0.11.0，会话与持久化域 P1/P2）：追加写入的崩溃残尾 + 坏行可见
+//
+// 缺陷形态：进程被 kill / 掉电时最后一行只有半截（末字节不是换行）。下一次追加若直接
+// `appendFileSync`，新行会与残尾拼成**同一行**：
+//   · 会话：`loadSession` 逐行 JSON.parse 失败，新消息被 `catch {}` 静默丢弃（历史少一条）；
+//   · 账本：整份不可逐行校验（verifyRun 报"第 N 行不是合法 JSON"，后续行全被连坐）；
+//   · 计费：`listCacheStatsStrict` 静默跳过坏行 → 今日费用/护栏少计且无任何信号。
+// 修复：写前末字节非 `\n` 则补一个换行；写后 fsync；读侧统计坏行并**告警**（不静默）。
+// ===========================================================================
+{
+  const LEDGER = await import(pathToFileURL(path.join(srcDir, 'ledger.js')).href);
+  const CACHE = await import(pathToFileURL(path.join(srcDir, 'cachestats.js')).href);
+  const GUARD = await import(pathToFileURL(path.join(srcDir, 'cost-guard.js')).href);
+  const prevHome = process.env.MINGDAO_HOME;
+
+  // E6a 会话：残尾之后追加必须独占新行，历史与后写消息都不丢；读侧坏行告警可见
+  {
+    const h = freshHome('e6-session');
+    process.env.MINGDAO_HOME = h;
+    const dir = path.join(h, 'sessions');
+    fs.mkdirSync(dir, { recursive: true });
+    const f = path.join(dir, 'torn.jsonl');
+    SESS.appendMessages(f, [{ role: 'user', content: 'A' }]);
+    // 模拟崩溃残留：最后一行半截、没有换行
+    fs.appendFileSync(f, '{"role":"assistant","cont');
+    const realWarn = console.warn;
+    const warns = [];
+    console.warn = (/** @type {any} */ ...a) => warns.push(a.join(' '));
+    let loaded;
+    try {
+      SESS.appendMessages(f, [{ role: 'user', content: 'B' }]);
+      loaded = SESS.loadSession(f);
+    } finally {
+      console.warn = realWarn;
+    }
+    const lines = fs.readFileSync(f, 'utf8').split('\n').filter(Boolean);
+    assert.equal(lines.length, 3, `残尾后追加必须独占新行（不得与半截行粘连），实际 ${lines.length} 行`);
+    assert.equal(lines[lines.length - 1].includes('"content":"B"'), true, '新追加的消息必须完整落在自己的行里（B 不得被吞）');
+    assert.deepEqual(loaded.messages.map((m) => m.content), ['A', 'B'], '残尾不得让后写消息被静默丢弃');
+    assert.ok(warns.some((w) => w.includes('无法解析')), '读侧遇到坏行必须打可见告警（不得像此前那样 catch{} 静默吞掉）');
+
+    // 写后 fsync：用桩计数证明"追加完真的 fsync 了"（不是看起来像）
+    const realFsync = fs.fsyncSync;
+    let fsyncs = 0;
+    fs.fsyncSync = (/** @type {any} */ fd) => {
+      fsyncs += 1;
+      return realFsync(fd);
+    };
+    try {
+      SESS.appendMessages(f, [{ role: 'user', content: 'C' }]);
+    } finally {
+      fs.fsyncSync = realFsync;
+    }
+    assert.ok(fsyncs >= 1, `追加写入后必须 fsync（实际调用 ${fsyncs} 次）——否则掉电后尾部可能只剩半行`);
+    assert.deepEqual(SESS.loadSession(f).messages.map((m) => m.content), ['A', 'B', 'C'], 'fsync 路径不得影响消息内容');
+    ok('E6a 会话残尾：追加独占新行（B/C 不丢）、坏行告警可见、写后 fsync 已调用');
+    safeRm(h);
+  }
+
+  // E6b 账本：残尾之后的新事件必须各自成行；坏行仍被如实报出（不得静默吞）
+  {
+    const h = freshHome('e6-ledger');
+    process.env.MINGDAO_HOME = h;
+    const runId = LEDGER.newRunId();
+    const led = LEDGER.createLedger(runId);
+    led.runStart({ model: 'm' });
+    led.toolCall({ callId: 'c1', name: 'bash' });
+    fs.appendFileSync(path.join(h, 'ledger', `${runId}.jsonl`), '{"v":1,"runId":"x","seq":3,"at":');
+    led.toolResult({ callId: 'c1', ok: true });
+    led.runEnd({ status: 'done' });
+    const rawLines = fs.readFileSync(path.join(h, 'ledger', `${runId}.jsonl`), 'utf8').split('\n').filter(Boolean);
+    assert.equal(rawLines.length, 5, `残尾后继续记账必须各自成行（期望 5 行），实际 ${rawLines.length} 行`);
+    // 第 3 行是崩溃残尾（仍然坏、必须如实报）；第 4/5 行必须是完整独立的事件（未被连坐粘连）
+    assert.throws(() => JSON.parse(rawLines[2]), '账本第 3 行仍应是那条崩溃残尾');
+    const seqs = [rawLines[3], rawLines[4]].map((l) => JSON.parse(l).seq);
+    assert.deepEqual(seqs, [3, 4], '残尾之后的账本事件必须各自成行且 seq 正常');
+    const v = LEDGER.verifyRun(runId);
+    assert.equal(v.ok, false, '账本有坏行时 verifyRun 必须如实报错（绝不静默当完整）');
+    assert.match(String(v.error), /第 3 行/, '坏行定位必须准确（连坐后面的行会让定位失效）');
+    ok('E6b 账本残尾：后续事件各自成行、坏行定位准确、verifyRun 如实报错');
+    safeRm(h);
+  }
+
+  // E6c 计费：坏行返回 skipped 计数，费用护栏告警但**不阻断**
+  {
+    const h = freshHome('e6-cache');
+    process.env.MINGDAO_HOME = h;
+    fs.mkdirSync(h, { recursive: true });
+    const f = CACHE.cacheStatsFile();
+    const day = Date.now();
+    fs.writeFileSync(
+      f,
+      [
+        JSON.stringify({ at: day, model: 'm', cost: 1.0 }),
+        `{"at":${day},"model":"m",`, // 崩溃残留：半截行
+        JSON.stringify({ at: day, model: 'm', cost: 4.0 }),
+      ].join('\n') + '\n'
+    );
+    const strict = CACHE.listCacheStatsStrict(100000);
+    assert.equal(strict.ok, true, '可读的统计文件必须 ok:true');
+    assert.equal(strict.skipped, 1, '坏行必须返回 skipped 计数（此前静默丢弃、ok:true 无 skipped）');
+    assert.equal(strict.entries.length, 2, '可解析的行必须照常返回（不因坏行整份作废）');
+    const realWarn = console.warn;
+    const warns = [];
+    console.warn = (/** @type {any} */ ...a) => warns.push(a.join(' '));
+    let sum;
+    try {
+      sum = GUARD.todayCost();
+    } finally {
+      console.warn = realWarn;
+    }
+    assert.equal(sum, 5, `今日费用仍按可解析行累计（不阻断执行），实际 ${sum}`);
+    assert.ok(warns.some((w) => w.includes('无法解析')), '费用护栏必须告警坏行（少计要可见，但不阻断）');
+    ok('E6c 计费坏行：skipped 计数上抛、护栏告警可见、金额照常累计（不阻断）');
+    safeRm(h);
+  }
+
+  process.env.MINGDAO_HOME = prevHome;
+}
+
 safeRm(baseHome);
 console.log(`\nfs-integrity-hardening：${passed} 项通过`);
 process.exit(0);

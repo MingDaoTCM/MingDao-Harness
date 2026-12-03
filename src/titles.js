@@ -82,6 +82,12 @@ export function sanitizeTitle(/** @type {any} */ s) {
 // （事件侧车 + 两把锁 + 任务检查点），否则旧会话留下孤儿 `.events.ndjson`，新会话则
 // 从「有侧车、没主文件」的幽灵状态开始（重复改名时 seq 还会继承旧日志）。
 // 搬迁本身是原子的：`moveSessionFamily()` 中途失败会逆序还原，本函数返回 null（既有契约）。
+//
+// v0.11.0（会话与持久化域 P1）：目标冲突的**权威判据**在 `moveSessionFamily()` 里——它用
+// `open(...,'wx')` 原子占名目标主文件。这里的 `sessionFamilyExists()` 只是省一次迁运的
+// 便宜预检（非权威）；真正的竞争窗口由原子占名兜住：抢输了会返回 `conflict:true`，
+// 本函数换随机后缀**重试**（此前是"先查后 rename"且失败直接 return null——并发改名双方
+// 都通过预检，后到者用覆盖语义静默吃掉先到者的一整份会话）。所有改名路径共用这一策略。
 export function renameSessionFile(/** @type {any} */ fs, /** @type {any} */ pathMod, /** @type {any} */ home, /** @type {any} */ session, /** @type {any} */ title) {
   const safe = sanitizeTitle(title);
   try {
@@ -99,7 +105,9 @@ export function renameSessionFile(/** @type {any} */ fs, /** @type {any} */ path
       session.file = newFile;
       return newFile;
     }
-    return null; // 真失败（权限/磁盘/目录被占）：不重试，保持原状
+    // 目标被并发方抢走（原子占名失败/目标侧车已存在）：换随机后缀重试。
+    if (moved.conflict === true) continue;
+    return null; // 真失败（权限/磁盘/主文件已被删）：不重试，保持原状
   }
   return null;
 }

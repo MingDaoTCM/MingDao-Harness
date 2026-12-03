@@ -63,23 +63,28 @@ M.mutate({
 M.mutate({
   name: '⑤ 破坏幂等（没有悬空也追加，每次跑都写）',
   file: 'src/session-events.js',
-  from: '    if (!closers.length) return { ok: true, error: null, repaired: 0, dangling };',
+  // v0.11.0：返回值新增 trimmed（裁剪行数），锚点随之更新；变异语义不变。
+  from: '    if (!closers.length) return { ok: true, error: null, repaired: 0, dangling, trimmed };',
   to: "    if (!closers.length) closers.push({ type: 'turn.end', time: Date.now(), data: { status: 'aborted', synthetic: true, reason: '变异：每次都追加' } }); // 变异：破坏幂等",
   expect: ['幂等：第二次必须 repaired:0'],
   run: REPAIR,
 });
 
-// ⑥ 损坏日志仍写入：半行日志上继续追加，把损坏固化进事实源
+// ⑥ 尾部残行也拒绝修补（v0.11.0 前的旧语义）：修补器对自己的目标场景（崩溃）永久失效——
+//    进程被 kill 留下的 torn 行恰是它该处理的形态，旧逻辑让悬空 tool/turn 永不合闭。
 M.mutate({
-  name: '⑥ 损坏日志仍写入（去掉 skipped > 0 拒绝）',
+  name: '⑥ 尾部残行仍拒绝修补（退回 skipped>0 一律拒绝）',
   file: 'src/session-events.js',
   from: [
+    '    let trimmed = 0;',
     '    if (read.skipped > 0) {',
-    '      return { ok: false, error: `事件日志损坏（跳过 ${read.skipped} 行），拒绝修补`, repaired: 0, dangling: empty };',
-    '    }',
   ].join('\n'),
-  to: '    // 变异：损坏日志时仍写入',
-  expect: ['损坏（半行）日志必须返回 ok:false'],
+  to: [
+    '    let trimmed = 0;',
+    '    if (read.skipped > 0) { return { ok: false, error: `事件日志损坏（跳过 ${read.skipped} 行），拒绝修补`, repaired: 0, dangling: empty }; } // 变异：残尾也拒绝修补',
+    '    if (read.skipped > 0) {',
+  ].join('\n'),
+  expect: ['尾部残行必须裁掉后继续修补'],
   run: REPAIR,
 });
 

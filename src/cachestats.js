@@ -210,8 +210,12 @@ export function listCacheStats(limit = 2000) {
  * **空列表 = 今日消费 ¥0**，护栏据此判定"没超支"并继续放行，且**没有任何告警**——
  * 与该文件自己写下的「绝不静默当 0」（cost-guard.js）的纪律直接冲突。
  * 护栏要的是「能不能读到」，不是「读到几条」。
+ *
+ * v0.11.0（会话与持久化域 P2）：逐行 `JSON.parse` 失败的行不再被**静默丢弃**——崩溃/掉电
+ * 留下的半截行会让今日费用与护栏少计，而调用方此前连"少了几条"都无从得知。现在返回
+ * `skipped` 计数，由费用护栏处打一条可见告警（**不阻断执行**）。
  * @param {number} [limit]
- * @returns {{ok: true, entries: any[]} | {ok: false, error: string, code: string}}
+ * @returns {{ok: true, entries: any[], skipped: number} | {ok: false, error: string, code: string}}
  */
 export function listCacheStatsStrict(limit = 2000) {
   try {
@@ -220,15 +224,19 @@ export function listCacheStatsStrict(limit = 2000) {
     if (!/** @type {any} */ _statsCache || _statsCache.mtimeMs !== st.mtimeMs || _statsCache.size !== st.size || _statsCache.limit < limit) {
       const raw = fs.readFileSync(file, 'utf8');
       const out = [];
+      let skipped = 0;
       for (const l of raw.split('\n')) {
         if (!l.trim()) continue;
         try {
           out.push(JSON.parse(l));
-        } catch {}
+        } catch {
+          // 坏行必须计数并上抛给调用方（可见），不能静默丢——它是"今日费用少计"的直接来源。
+          skipped += 1;
+        }
       }
-      _statsCache = { mtimeMs: st.mtimeMs, size: st.size, limit, lines: out };
+      _statsCache = { mtimeMs: st.mtimeMs, size: st.size, limit, lines: out, skipped };
     }
-    return { ok: true, entries: _statsCache.lines.slice(-limit) };
+    return { ok: true, entries: _statsCache.lines.slice(-limit), skipped: Number(_statsCache.skipped) || 0 };
   } catch (/** @type {any} */ err) {
     // 读失败时**不能**复用旧缓存：这份数据是护栏的判据，宁可说"读不到"也不能给一份过期账
     return { ok: false, error: String(err?.message ?? err), code: String(err?.code || '') };

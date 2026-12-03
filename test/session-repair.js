@@ -237,18 +237,47 @@ try {
     ok('⑩ 多回合：只闭合最后未闭合的 turn（补 1 条，不补历史已闭合的）');
   }
 
-  // ---------- 11. 损坏日志（半行）：ok:false 且文件字节不变 ----------
+  // ---------- 11. 尾部残行（崩溃形态）：裁掉尾部不可解析行后继续修补，裁剪行数留痕 ----------
+  //
+  // v0.11.0（会话与持久化域 P1）：旧实现只要 `skipped > 0` 就拒绝修补，而 torn 行恰恰是
+  // 「进程被 kill / 掉电」的标准形态——修补器对自己的目标场景永久失效（PoC `{ok:false,repaired:0}`）。
+  // 新语义：**只裁尾部**不可解析行（JSON 解析失败）再修补；中段坏行/合法 JSON 但类型不认识仍拒绝。
   {
     const { eventFile } = newCase();
-    const valid = JSON.stringify({ seq: 1, time: Date.now(), type: 'tool.start', data: { callId: 'x' } }) + '\n';
+    // 故意含多字节中文：裁剪必须按**字节**而不是字符数截断（否则会把合法行切成半截）。
+    const valid = JSON.stringify({ seq: 1, time: Date.now(), type: 'tool.start', data: { callId: 'x', name: '工具-中文' } }) + '\n';
     fs.writeFileSync(eventFile, valid + '{"seq":2,"type":"tool.end","data":');
+    const realWarn = console.warn;
+    const warns = [];
+    console.warn = (...a) => warns.push(a.join(' '));
+    let r;
+    try {
+      r = E.repairEventLog(eventFile, { reason: '损坏测试' });
+    } finally {
+      console.warn = realWarn;
+    }
+    assert.equal(r.ok, true, '尾部残行必须裁掉后继续修补（崩溃形态不是拒绝修补的理由）');
+    assert.equal(r.trimmed, 1, '尾部残行必须被裁掉，并把裁剪行数写进结果（留痕）');
+    assert.equal(r.repaired, 1, '裁掉尾部残行后必须能闭合悬空 tool.start');
+    const after = E.readEvents(eventFile);
+    assert.equal(after.skipped, 0, '裁剪后事件日志不得再有坏行');
+    assert.equal(E.findDangling(after.events).tools.length, 0, '修补后悬空工具必须闭合');
+    assert.ok(warns.some((w) => w.includes('残行')), '裁剪尾部残行必须打可见告警（不能只藏在返回值里）');
+    ok('⑪ 尾部残行：裁掉后继续修补（trimmed=1）、悬空工具闭合、告警可见');
+  }
+
+  // ---------- 11b. 中段坏行（非崩溃尾巴）：仍拒绝修补且一个字节都不写 ----------
+  {
+    const { eventFile } = newCase();
+    const okLine = (/** @type {number} */ seq) => JSON.stringify({ seq, time: Date.now(), type: 'tool.start', data: { callId: `c${seq}` } }) + '\n';
+    fs.writeFileSync(eventFile, okLine(1) + '{"seq":2,"type":"tool.end"' + '\n' + JSON.stringify({ seq: 3, time: Date.now(), type: 'turn.start', data: {} }) + '\n');
     const before = fs.readFileSync(eventFile);
-    const r = E.repairEventLog(eventFile, { reason: '损坏测试' });
-    assert.equal(r.ok, false, '损坏（半行）日志必须返回 ok:false');
-    assert.equal(r.repaired, 0, '损坏日志不得修补任何事件');
-    assert.match(String(r.error), /损坏|跳过/, '损坏日志的错误必须说明原因');
-    assert.equal(fs.readFileSync(eventFile).equals(before), true, '损坏日志必须一个字节都不写');
-    ok('⑪ 损坏日志（半行）：ok:false、repaired:0 且文件字节不变');
+    const r = E.repairEventLog(eventFile, { reason: '中段损坏测试' });
+    assert.equal(r.ok, false, '中段不可解析行必须拒绝修补（裁剪会连带删掉后面的合法事件）');
+    assert.equal(r.repaired, 0, '中段坏行日志不得修补任何事件');
+    assert.match(String(r.error), /损坏|跳过/, '中段坏行的错误必须说明原因');
+    assert.equal(fs.readFileSync(eventFile).equals(before), true, '中段坏行拒绝时必须一个字节都不写');
+    ok('⑪b 中段坏行：仍拒绝修补（不裁剪、不写入），错误可读');
   }
 
   // ---------- 12. 不存在的事件文件：不报错、不创建文件 ----------

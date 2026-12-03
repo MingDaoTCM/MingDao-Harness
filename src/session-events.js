@@ -187,6 +187,73 @@ function withAppendLock(file, fn) {
   }
 }
 
+/**
+ * 一行是否是**可解析的 JSON 对象**（崩溃留下的 torn 行 = 解析失败的半截文本）。
+ * 只用于区分「torn 行（可裁）」与「合法 JSON 但类型/seq 不认识（不可裁：可能是新版本写的）」。
+ * @param {string} line
+ */
+function isJsonObjectLine(line) {
+  try {
+    const v = JSON.parse(line);
+    return !!v && typeof v === 'object' && !Array.isArray(v);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 裁掉事件日志**尾部**不可解析的行（进程被 kill / 掉电时写了一半的那一行）。返回裁剪行数。
+ *
+ * v0.11.0（会话与持久化域 P1）：`repairEventLog` 此前只要 `skipped > 0` 就拒绝修补，而
+ * torn 行恰恰就是崩溃后的标准形态——于是"进程中断后发现悬空 tool/turn"这个修补器唯一的
+ * 用武之地被自己挡住了（PoC：`{ok:false,repaired:0}`，悬空工具永不闭合）。
+ *
+ * 只裁**尾部**：中段出现不可解析行是另一种损坏（手工改/多源写），裁掉会把后面的合法事件
+ * 一起删掉，因此仍拒绝（返回 `{ok:false}`）。`lastGood < 0`（整份都不可解析）同样拒绝，
+ * 不做破坏性清空。
+ *
+ * **必须在 `withAppendLock` 内调用**：裁剪是 read→truncate 的读-改-写，与 appendEvent 的
+ * 「读尾行 → append」必须互斥，否则可能把并发写方刚追加的新行一起裁掉。
+ * @param {string} file
+ * @returns {{ok: boolean, error: string|null, trimmed: number, interleaved?: boolean}}
+ */
+function trimTornTailLocked(file) {
+  let raw;
+  try {
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    if (String(/** @type {any} */ (err)?.code || '') === 'ENOENT') return { ok: true, error: null, trimmed: 0 };
+    return { ok: false, error: String(/** @type {any} */ (err)?.message ?? err), trimmed: 0 };
+  }
+  const lines = raw.split('\n');
+  let lastGood = -1;
+  let firstBad = -1;
+  let badCount = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i].replace(/\r$/, '').trim();
+    if (!line) continue;
+    if (isJsonObjectLine(line)) {
+      lastGood = i;
+    } else {
+      badCount += 1;
+      if (firstBad < 0) firstBad = i;
+    }
+  }
+  if (!badCount) return { ok: true, error: null, trimmed: 0 };
+  if (lastGood < 0) return { ok: false, error: '事件日志没有任何可解析的事件行，拒绝裁剪', trimmed: 0 };
+  if (firstBad < lastGood) {
+    return { ok: false, error: '事件日志中段存在不可解析行（不是崩溃尾巴），拒绝裁剪/修补', trimmed: 0, interleaved: true };
+  }
+  // 尾部坏行之后不可能还有合法行（lastGood 是**最后一条**可解析行）：只保留 0..lastGood。
+  const prefix = `${lines.slice(0, lastGood + 1).join('\n')}\n`;
+  try {
+    fs.truncateSync(file, Buffer.byteLength(prefix, 'utf8'));
+  } catch (err) {
+    return { ok: false, error: `裁剪尾部残行失败：${String(/** @type {any} */ (err)?.message ?? err)}`, trimmed: 0 };
+  }
+  return { ok: true, error: null, trimmed: badCount };
+}
+
 /** 写失败告警去重（每个事件文件每次进程只提示一次，避免每条消息刷屏）。 */
 const warnedFiles = new Set();
 
@@ -633,15 +700,19 @@ export function synthClosers(dangling, { at = null, reason = '' } = {}) {
  * 流程：读全量事件 → `findDangling` → 有悬空才 `synthClosers` → 逐条走 `appendEvent`
  * （从而拿到锁内分配的连续 seq）。没有悬空时**连文件都不碰**（返回 repaired:0）。
  *
- * 损坏日志：`readEvents` 会把半截 JSON / 未知 type / 缺 seq 的行计入 `skipped`。只要
- * `skipped > 0` 就视为日志损坏，返回 `{ok:false}` 且**一个字节都不写**——修补器的前提是
- * 「日志是完整的、只是缺收尾」，在坏日志上追加只会把损坏固化进事实源。
+ * v0.11.0（会话与持久化域 P1）：损坏日志的处理从「一律拒绝」改为「**只裁尾部 torn 行再修补**」。
+ * 原因：torn 行正是崩溃后的标准形态，而修补器恰恰是给崩溃后的会话收尾的——旧逻辑让它对
+ * 自己的目标场景永久失效（PoC：`{ok:false,repaired:0}`，悬空 tool/turn 永不合闭）。
+ *   · 尾部半截行（JSON 解析失败）→ 裁掉（`trimmed` = 裁剪行数，写进返回值留痕），再修补；
+ *   · 中段坏行 / 合法 JSON 但类型或 seq 不认识 → 仍拒绝（前者裁剪会连带删掉后面的合法事件，
+ *     后者可能是新版本写的，裁掉就是丢数据）。
  *
  * @param {string} eventFile 事件文件（`.events.ndjson`，不是会话 `.jsonl`）
  * @param {{reason?: string}} [opts]
  * @param {{ok: boolean, error: string|null, events: any[], skipped: number}|null} [pre] v0.7.1 性能：调用方已用 `readEvents`
- *   解析好的产物（`loadSession` 一次解析喂给派生与修补）；缺省时自己读。传入时仍保留「skipped>0 拒绝修补」。
- * @returns {{ok: boolean, error: string|null, repaired: number, dangling: {asks:any[],tools:any[],turns:any[]}, disabled?: boolean}}
+ *   解析好的产物（`loadSession` 一次解析喂给派生与修补）；缺省时自己读。传入时仍会重新读一遍
+ *   以确认尾部残行，但只在 `skipped > 0` 时发生（正常日志零额外 IO）。
+ * @returns {{ok: boolean, error: string|null, repaired: number, dangling: {asks:any[],tools:any[],turns:any[]}, trimmed?: number, disabled?: boolean}}
  */
 export function repairEventLog(eventFile, { reason = '' } = {}, pre = null) {
   /** @type {{asks:any[],tools:any[],turns:any[]}} */
@@ -650,21 +721,51 @@ export function repairEventLog(eventFile, { reason = '' } = {}, pre = null) {
     const file = path.resolve(String(eventFile || ''));
     if (!String(eventFile || '')) return { ok: false, error: '事件文件路径为空', repaired: 0, dangling: empty };
     if (!eventLogEnabled()) return { ok: true, error: null, repaired: 0, dangling: empty, disabled: true };
-    const read = pre && pre.ok ? pre : readEvents(file);
+    let read = pre && pre.ok ? pre : readEvents(file);
     if (!read.ok) return { ok: false, error: read.error ?? '读取事件日志失败', repaired: 0, dangling: empty };
+    /** 裁掉的尾部残行数（0 = 没裁）。 */
+    let trimmed = 0;
     if (read.skipped > 0) {
-      return { ok: false, error: `事件日志损坏（跳过 ${read.skipped} 行），拒绝修补`, repaired: 0, dangling: empty };
+      // 在追加锁内做 read → truncate（与 appendEvent 的读尾行 → append 互斥，见 trimTornTailLocked）。
+      const trim = withAppendLock(file, () => trimTornTailLocked(file));
+      if (!trim.ok) {
+        return {
+          ok: false,
+          error: `事件日志损坏（跳过 ${read.skipped} 行）：${trim.error}`,
+          repaired: 0,
+          dangling: empty,
+          trimmed: 0,
+        };
+      }
+      trimmed = trim.trimmed;
+      if (trimmed > 0) {
+        // 留痕：裁剪是**破坏性**的（半截行被丢弃），必须可见，不能只藏在返回值里。
+        console.warn(`[MingDao] ⚠ 会话事件日志尾部有 ${trimmed} 行残行（进程崩溃/掉电残留），已裁掉后继续修补：${file}`);
+      }
+      read = readEvents(file);
+      if (!read.ok) return { ok: false, error: read.error ?? '读取事件日志失败', repaired: 0, dangling: empty, trimmed };
+      if (read.skipped > 0) {
+        // 裁不掉的部分（中段坏行 / 合法 JSON 但类型或 seq 不认识）仍拒绝：修补器的前提是
+        // 「日志除尾部外是完整的」，在坏日志上追加只会把损坏固化进事实源。
+        return {
+          ok: false,
+          error: `事件日志损坏（跳过 ${read.skipped} 行），拒绝修补`,
+          repaired: 0,
+          dangling: empty,
+          trimmed,
+        };
+      }
     }
     const dangling = findDangling(read.events);
     const closers = synthClosers(dangling, { reason });
-    if (!closers.length) return { ok: true, error: null, repaired: 0, dangling };
+    if (!closers.length) return { ok: true, error: null, repaired: 0, dangling, trimmed };
     let repaired = 0;
     for (const closer of closers) {
       const r = appendEvent(file, { type: closer.type, data: closer.data, at: closer.time });
-      if (!r.ok) return { ok: false, error: r.error ?? '追加闭合事件失败', repaired, dangling };
+      if (!r.ok) return { ok: false, error: r.error ?? '追加闭合事件失败', repaired, dangling, trimmed };
       repaired += 1;
     }
-    return { ok: true, error: null, repaired, dangling };
+    return { ok: true, error: null, repaired, dangling, trimmed };
   } catch (err) {
     return { ok: false, error: String(/** @type {any} */ (err)?.message ?? err), repaired: 0, dangling: empty };
   }

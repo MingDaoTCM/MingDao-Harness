@@ -7815,6 +7815,11 @@ for (let i = 0; i < 20000; i++) { process.stdout.write('行 ' + i + ' ' + 'x'.re
         'schedule.js': { n: 12, why: 'daemon 独立进程（runSleeper 内），非 web 请求路径；WebUI 走 *Async' },
         'session-index.js': { n: 3, why: 'CLI 同步版（WebUI 走 syncSessionIndexAsync/searchSessionsAsync）' },
         'session.js': { n: 2, why: 'CLI/REPL/worker 同步链共用（append 单行原子、rewrite tmp+rename 临界区 <1ms，与 ledger/egress append 同口径）；WebUI 由 withSessionLock 进程内串行，文件锁只做跨进程互斥' },
+        // v0.11.0（会话与持久化域）：删除/改名必须与 append/rewrite 持**同一把**主文件锁，
+        // 否则并发 append 会在删除/改名后把主文件重建/覆盖（P1 PoC 实测）。临界区只有几次
+        // rename（<1ms）；CLI/REPL/worker 与 WebUI 共用这一同步入口，WebUI 侧同样由
+        // withSessionLock 进程内串行，文件锁只承担跨进程互斥（与上面 session.js 同口径）。
+        'session-files.js': { n: 2, why: 'v0.11.0：会话族删除/改名持主文件锁（短临界区，几次 rename <1ms）；CLI/REPL/worker 与 WebUI 同步入口共用，WebUI 由 withSessionLock 进程内串行，文件锁只做跨进程互斥' },
         'sync.js': { n: 1, why: 'CLI 一次性命令（同步 CLI 用），web 路径走 commitStateAsync' },
         'task-state.js': { n: 1, why: 'CLI/REPL 同步版；WebUI 走 saveTaskStateMergeAsync（同链可重入）' },
         'tasks.js': { n: 1, why: 'CLI 同步版（WebUI 走 patchTaskAsync/listTasksAsync）' },

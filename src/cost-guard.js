@@ -57,6 +57,10 @@ export function todayCost() {
     warnTodayCostDegraded(r.error);
     return null;
   }
+  // v0.11.0（会话与持久化域 P2）：cache-stats.jsonl 里无法解析的行（崩溃残留/手工改动）
+  // 会被跳过——那意味着今日费用与护栏**可能少计**。这是"不阻断"的可见告警：
+  // 金额算不准不等于要拦住用户，但绝不能像此前那样 ok:true 却什么都不说。
+  if (Number(r.skipped) > 0) warnStatsCorruptLines(Number(r.skipped));
   let sum = 0;
   let unknown = 0;
   for (const e of r.entries) {
@@ -73,6 +77,21 @@ function warnTodayCostDegraded(/** @type {string} */ reason) {
   if (todayCostWarned) return;
   todayCostWarned = true;
   console.warn(`[MingDao] 费用统计读取失败：今日费用护栏暂时无法判断（${reason}）——修复 cache-stats.jsonl 的权限/占用后自动恢复。`);
+}
+
+/**
+ * v0.11.0（会话与持久化域 P2）：cache-stats 有坏行时告警一次（次数变化时再报）。
+ * **不阻断**：护栏继续用能读到的行累计，但"可能少计"这件事必须说出来。
+ * @param {number} skipped
+ */
+let statsCorruptWarned = 0;
+function warnStatsCorruptLines(/** @type {number} */ skipped) {
+  if (skipped <= statsCorruptWarned) return;
+  statsCorruptWarned = skipped;
+  console.warn(
+    `[MingDao] ⚠ 费用统计：cache-stats.jsonl 有 ${skipped} 行无法解析（崩溃/掉电残留或手工改动），` +
+      '已跳过——今日费用与费用护栏可能少计。不阻断执行；可人工修复该文件后自动恢复。'
+  );
 }
 
 /** 今日「用量未知」的调用次数（护栏据此给出可见信号：金额算不出，但少计这件事必须说出来）。 */

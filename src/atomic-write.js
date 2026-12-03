@@ -190,15 +190,113 @@ export function atomicWriteFileSync(/** @type {string} */ target, /** @type {str
 //      （凭据/审计早已这么做，这里收敛成共享助手，避免八处各写一遍再漂移）。
 // ---------------------------------------------------------------------------
 
+/** 追加后 fsync 失败只告警一次（数据已经写进去了；掉电丢失风险必须可见，但不该让调用方以为写失败）。 */
+let appendFsyncWarned = false;
+
+/**
+ * 追加写入后 fsync 文件。失败不抛出（调用方拿到的"已写成功"仍然成立），但**必须可见**。
+ * @param {string} file
+ */
+function fsyncAppendedFile(file) {
+  let fd = -1;
+  try {
+    fd = fs.openSync(file, 'r+');
+    fs.fsyncSync(fd);
+  } catch (err) {
+    if (!appendFsyncWarned) {
+      appendFsyncWarned = true;
+      try {
+        console.warn(
+          `[MingDao] ⚠ 追加写入后 fsync 失败（${file}）：${/** @type {any} */ (err)?.code || /** @type {any} */ (err)?.message || err}` +
+            '——数据已写入，但掉电/崩溃时尾部可能丢失。'
+        );
+      } catch {}
+    }
+  } finally {
+    if (fd >= 0) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
+/**
+ * 文件最后一个字节是不是换行。读不到（不存在/权限）按"是换行"处理——宁可少补一个换行，
+ * 也不要把一个正常文件写成"空行 + 数据"（读侧会跳过空行，但行号/内容会漂）。
+ * @param {string} file
+ * @returns {boolean}
+ */
+function endsWithNewline(file) {
+  let fd = -1;
+  try {
+    fd = fs.openSync(file, 'r');
+    const size = fs.fstatSync(fd).size;
+    if (size === 0) return true;
+    const buf = Buffer.alloc(1);
+    fs.readSync(fd, buf, 0, 1, size - 1);
+    return buf[0] === 0x0a;
+  } catch {
+    return true;
+  } finally {
+    if (fd >= 0) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
 /**
  * 追加写入并保证 0600（对已存在文件收权自愈）。
+ *
+ * v0.11.0（会话与持久化域 P1）：两处护栏——此前直接 `appendFileSync`，崩溃留下的**半截行**
+ * （末字节不是 `\n`）会让下一次追加与它拼成同一行：
+ *   · `loadSession` 逐行 JSON.parse 失败 → 新消息被 `catch {}` 静默丢弃（用户看到历史少一条）；
+ *   · 账本/计费同理无法逐行校验/统计（整份文件不再可校验）。
+ * 现在写前先看末字节，不是换行就补一个 `\n`，保证新行永远独占一行（调用方自带前导 `\n` 时不重复补）；
+ * 写后 fsync，避免"接口返回成功、掉电后尾部只剩半行"。
  * @param {string} file @param {string|Buffer} data
  */
 export function appendFilePrivateSync(file, data) {
-  fs.appendFileSync(file, data, { mode: 0o600 });
+  const body = Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8');
+  const needsNewline = body.length > 0 && body[0] !== 0x0a && !endsWithNewline(file);
+  const payload = needsNewline ? Buffer.concat([Buffer.from('\n'), body]) : body;
+  fs.appendFileSync(file, payload, { mode: 0o600 });
+  fsyncAppendedFile(file);
   try {
     fs.chmodSync(file, 0o600);
   } catch {}
+}
+
+/**
+ * **独占**创建文件（`O_EXCL` / `open(...,'wx')`）：成功即代表"这个路径名字归本次调用"。
+ *
+ * 为什么需要它（v0.11.0 会话与持久化域 P1）：改名此前是「先 existsSync 查目标空不空，再
+ * renameSync」——查与 rename 之间是竞争窗口，而 POSIX 的 rename **覆盖语义**：两个并发改名
+ * 抢同一个目标 basename 时，双方都通过"先查"，后 rename 的一方把先到者的整份会话**静默覆盖**。
+ * 把"占名"变成一次原子的 O_EXCL 创建，抢不到的一方拿到 `code:'EEXIST'`，可换随机后缀重试。
+ *
+ * 只负责占名（创建一个空的占位文件）；后续是否用真正的会话内容覆盖它由调用方在同一事务里完成。
+ * 瞬时拒绝（EACCES/EPERM/EBUSY，Windows 杀软/索引器）走与其它写原语相同的 2s 退避预算。
+ * @param {string} file
+ * @param {{mode?: number}} [options]
+ * @returns {{ok: true, code: null, error: null} | {ok: false, code: 'EEXIST', error: any}}
+ */
+export function createExclusiveFileSync(file, { mode = 0o600 } = {}) {
+  const deadline = Date.now() + TRANSIENT_RETRY_BUDGET_MS;
+  let fd;
+  try {
+    fd = retryTransientSync(() => fs.openSync(file, 'wx', mode), deadline);
+  } catch (err) {
+    const code = String(/** @type {any} */ (err)?.code || '');
+    if (code === 'EEXIST') return { ok: false, code: 'EEXIST', error: err };
+    throw err;
+  }
+  try {
+    fs.closeSync(fd);
+  } catch {}
+  return { ok: true, code: null, error: null };
 }
 
 /**

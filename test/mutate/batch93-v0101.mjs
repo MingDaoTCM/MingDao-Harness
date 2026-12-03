@@ -27,7 +27,7 @@ M.mutate({
   file: 'src/session-files.js',
   from: '    files: [main, `${main}.lock`, event, `${event}.lock`, taskState, `${taskState}.lock`],',
   to: '    files: [main], // 变异：侧车清单漏项',
-  expect: ['删除后 6 个文件都不应存在'],
+  expect: ['删除后主文件/事件侧车/任务检查点都不应存在'],
   run: SIDECARS,
 });
 
@@ -37,7 +37,7 @@ M.mutate({
   file: 'src/session-files.js',
   from: '      moved.push({ from, to });\n    }\n  } catch (err) {\n    const rollbackError = rollbackMoved(io, moved);',
   to: "      moved.push({ from, to });\n    }\n  } catch (err) {\n    const rollbackError = ''; // 变异：不回滚",
-  expect: ['失败后原文件必须全部还原'],
+  expect: ['失败后原数据文件必须全部还原'],
   run: SIDECARS,
 });
 
@@ -45,9 +45,19 @@ M.mutate({
 M.mutate({
   name: '③ 会话改名中途失败不回滚（留下半改名）',
   file: 'src/session-files.js',
-  from: '  } catch (err) {\n    const rollbackError = rollbackMoved(io, moved);\n    if (trash) {',
-  to: "  } catch (err) {\n    const rollbackError = ''; // 变异：不回滚\n    if (trash) {",
-  expect: ['失败后原会话 6 个文件必须全部还原'],
+  from: [
+    '    } catch (err) {',
+    '      return rollback(err, moved);',
+    '    }',
+    '    return { ok: true, error: null, moved };',
+  ].join('\n'),
+  to: [
+    '    } catch (err) {',
+    '      return { ok: false, error: String(err?.message ?? err), moved: [] }; // 变异：不回滚',
+    '    }',
+    '    return { ok: true, error: null, moved };',
+  ].join('\n'),
+  expect: ['失败后原会话数据文件必须全部还原'],
   run: SIDECARS,
 });
 
@@ -57,7 +67,7 @@ M.mutate({
   file: 'src/web/routes/domains/sessions.js',
   from: '      const removed = deleteSessionFamily(full);',
   to: '      const removed = { ok: true, error: null }; // 变异：只删主文件\n      fs.unlinkSync(full);',
-  expect: ['删除后 6 个文件都不应存在'],
+  expect: ['删除后主文件/事件侧车/任务检查点都不应存在'],
   run: SIDECARS,
 });
 
@@ -65,8 +75,9 @@ M.mutate({
 M.mutate({
   name: '⑤ 配置保存失败仍回 200（结果被丢弃）',
   file: 'src/web/routes/domains/config.js',
-  from: '    cfg.permission = next.permission;\n    // v0.10.1（报告2 M-07）：写盘失败必须如实 500 + ok:false，绝不能仍回 200（磁盘满/只读时用户会以为生效）。\n    if (!(await persistConfig())) return true;',
-  to: '    cfg.permission = next.permission;\n    await persistConfig(); // 变异：忽略失败结果，继续走成功响应',
+  // v0.11.0：配置保存路径改为「写成功后才把副本提交回内存」（draft → cfg），锚点随源码更新。
+  from: '    if (!(await persistConfig(draft))) return true;',
+  to: '    await persistConfig(draft); // 变异：忽略失败结果，继续走成功响应',
   expect: ['真实写失败必须 500'],
   run: SAVE_FAIL,
 });

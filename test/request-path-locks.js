@@ -149,6 +149,56 @@ const sleep = (/** @type {number} */ ms) => new Promise((r) => setTimeout(r, ms)
   ok(`⑤ 结构绊线通过：${routeFiles.length} 个域路由（${routeNoSyncGuard}）均无 withFileLockSync(`);
 }
 
+// ===========================================================================
+// ⑤b 会话写路径（v0.11.0）：append/rewrite 必须持 `<session>.lock`；请求路径上的会话写入
+//     必须包在 `withSessionLock(...)` 里（扫描范围从 `web/routes/domains` 扩到全部 Web 路由 +
+//     server.js/app-mode-run.js）。**只加断言，不改产品语义。**
+//
+// 为什么必须补这条：v0.7.0 的「请求路径禁同步锁」名单只列了调度/任务/审计/计费，漏掉了
+// 会话写函数——而同一会话的 append 与整文件 rewrite 交错正是丢消息的经典形态（v0.6.30 E1）。
+// 会话写锁本身是跨进程同步锁，但请求路径用进程内 `withSessionLock` 串行化，且锁临界区只有
+// 一次 append；这里钉住"名单不退化 + 包装不丢"这两点。
+// ===========================================================================
+{
+  const sessionSrc = fs.readFileSync(path.join(srcDir, 'session.js'), 'utf8');
+  const lockedAt = (sessionSrc.match(/withFileLockSync\(sessionLockFile\(file\)/g) || []).length;
+  assert.ok(lockedAt >= 2, `⑤ 会话写路径 appendMessages/rewriteSession 必须各自持 <session>.lock（实际 ${lockedAt} 处）——否则并发 append 与整份 rewrite 会互相覆盖`);
+  assert.match(
+    sessionSrc,
+    /function sessionLockFile\(file\) \{\s*return `\$\{String\(file\)\}\.lock`;/,
+    '⑤ 会话写锁必须是 `<session>.lock`（与删除/改名同一把锁；换路径等于没有互斥）'
+  );
+
+  /** @type {string[]} */
+  const webFiles = [];
+  /** @param {string} dir */
+  const collect = (dir) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) collect(full);
+      else if (e.name.endsWith('.js')) webFiles.push(full);
+    }
+  };
+  collect(path.join(srcDir, 'web', 'routes'));
+  webFiles.push(path.join(srcDir, 'web', 'server.js'), path.join(srcDir, 'web', 'app-mode-run.js'));
+  for (const full of webFiles) {
+    const src = fs.readFileSync(full, 'utf8');
+    assert.ok(!/withFileLockSync\s*\(/.test(src), `⑤ Web 请求路径文件 ${path.relative(srcDir, full)} 不得出现 withFileLockSync( ——同步锁等待会冻结整个事件循环`);
+    const lines = src.split('\n');
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      if (/^\s*(\/\/|\*|\/\*)/.test(line)) continue; // 注释不算调用点
+      if (!/\b(appendMessages|rewriteSession)\s*\(/.test(line)) continue;
+      assert.ok(
+        /withSessionLock\s*\(/.test(line),
+        `⑤ ${path.relative(srcDir, full)}:${i + 1} 请求路径上的会话写入必须包在 withSessionLock(...) 里` +
+          '（否则同一会话的 append / rewrite 会交错，消息被静默覆盖）'
+      );
+    }
+  }
+  ok(`⑤ 会话写路径结构守卫：append/rewrite 持锁；${webFiles.length} 个 Web 请求路径文件无同步锁、会话写入均经 withSessionLock`);
+}
+
 function freshHome(/** @type {string} */ tag) {
   const home = path.join(baseHome, tag);
   fs.mkdirSync(home, { recursive: true });
