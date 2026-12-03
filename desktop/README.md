@@ -35,10 +35,16 @@ npm run dist:mac          # dmg（macOS 上运行）
 - **按地区自动选线路（v0.9.2）**：候选香港 `harness.mingdao.ai` 与深圳 `harness.southdns.com`
   （两者提供相同的 `/updates/*` 与 `/downloads/*`）。启动检查更新时各发一个极小 GET
   （`/updates/latest.yml`，3s 超时）比 **time to first byte**，选最快的；结果缓存 24h 到
-  `userData/endpoint.json`。排障可用 `MINGDAO_UPDATE_BASE=https://…` 强制指定（不探测、不写缓存）。
+  `userData/endpoint.json`。排障可用 `MINGDAO_UPDATE_BASE=https://…` 强制指定（不探测、不写缓存），
+  **但只接受 https + 白名单主机**（`harness.mingdao.ai` / `harness.southdns.com`，v0.11.0 起）：
+  非白名单或 `http://` 会被忽略并回退香港——更新链（含签名取回）不允许指向任意主机。
   选中的 base 应用于 deb feed、deb 安装包、`.sig`、electron-updater 的 `setFeedURL` 与「去官网下载」链接；
   探测全失败回退香港；镜像缺文件（403/404/410 或 DNS 失败）自动回退香港**再试一次**。
   日志固定一行 `stage=endpoint endpoint=sz|hk probe=xxms source=…`。
+- **更新来源签名（v0.11.0 起 fail-closed）**：打包版默认要求每个安装包有可验证的 ed25519 来源签名
+  （`/updates/<安装包>.sig`），**没有签名即拒绝安装**；唯一放行方式是显式设置
+  `MINGDAO_ALLOW_UNSIGNED_UPDATE=1`（启动日志会打显著安全告警）。发布侧必须每版都跑
+  `scripts/sign-release-assets.mjs` + `scripts/publish-update-sigs.mjs`，否则客户端会拒绝该更新；
 - 每次发版需把新安装包与对应 latest*.yml 一并上传（发版清单见根 README）；
 - **deb 安装形态**（`/opt/MingDao Harness/`）不走 electron-updater（它只支持 AppImage / NSIS / dmg+zip），
   改由 `deb-update.js` 走**独立 feed** `latest-linux-deb.yml`：

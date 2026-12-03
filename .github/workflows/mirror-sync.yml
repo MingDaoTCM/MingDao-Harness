@@ -13,11 +13,10 @@ on:
         description: '要同步的 tag（如 v0.6.39）'
         required: true
         type: string
-      verify:
-        description: '同步后逐文件 sha256 校验'
-        required: false
-        default: true
-        type: boolean
+      # v0.11.0（桌面壳与发布工程审计 P2）：**删除 `verify` 输入**。
+      # 它此前只出现在 workflow_dispatch 表单里，**从未被任何步骤读取**——输入 true/false
+      # 对行为零影响，属于"看起来有、实际没用"的假门禁。逐文件 sha256 校验若要做，
+      # 应作为独立步骤显式实现（对 Release 资产与 OSS 对象逐一比对），而不是留一个摆设参数。
 
 jobs:
   sync:

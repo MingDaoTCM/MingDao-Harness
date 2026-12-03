@@ -14,7 +14,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 // 更新包**来源签名**校验（审计 K-8）：纯函数 + 内置公钥常量，判据/文案/取舍见该模块文件头。
 // electron-updater 自带的 sha512 只防传输损坏，不防"换了发布源 / 被投毒的 feed"——这一步补的是来源。
-import { collectUpdateSignature, evaluateUpdate, keyIdOf, requireSignatureFromEnv, UPDATE_PUBLIC_KEYS } from './update-verify.js';
+import { collectUpdateSignature, evaluateUpdate, keyIdOf, resolveUpdateSignaturePolicy, verifyArtifactSignatureWithKeyring, UPDATE_PUBLIC_KEYS } from './update-verify.js';
 // v0.8.3：deb 安装形态（无 $APPIMAGE）的独立更新通道——feed 解析 / 版本比较 / sha512 / 安装计划
 // 都在这个纯函数模块里（可单测）；本文件只负责 https 下载、对话框与 spawn 安装。
 import { DEB_FEED_FILE, installPlan, isNewer, parseDebFeed, parseSigFile, sigUrlCandidates, verifySha512Base64 } from './deb-update.js';
@@ -36,6 +36,13 @@ import {
   selectEndpoint,
   updatesBase,
 } from './endpoint.js';
+
+/**
+ * v0.11.0（审计 P1）：**签名要求的唯一决策点**——打包版默认要求来源签名，无签名即拒绝；
+ * 开发/本地默认不强制；`MINGDAO_ALLOW_UNSIGNED_UPDATE=1` 是唯一的显式放行开关（日志显著告警）。
+ * 判据在 desktop/update-verify.js 的纯函数里（test/update-signing.js 逐条钉边界）。
+ */
+const updateSignaturePolicy = resolveUpdateSignaturePolicy({ env: process.env, packaged: app.isPackaged });
 
 /**
  * 更新遥测是否被显式关闭（审计 BUG-083）。
@@ -975,8 +982,22 @@ async function runDebUpdateFlow({ fromMenu = false } = {}) {
       return { ok: false, stage: 'size' };
     }
     const safeVer = feed.version.replace(/[^0-9A-Za-z._-]/g, '_');
-    let workDir = os.tmpdir();
-    try { workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mingdao-update-')); } catch {}
+    // v0.11.0（审计 P2）：mkdtemp 失败**直接报错**，绝不回退公共 /tmp——回退后文件名可预测
+    // （mingdao-update-<ver>.deb），同机其它用户可预置同名文件/符号链接，把"我们写的包"换成他的。
+    /** @type {string} */
+    let workDir;
+    try {
+      workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mingdao-update-'));
+    } catch (err) {
+      updLog('stage=download 创建临时目录失败：' + errText(err));
+      await showUpdateFailure({
+        stage: 'download',
+        title: '更新下载失败',
+        message: '无法创建安全的临时目录',
+        detail: `${errText(err)}\n请检查磁盘空间/权限后重试，或到官网下载：${updateDownloadPage()}`,
+      });
+      return { ok: false, stage: 'tmpdir' };
+    }
     const filePath = path.join(workDir, `mingdao-update-${safeVer}.deb`);
     updLog('stage=download 开始下载 ' + updateDownloadsDir() + feed.path + ' → ' + filePath + '（endpoint=' + (updateEndpoint?.id ?? '?') + '）');
     setUpdateProgress(2);
@@ -1115,6 +1136,46 @@ async function runDebUpdateFlow({ fromMenu = false } = {}) {
       });
       return { ok: false, stage: 'install', manual: true };
     }
+    // ⑦.5 v0.11.0（审计 P2）：**spawn 前重新读盘复验**。
+    // 旧实现只验内存里的 bytes；从"下载完成校验"到"用户输入管理员密码"之间隔着授权对话框，
+    // 同用户进程可以把磁盘上的 .deb 换掉 → `pkexec dpkg -i` 装的是任意包（root 权限）。
+    // 这里在 spawn 之前重新 readFile，对**磁盘字节**重跑 sha512 + 来源签名；任一失败即删文件、不安装。
+    stage = 'reverify';
+    /** @type {Buffer | null} */
+    let diskBytes = null;
+    try {
+      diskBytes = fs.readFileSync(filePath);
+    } catch (err) {
+      updLog('stage=reverify 复验时读盘失败：' + errText(err));
+      await showUpdateFailure({
+        stage: 'reverify',
+        title: '更新校验失败',
+        message: '安装前复验失败：无法读取安装包',
+        detail: `${errText(err)}\n请重试，或到官网下载：${updateDownloadPage()}`,
+      });
+      return { ok: false, stage: 'reverify' };
+    }
+    const diskShaOk = verifySha512Base64(diskBytes, feed.sha512);
+    const diskSig = verifyArtifactSignatureWithKeyring({ bytes: diskBytes, signatureB64, keys: UPDATE_PUBLIC_KEYS });
+    if (!diskShaOk || !diskSig.ok) {
+      try { fs.unlinkSync(filePath); } catch {}
+      updLog(
+        `stage=reverify 安装前复验失败（sha512=${diskShaOk ? 'ok' : 'mismatch'}，签名=${diskSig.ok ? 'ok' : 'invalid'}，` +
+          `原因=${diskSig.reason || 'sha512 不匹配'}）→ 已删除文件，未安装（疑似授权框期间文件被替换）`
+      );
+      await showUpdateFailure({
+        stage: 'reverify',
+        title: '更新校验失败',
+        message: '安装前复验未通过，已删除安装包，未安装',
+        detail:
+          `sha512：${diskShaOk ? '通过' : '不匹配'}\n` +
+          `来源签名：${diskSig.ok ? '通过' : diskSig.reason || '不可用'}\n\n` +
+          '安装包在授权前被改动（或下载已损坏）。请重试，或到官网下载：' + updateDownloadPage(),
+      });
+      return { ok: false, stage: 'reverify' };
+    }
+    updLog(`stage=reverify 磁盘文件复验通过（sha512=ok，sig=${sigSource || 'ok'}，keyId=${diskSig.keyId ?? '?'}）`);
+
     const exitCode = await new Promise((resolve) => {
       /** @type {import('node:child_process').ChildProcess} */
       let child;
@@ -1283,12 +1344,13 @@ async function checkUpdatesFromMenu() {
  *
  * 判据与文案都在 desktop/update-verify.js（纯函数，test/smoke.js §135 逐条钉边界）：
  *   有签名 + 验签通过 → install；有签名 + 验不过 → **一律 reject**；
- *   无签名 → 默认 warn-and-install（如实提示"未验证来源签名"），
- *   设 MINGDAO_REQUIRE_UPDATE_SIGNATURE=1 时改为 reject。
+ *   无签名 → **打包版默认 reject**（fail-closed）；仅 MINGDAO_ALLOW_UNSIGNED_UPDATE=1 时
+ *   才 warn-and-install（且日志/弹窗显著告警）；MINGDAO_REQUIRE_UPDATE_SIGNATURE=1 强制 reject。
  *
- * 诚实边界：feed 被控制时攻击者可以**删掉签名**，把这次更新降级成"无签名"——本函数无法区分
- * "发布链路本来没签"与"签名被剥离"（当前发布链路确实还没有签名步骤）。所以默认档是放行+明示，
- * fail-closed 开关交给发行方/高安全用户。详见 docs/CODE-SIGNING.md §五。
+ * v0.11.0（审计 P1）：**默认 fail-closed**——打包版无签名一律拒绝。旧默认"warn-and-install"是
+ * fail-open：控 feed 者删掉 `.sig` 并令其 404 即可把更新降级成"无签名"后照装，与 deb 通道口径相反。
+ * 唯一放行开关是 `MINGDAO_ALLOW_UNSIGNED_UPDATE=1`（本机显式决定，启动即打显著告警）。
+ * 签名基址**跟随选中线路**（feedBases = 选中线路 + 香港兜底），不再写死香港。
  */
 async function verifyDownloadedUpdate(info) {
   const filePath = String(info?.downloadedFile ?? '');
@@ -1297,8 +1359,10 @@ async function verifyDownloadedUpdate(info) {
   const declaredSignature = hasKey(info) || files.some(hasKey);
   const inlineSignature = typeof info?.signature === 'string' ? info.signature : typeof files[0]?.signature === 'string' ? files[0].signature : '';
   let sig = { signatureB64: '', source: '无', reason: '没有可用的签名载体' };
+  // 签名基址跟随选中线路（香港兜底）：旧实现写死香港，等于"选线路"在签名这一步落空。
+  const sigFeedBases = fallbackChain(updateBase()).map((b) => updatesBase(b)).filter(Boolean);
   try {
-    sig = await collectUpdateSignature({ filePath, inlineSignature, declaredSignature });
+    sig = await collectUpdateSignature({ filePath, inlineSignature, declaredSignature, feedBases: sigFeedBases });
   } catch (err) {
     sig = { signatureB64: '', source: '无', reason: '取签名失败：' + String(err?.message || err) };
   }
@@ -1309,7 +1373,8 @@ async function verifyDownloadedUpdate(info) {
     signatureB64: sig.signatureB64,
     declaredSignature,
     keys: UPDATE_PUBLIC_KEYS,
-    requireSignature: requireSignatureFromEnv(),
+    requireSignature: updateSignaturePolicy.requireSignature,
+    allowUnsigned: updateSignaturePolicy.allowUnsigned,
     source: sig.source,
     version: String(info?.version ?? app.getVersion()),
   });
@@ -1318,6 +1383,7 @@ async function verifyDownloadedUpdate(info) {
 // 自动更新（仅打包版；官网 generic feed 发布产物时生效）
 function setupAutoUpdate() {
   if (!app.isPackaged || process.env.MINGDAO_NO_AUTOUPDATE === '1') return;
+  if (updateSignaturePolicy.warning) updLog('签名策略：' + updateSignaturePolicy.warning);
   import('electron-updater')
     .then(async (updMod) => {
       const autoUpdater = updMod?.autoUpdater ?? updMod?.default?.autoUpdater ?? updMod?.default ?? updMod;
@@ -1342,7 +1408,11 @@ function setupAutoUpdate() {
         '自动更新检查启动（feed: ' + feedUrl + ' endpoint=' + endpoint.id + ' probe=' + (endpoint.ms == null ? '-' : Math.round(Number(endpoint.ms)) + 'ms') +
           (LINUX_NO_APPIMAGE ? '，deb 形态：走独立 deb 更新通道（不自动下载）' : '') +
           '；来源签名：' +
-          (requireSignatureFromEnv() ? '必须验签（MINGDAO_REQUIRE_UPDATE_SIGNATURE=1）' : '默认档（无签名时警告后安装）') +
+          (updateSignaturePolicy.requireSignature
+            ? '必须验签（打包版默认 / MINGDAO_REQUIRE_UPDATE_SIGNATURE=1；无签名=拒绝）'
+            : updateSignaturePolicy.allowUnsigned
+              ? '**已显式放行未签名更新**（MINGDAO_ALLOW_UNSIGNED_UPDATE=1）'
+              : '开发档（未打包，不强制）') +
           '，密钥环 ' + (UPDATE_PUBLIC_KEYS?.length ?? 0) + ' 把（current keyId=' + (current ? keyIdOf(current.pem) ?? '?' : '?') + '）'
       );
       let updateSeen = false;

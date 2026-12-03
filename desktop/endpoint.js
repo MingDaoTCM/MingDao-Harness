@@ -18,6 +18,19 @@
 // 诚实边界：探测只测「到达源站第一字节」的快慢，不测大文件持续吞吐（后者要真下一段字节，
 // 对用户流量不友好）；真实的 42 分钟 vs 2 分钟差异来自跨海上行/中继限速，TTFB 能区分
 // "通/不通/明显绕路"，但分不出"两个都通且都很快"时的细微差别——那种情况选谁都行。
+//
+// v0.11.0（桌面壳与发布工程审计 P2）：**base 只接受 https:// + 白名单主机**
+// （`harness.mingdao.ai` / `harness.southdns.com`）。旧实现 `MINGDAO_UPDATE_BASE` 接受任意主机、
+// 甚至 `http://`——环境变量被写入/误导（或恶意 launcher/桌面文件）即可把整条更新链（含签名取回）
+// 指向攻击者：签名与包同源，等于绕过"来源校验"。现在非白名单/非 https 一律规范化失败，
+// 调用方回退默认香港线路（绝不拼出攻击者给的 base）。
+
+/**
+ * v0.11.0：更新 base 的**主机白名单**（只放行官方源站与镜像）。
+ * 这是"只接受 https:// + 白名单"的唯一真源：`normalizeBase` 对非白名单返回 ''，
+ * 因此 env 覆盖、缓存、探测结果都只能落在这些主机上。
+ */
+export const ALLOWED_UPDATE_HOSTS = Object.freeze(['harness.mingdao.ai', 'harness.southdns.com']);
 
 /** 候选线路：`/updates/*` 与 `/downloads/*` 两边都必须提供（见文件头）。 */
 export const ENDPOINT_CANDIDATES = Object.freeze([
@@ -48,8 +61,12 @@ export const CACHE_FILE = 'endpoint.json';
 export const CACHE_VERSION = 1;
 
 /**
- * 规范化 base：去空白、去尾斜杠（允许连写多个）、拒绝非 http(s)/带 query/hash 的输入。
- * 非法输入返回 `''`（调用方据此回退默认线路，绝不拼出相对 URL）。
+ * 规范化 base：去空白、去尾斜杠（允许连写多个）、**只接受 https:// + 主机白名单**，
+ * 拒绝带 query/hash 的输入。非法输入返回 `''`（调用方据此回退默认线路，绝不拼出不可信 URL）。
+ *
+ * v0.11.0：白名单是 fail-closed 的——`http://`、任意自定义主机、IP、带端口的异名主机一律拒绝。
+ * 只允许官方源站（`harness.mingdao.ai`）与镜像（`harness.southdns.com`），路径前缀可以保留
+ * （两个站点都在根路径提供 `/updates/`、`/downloads/`）。
  * @param {unknown} input
  * @returns {string} 形如 `https://host[/path]`；非法 → `''`
  */
@@ -63,8 +80,12 @@ export function normalizeBase(input) {
   } catch {
     return '';
   }
-  if (url.protocol !== 'https:' && url.protocol !== 'http:') return '';
+  if (url.protocol !== 'https:') return '';
   if (!url.hostname) return '';
+  if (!ALLOWED_UPDATE_HOSTS.includes(url.hostname.toLowerCase())) return '';
+  // 端口/凭证不属于白名单语义：白名单只描述主机，显式端口一律拒绝（避免 :8443 之类旁路）。
+  if (url.port) return '';
+  if (url.username || url.password) return '';
   if (url.search || url.hash) return '';
   const pathname = url.pathname.replace(/\/+$/, '');
   return url.origin + pathname;
@@ -323,6 +344,8 @@ export async function selectEndpoint({
   candidates = ENDPOINT_CANDIDATES,
   timeoutMs = PROBE_TIMEOUT_MS,
 } = {}) {
+  // v0.11.0：env 覆盖同样过白名单——非 https/非白名单/带端口的 base 会在这里被规范化成 ''，
+  // 于是**不会被采用**（回落到缓存/探测/默认香港），日志里仍是 source=cache|probe|fallback。
   const normalizedEnv = normalizeBase(envBase);
   if (normalizedEnv) {
     const known = endpointOf(normalizedEnv, candidates);

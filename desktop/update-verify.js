@@ -17,25 +17,24 @@
 //
 // 三态决策（decideUpdatePolicy，纯函数，便于逐条钉边界）：
 //   · 有签名 + 验签通过            → 'install'           （可以装）
-//   · 无签名 + 默认                → 'warn-and-install'  （**如实**告诉用户"本次更新未验证来源签名"）
+//   · 无签名 + **打包版默认**          → 'reject'（v0.11.0 起 fail-closed，见下）
+//   · 无签名 + 显式 MINGDAO_ALLOW_UNSIGNED_UPDATE=1 → 'warn-and-install'（break-glass，日志显著告警）
 //   · 无签名 + MINGDAO_REQUIRE_UPDATE_SIGNATURE=1 → 'reject'
 //   · 有签名 + 验签失败 / 拿不到证据 → 'reject'           （一律拒绝，没有"忽略"选项）
 //
-// 默认为什么是 warn-and-install 而不是 reject（诚实边界，也是本轮的取舍）：
-//   当前发布链路（desktop/gen-update-yml.mjs + 服务器脚本）**还没有签名步骤**（见
-//   docs/CODE-SIGNING.md §五）。若默认 reject，等于一夜之间掐死所有存量用户的自动更新——
-//   而威胁模型里"官网 feed 被投毒"是**低概率高影响**，"更新永远装不上"是**必然发生**。
-//   所以默认放行但把话说清楚（UI + 日志都写"未验证来源签名"），把 fail-closed 开关交给
-//   发行方/高安全用户（MINGDAO_REQUIRE_UPDATE_SIGNATURE=1）。
+// v0.11.0（桌面壳与发布工程审计 P1）：**默认档从 warn-and-install 改为 reject（仅打包版）**。
+//   旧默认是 fail-open：feed 被控时攻击者只要删掉 `.sig` 并让它 404，这次更新就"降级成无签名"，
+//   而客户端会提示后照装——即"控 feed 即控更新"。deb 通道（desktop/deb-update.js + main.js）
+//   一直是 fail-closed，两条通道口径相反也让"来源校验"形同虚设。
+//   现在：`app.isPackaged` 为真时**默认要求签名**；无签名 → 拒绝安装（弹窗写明原因 + 官网手动下载）。
+//   发布链路故障时的人为放行只有一条显式路径：`MINGDAO_ALLOW_UNSIGNED_UPDATE=1`，
+//   且日志会打显著告警（UI 也仍写"未验证来源签名"）。开发/本地（未打包）默认不要求签名，
+//   避免本地跑 Electron 调试时必须伪造签名。
 //
-// v0.6.45 更新：**发布链路已接入签名**（`scripts/publish-update-sigs.mjs` 把每版 `.sig` 发到
-// `https://harness.mingdao.ai/updates/`），所以正常更新会走 "有签名 + 验签通过 → install"，
-// 不再出现"未验证来源签名"的提示。默认值仍保持 warn-and-install：签名缺失（发布侧故障、
-// 网络取不到、或 feed 被剥离签名）时，宁可提示后放行，也不把用户挡在更新之外。
-//
-// **同一处诚实**：feed 被攻击者控制时，他可以**删掉签名**把这次更新降级成"无签名"（本模块
-// 无法区分"本来没签"与"签名被剥离"）——默认档下这仍然会走到 warn-and-install。要真正关闭它，
-// 必须让发布链路**每次都签**并且客户端 REQUIRE=1（或把默认值改成 reject）。
+// **同一处诚实**：签名缺失时本模块仍无法区分"本来没签"与"签名被剥离"——所以默认必须拒绝，
+// 放行只能由本机管理员显式决定（环境变量），而不是由 feed 决定（这正是旧默认的问题）。
+// 发布侧要求：每次发版都必须把 `<安装包>.sig` 发到 feed（scripts/publish-update-sigs.mjs），
+// 否则打包版客户端会拒绝该更新。
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -110,9 +109,61 @@ export function resolveUpdatePublicKeyPem(env = process.env) {
   return { pem: UPDATE_PUBLIC_KEY_PEM, source: 'pinned' };
 }
 
-/** 是否要求"必须验签"（发行方/高安全用户开关；默认关，理由见文件头） */
+/** 是否要求"必须验签"（**只看环境变量**；打包版默认在 resolveUpdateSignaturePolicy 里给） */
 export function requireSignatureFromEnv(env = process.env) {
   return String(env.MINGDAO_REQUIRE_UPDATE_SIGNATURE || '') === '1';
+}
+
+/**
+ * v0.11.0（审计 P1）：**签名要求的唯一决策点**（纯函数，main.js 只把 app.isPackaged 传进来）。
+ *
+ * 规则（优先级从高到低）：
+ *   ① `MINGDAO_ALLOW_UNSIGNED_UPDATE=1` → 不要求签名（break-glass），带显著告警；
+ *   ② `MINGDAO_REQUIRE_UPDATE_SIGNATURE=1` → 要求签名（显式收紧，任何构建形态都生效）；
+ *   ③ 否则按构建形态：**打包版要求签名**（fail-closed），开发/本地不要求。
+ *
+ * 为什么 ① 排在最前面：发布侧签名链路故障时，用户/运维必须有一条**本机可控**的恢复路径，
+ * 而不是"等新版本"；但它是显式的、有日志告警的，**不是**旧默认那种"feed 说了算"的静默放行。
+ * @param {{env?: Record<string, string | undefined>, packaged?: boolean}} [input]
+ * @returns {{requireSignature: boolean, allowUnsigned: boolean, packaged: boolean, source: 'allow-unsigned'|'require-env'|'packaged-default'|'dev-default', warning: string}}
+ */
+export function resolveUpdateSignaturePolicy({ env = process.env, packaged = true } = {}) {
+  const allowUnsigned = String(env.MINGDAO_ALLOW_UNSIGNED_UPDATE || '') === '1';
+  const requireEnv = requireSignatureFromEnv(env);
+  const isPackaged = packaged === true;
+  /** @type {{requireSignature: boolean, allowUnsigned: boolean, packaged: boolean, source: 'allow-unsigned'|'require-env'|'packaged-default'|'dev-default', warning: string}} */
+  let out;
+  if (allowUnsigned) {
+    out = {
+      requireSignature: false,
+      allowUnsigned: true,
+      packaged: isPackaged,
+      source: 'allow-unsigned',
+      warning:
+        '⚠ 安全告警：MINGDAO_ALLOW_UNSIGNED_UPDATE=1 已设置——本次运行**显式放行无来源签名的更新**。' +
+        '这会把"更新源被投毒"的防线降级为仅 sha512（同源清单可被一起替换）；仅在发布侧签名故障、' +
+        '且你确认当前网络可信时临时使用，用完请删除该环境变量。',
+    };
+  } else if (requireEnv) {
+    out = { requireSignature: true, allowUnsigned: false, packaged: isPackaged, source: 'require-env', warning: '' };
+  } else if (isPackaged) {
+    out = {
+      requireSignature: true,
+      allowUnsigned: false,
+      packaged: true,
+      source: 'packaged-default',
+      warning: '',
+    };
+  } else {
+    out = {
+      requireSignature: false,
+      allowUnsigned: false,
+      packaged: false,
+      source: 'dev-default',
+      warning: '开发/本地构建（未打包）：更新来源签名默认不强制（打包版默认强制）。',
+    };
+  }
+  return out;
 }
 
 /**
@@ -240,8 +291,11 @@ export function decideUpdatePolicy({ hasSignature, verifyResult, requireSignatur
  * ② 本机旁车 `<包>.sig`；③ feed 目录同名 `<包>.sig`（发布侧正式载体，HTTPS 取公开数据）。
  *
  * **不要**把这里当成信任来源：攻击者控制的 feed 可以返回他自己的 .sig，也可以直接 404 把这次
- * 更新降级成"无签名"——降级后能不能装，由 decideUpdatePolicy 的默认档/开关决定（文件头已说明）。
- * @param {{filePath?: string, inlineSignature?: string, declaredSignature?: boolean, feedBase?: string, timeoutMs?: number, fetchImpl?: typeof fetch}} [input]
+ * 更新降级成"无签名"——降级后能不能装，由签名要求策略（打包版默认拒绝）决定（文件头已说明）。
+ *
+ * v0.11.0：`feedBases` 支持**按线路顺序**逐个取（选中线路优先、香港兜底）——旧实现写死香港，
+ * 用户选了深圳线路后签名仍从香港取，镜像/跨境抖动会表现为"签名取不到"（打包版默认拒绝时即更新失败）。
+ * @param {{filePath?: string, inlineSignature?: string, declaredSignature?: boolean, feedBase?: string, feedBases?: string[], timeoutMs?: number, fetchImpl?: typeof fetch}} [input]
  * @returns {Promise<{hasSignature: boolean, declared: boolean, signatureB64: string, source: string, reason: string}>}
  */
 export async function collectUpdateSignature({
@@ -249,6 +303,7 @@ export async function collectUpdateSignature({
   inlineSignature,
   declaredSignature,
   feedBase = UPDATE_FEED_BASE,
+  feedBases,
   timeoutMs = 8000,
   fetchImpl = globalThis.fetch,
 } = {}) {
@@ -259,33 +314,50 @@ export async function collectUpdateSignature({
   const side = readSignatureFile(String(filePath || ''));
   if (side.ok) return { hasSignature: true, declared, signatureB64: side.signatureB64, source: side.source, reason: '' };
   if (filePath && typeof fetchImpl === 'function') {
-    const url = new URL(encodeURIComponent(path.basename(String(filePath))) + '.sig', feedBase).href;
-    try {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-      let text = '';
+    const bases = (Array.isArray(feedBases) && feedBases.length ? feedBases : [feedBase])
+      .map((b) => String(b || '').trim())
+      .filter(Boolean);
+    const sigName = encodeURIComponent(path.basename(String(filePath))) + '.sig';
+    let lastReason = '没有可用的 feed 基址';
+    for (const base of bases) {
+      /** @type {string} */
+      let url;
       try {
-        const res = await fetchImpl(url, { signal: ctrl.signal, redirect: 'follow' });
-        if (res && res.ok) text = await res.text();
-      } finally {
-        clearTimeout(timer);
+        url = new URL(sigName, base).href;
+      } catch {
+        lastReason = `feed 基址非法：${base}`;
+        continue;
       }
-      const parsed = parseSignatureText(text);
-      if (parsed.ok) return { hasSignature: true, declared, signatureB64: parsed.signatureB64, source: 'feed 目录 ' + path.basename(url), reason: '' };
-      return { hasSignature: declared, declared, signatureB64: '', source: '无', reason: `feed 未提供可用的 ${path.basename(url)}` };
-    } catch (err) {
-      return { hasSignature: declared, declared, signatureB64: '', source: '无', reason: `取 ${path.basename(url)} 失败：${errMessage(err)}` };
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+        let text = '';
+        try {
+          const res = await fetchImpl(url, { signal: ctrl.signal, redirect: 'follow' });
+          if (res && res.ok) text = await res.text();
+        } finally {
+          clearTimeout(timer);
+        }
+        const parsed = parseSignatureText(text);
+        if (parsed.ok) {
+          return { hasSignature: true, declared, signatureB64: parsed.signatureB64, source: 'feed 目录 ' + path.basename(url), reason: '' };
+        }
+        lastReason = `feed 未提供可用的 ${path.basename(url)}`;
+      } catch (err) {
+        lastReason = `取 ${path.basename(url)} 失败：${errMessage(err)}`;
+      }
     }
+    return { hasSignature: declared, declared, signatureB64: '', source: '无', reason: lastReason };
   }
   return { hasSignature: declared, declared, signatureB64: '', source: '无', reason: side.reason };
 }
 
 /**
  * 决策 + 文案的**单源**（main.js 只负责把它交给 dialog，避免"同一结论两处措辞"）。
- * @param {{decision: 'install'|'warn-and-install'|'reject', version?: string, keyId?: string | null, reason?: string}} input
+ * @param {{decision: 'install'|'warn-and-install'|'reject', version?: string, keyId?: string | null, reason?: string, allowUnsigned?: boolean}} input
  * @returns {{allowInstall: boolean, type: 'info'|'warning', title: string, message: string, detail: string, buttons: string[], defaultId: number, cancelId: number, noLink: boolean}}
  */
-export function buildUpdateNotice({ decision, version, keyId, reason }) {
+export function buildUpdateNotice({ decision, version, keyId, reason, allowUnsigned }) {
   const v = String(version || '');
   const manual = '请从官网手动下载最新版本：https://harness.mingdao.ai/#downloads';
   if (decision === 'reject') {
@@ -329,7 +401,9 @@ export function buildUpdateNotice({ decision, version, keyId, reason }) {
     title: '更新已就绪（未验证来源签名）',
     message: `MingDao Harness v${v} 下载完成，重启应用即可完成更新`,
     detail:
-      '本次更新未验证来源签名（没能取得本版更新的发布签名）——已按默认策略安装；' + platformHint + '。\n' +
+      '本次更新未验证来源签名（没能取得本版更新的发布签名）——' +
+      (allowUnsigned === true ? '已按**显式放行**策略安装（MINGDAO_ALLOW_UNSIGNED_UPDATE=1，日志有安全告警）' : '已按默认策略安装') +
+      '；' + platformHint + '。\n' +
       '签名用于防范"更新源被投毒"；若你的环境要求必须验签，可设 MINGDAO_REQUIRE_UPDATE_SIGNATURE=1 拒绝；详情见日志与官网。',
     buttons: ['立即重启安装', '稍后'],
     defaultId: 0,
@@ -340,7 +414,7 @@ export function buildUpdateNotice({ decision, version, keyId, reason }) {
 
 /**
  * 「下载完成 → 安装」之间那一道关：校验 + 决策 + 文案（main.js 调用它，smoke §135 直接测它）。
- * @param {{filePath?: string, bytes?: Buffer | Uint8Array | string, signatureB64?: string, declaredSignature?: boolean, publicKeyPem?: string | import('node:crypto').KeyObject, keys?: Array<{id:string, pem:string, role?:string}>, requireSignature?: boolean, source?: string, version?: string}} [input]
+ * @param {{filePath?: string, bytes?: Buffer | Uint8Array | string, signatureB64?: string, declaredSignature?: boolean, publicKeyPem?: string | import('node:crypto').KeyObject, keys?: Array<{id:string, pem:string, role?:string}>, requireSignature?: boolean, allowUnsigned?: boolean, source?: string, version?: string}} [input]
  * @returns {{decision: 'install'|'warn-and-install'|'reject', hasSignature: boolean, verifyResult: {ok: boolean, reason?: string, keyId?: string | null} | null, keyId: string | null, reason: string | null, allowInstall: boolean, logLine: string, notice: ReturnType<typeof buildUpdateNotice>}}
  */
 export function evaluateUpdate({
@@ -351,6 +425,7 @@ export function evaluateUpdate({
   publicKeyPem,
   keys,
   requireSignature,
+  allowUnsigned,
   source,
   version,
 } = {}) {
@@ -370,20 +445,28 @@ export function evaluateUpdate({
   }
   const decision = decideUpdatePolicy({ hasSignature, verifyResult, requireSignature: requireSignature === true });
   const keyId = verifyResult && verifyResult.ok === true ? verifyResult.keyId ?? null : keyIdOf(publicKeyPem);
+  const explicitlyAllowed = allowUnsigned === true;
   let reason = null;
   if (decision === 'reject') {
     reason = verifyResult && verifyResult.reason
       ? verifyResult.reason
-      : '本次更新没有来源签名，而本机要求必须验签（MINGDAO_REQUIRE_UPDATE_SIGNATURE=1）';
+      : '本次更新没有来源签名，而当前构建要求必须验签（打包版默认拒绝；如确需临时放行，设 MINGDAO_ALLOW_UNSIGNED_UPDATE=1，日志会显著告警）';
   } else if (decision === 'warn-and-install') {
-    reason = 'feed 未提供来源签名（或签名不可得）';
+    reason = explicitlyAllowed
+      ? 'feed 未提供来源签名，且本机已用 MINGDAO_ALLOW_UNSIGNED_UPDATE=1 显式放行'
+      : 'feed 未提供来源签名（或签名不可得）';
   }
   const where = source ? `，签名来源=${source}` : '';
   const logLine =
     decision === 'install'
       ? `更新来源校验：签名有效（${UPDATE_SIG_ALG}，keyId=${keyId ?? '?'}${where}）→ 允许安装`
       : decision === 'warn-and-install'
-        ? // v0.6.21（§3.72）：弹窗精简成两行后，**完整解释必须落在这里**——否则"短了"就变成"少说了"。
+        ? (explicitlyAllowed
+            ? '⚠ 安全告警：**未验证来源签名的更新被显式放行**（MINGDAO_ALLOW_UNSIGNED_UPDATE=1' + where + '）——' +
+              '发布侧签名缺失/被剥离，本机管理员已选择放行。sha512 与清单同源，控 feed 者可同时替换包与清单；' +
+              '请尽快确认发布侧签名链路恢复并删除该环境变量。本更新不会改动你的配置与会话。'
+            : '') +
+          // v0.6.21（§3.72）：弹窗精简成两行后，**完整解释必须落在这里**——否则"短了"就变成"少说了"。
           // 这一行就是弹窗里"详情见日志"指向的地方：未验证的事实、为什么无法证明来源、默认档为何放行、
           // 怎么变严、以及"不改配置与会话"的保证，一条不丢。
           `更新来源校验：**本次更新未验证来源签名**（${reason}${where}）→ 按默认档放行（可设 MINGDAO_REQUIRE_UPDATE_SIGNATURE=1 改为拒绝）。` +
@@ -399,7 +482,7 @@ export function evaluateUpdate({
     reason,
     allowInstall: decision !== 'reject',
     logLine,
-    notice: buildUpdateNotice({ decision, version, keyId, reason }),
+    notice: buildUpdateNotice({ decision, version, keyId, reason, allowUnsigned: explicitlyAllowed }),
   };
 }
 

@@ -24,6 +24,38 @@ const REPO = 'MingDaoTCM/MingDao-Harness';
 export const SITE_UPDATES_DIR = '/opt/1panel/www/sites/mingdao-site/updates';
 
 /**
+ * 从资产名里解析出版本段（纯函数，可单测）。**精确相等**比较，不用子串——
+ * v0.11.0 审计 P2：旧实现 `name.includes(version)` 会让 `0.10.1` 命中 `0.10.10`、
+ * `0.6.4` 命中 `0.6.44`，把**别的版本**的 `.sig` 发布到 `/updates/`（用户验签失败/混淆）。
+ *
+ * 解析规则：去掉 `.sig` 后缀，按 `-`/`_`/`.` 切分，取第一个形如 `X.Y.Z` 的 token
+ * （安装包名约定：`mingdao-<version>-<arch>.<ext>` / `mingdao-setup-<version>-x64.exe`）。
+ * @param {string} name
+ * @returns {string | null}
+ */
+export function artifactVersionOf(name) {
+  const base = String(name || '').replace(/\.sig$/i, '');
+  const m = /(?:^|[-_.])(\d+\.\d+\.\d+)(?=[-_.]|$)/.exec(base);
+  return m ? m[1] : null;
+}
+
+/**
+ * 资产名是否属于该版本（**版本段精确相等**，不是子串匹配）。
+ * 直接对目标版本加边界断言（`[-_.]` 分隔），因此预发布版本（`0.11.0-beta.1`）同样精确匹配；
+ * 同时 `0.10.1` **不会**命中 `0.10.10` / `0.10.1x`。
+ * @param {string} name
+ * @param {string} version
+ * @returns {boolean}
+ */
+export function isArtifactOfVersion(name, version) {
+  const want = String(version || '').trim();
+  if (!want) return false;
+  const base = String(name || '').replace(/\.sig$/i, '');
+  const escaped = want.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp('(?:^|[-_.])' + escaped + '(?=[-_.]|$)').test(base);
+}
+
+/**
  * 从 Release 资产列表里挑出"该版本的签名"，并给出发布计划（纯函数，可单测）。
  *
  * 只发布**安装包**的签名：`latest*.yml.sig` 之类清单签名不进 `/updates/`——
@@ -34,7 +66,7 @@ export const SITE_UPDATES_DIR = '/opt/1panel/www/sites/mingdao-site/updates';
  */
 export function planSignaturePublish(assets, version) {
   const list = Array.isArray(assets) ? assets : [];
-  const sigs = list.map((a) => String(a?.name || '')).filter((n) => n.endsWith('.sig') && n.includes(version));
+  const sigs = list.map((a) => String(a?.name || '')).filter((n) => n.endsWith('.sig') && isArtifactOfVersion(n, version));
   const publish = [];
   const skipped = [];
   for (const sig of sigs) {
@@ -86,7 +118,8 @@ if (isMainModule()) {
   if (!version) { console.error('用法: publish-update-sigs.mjs <版本> [--dry-run] [--dir <目录>]'); process.exit(2); }
   let names;
   if (dirIdx >= 0) {
-    names = fs.readdirSync(dir).filter((n) => n.endsWith('.sig') && n.includes(version));
+    // v0.11.0：按版本段**精确**匹配（旧的 includes 会让 0.10.1 命中 0.10.10）
+    names = fs.readdirSync(dir).filter((n) => n.endsWith('.sig') && isArtifactOfVersion(n, version));
     if (!names.length) { console.error(`✗ ${dir} 里没有 ${version} 的 .sig`); process.exit(1); }
   } else {
     const token = process.env.MINGDAO_GITHUB_TOKEN;

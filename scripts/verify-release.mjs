@@ -28,11 +28,16 @@
 //
 // 环境（可选，缺失时退化到匿名/跳过）：MINGDAO_GITHUB_TOKEN / MINGDAO_GITEE_TOKEN / MINGDAO_GITCODE_TOKEN
 //
-// 检查项：
-//   · GitHub  main SHA、tag SHA、Release 存在性与附件数
-//   · Gitee   main SHA、tag SHA、Release 是否存在
-//   · GitCode main SHA、tag SHA、Release 是否存在
-//   · npm     该版本是否已发布、dist-tags.latest 是否指向它
+// 检查项（v0.11.0 起，见下方"审计 P1 修复"）：
+//   · 本地     HEAD == main == tag（三处同一提交；否则"tag 不等于 main"的坏发布会假绿）
+//   · GitHub  main == tag == 本地 HEAD、Release 存在且**必需资产逐一齐备**（7 安装包 + 7 .sig + 清单）
+//   · Gitee   main == tag == 本地 HEAD、Release 是否存在
+//   · GitCode main == tag == 本地 HEAD、Release 是否存在
+//   · npm     该版本是否已发布、dist-tags.latest **必须**指向该版本（落后 = mismatch，不再只警告）
+//   · feed    /updates/latest*.yml（香港 + 深圳）version 必须是该版本，7 个安装包 .sig 必须可达
+//
+// 审计 P1 修复（v0.11.0）：旧版远端只与**本地**比，从不比 tag 与 main——PoC 里 tag≠main、
+// npm latest 落后仍 exit 0 并打印"main 与 tag 同 SHA"；Release 只判"附件>0"；不查 /updates 与 .sig。
 //
 // 结构：**纯函数 + 薄 I/O**。判定/计数/退出码/文案都在导出的纯函数里（`test/verify-release.js`
 // 直接 import 断言），网络与 `git ls-remote` 只出现在文件末尾的薄封装中。
@@ -78,7 +83,9 @@ export const EXIT = Object.freeze({
 
 export const LABEL_UNREACHABLE = '取不到（网络/服务不可达）';
 export const TAG_PEEL_UNKNOWN = '无法确定 tag 指向的提交';
-export const SUCCESS_LINE = '✓ 四平台一致（GitHub / Gitee / GitCode 的 main 与 tag 同 SHA，Release 齐备，npm 已发该版本）';
+export const SUCCESS_LINE =
+  '✓ 四平台一致（GitHub / Gitee / GitCode 的 main == tag == 本地 HEAD，Release 必需资产齐备（含 7 个 .sig），' +
+  '/updates 清单版本与 .sig 可达，npm latest 指向该版本）';
 
 export const DEFAULT_RETRY = 2;
 export const DEFAULT_TIMEOUT_MS = 20000;
@@ -182,7 +189,9 @@ export function classifyChecks(checks) {
 export function makeMainCheck({ platform, localMain, read }) {
   let status = classifyRead(read);
   if (status === STATUS.OK && read.sha !== localMain) status = STATUS.MISMATCH;
-  const actual = status === STATUS.OK ? read.sha : read?.error ? readFailureDetail(read.error) : '远端无此分支';
+  // v0.11.0：读到 SHA 但与期望不同时必须显示实得 SHA（旧版在 mismatch 分支只显示「远端无此分支」，
+  // 把"SHA 不同"误写成"分支不存在"，排障会朝错方向走）。
+  const actual = read?.sha ? read.sha : read?.error ? readFailureDetail(read.error) : '远端无此分支';
   return {
     platform,
     item: 'main',
@@ -231,6 +240,200 @@ export function makeTagCheck({ platform, tag, localTag, peeled, unpeeled, apiPee
     return { ...base, actual: readFailureDetail(peeled.error), status: STATUS.UNREACHABLE, ok: false };
   }
   return { ...base, actual: `远端无 tag ${tag}`, status: STATUS.MISMATCH, ok: false };
+}
+
+// ---------------------------------------------------------------------------
+// v0.11.0（审计 P1）：发布资产 / 线路对齐 / feed 判据（纯函数，单测直接 import）
+// ---------------------------------------------------------------------------
+
+/** 更新 feed 的两条线路（与 desktop/endpoint.js 的候选同源；verify-release 不 import electron 壳）。 */
+export const UPDATE_FEED_HOSTS = Object.freeze([
+  Object.freeze({ id: 'hk', base: 'https://harness.mingdao.ai' }),
+  Object.freeze({ id: 'sz', base: 'https://harness.southdns.com' }),
+]);
+
+/** `/updates/` 下必须存在且 version 等于目标版本的清单（GitHub 渠道 + 官网 generic feed + deb 通道）。 */
+export const FEED_MANIFESTS = Object.freeze(['latest.yml', 'latest-linux.yml', 'latest-mac.yml', 'latest-linux-deb.yml']);
+
+/**
+ * Release 必需资产名单（按平台安装包 + 每个安装包的 `.sig` + 更新清单）。
+ * 名字取自 desktop/electron-builder.yml 的 artifactName 与实际 v0.10.1 Release（2026-11 实测）。
+ * @param {string} version
+ * @returns {{installers: string[], signatures: string[], manifests: string[]}}
+ */
+export function requiredReleaseAssets(version) {
+  const v = String(version || '').trim();
+  const installers = [
+    `mingdao-setup-${v}-x64.exe`, // Windows NSIS
+    `mingdao-${v}-x86_64.AppImage`, // Linux AppImage
+    `mingdao-${v}-amd64.deb`, // Linux deb（deb 自动更新通道）
+    `mingdao-${v}-x64.dmg`, // macOS Intel dmg
+    `mingdao-${v}-arm64.dmg`, // macOS Apple Silicon dmg
+    `MingDao.Harness-${v}-mac.zip`, // macOS Intel zip（自动更新）
+    `MingDao.Harness-${v}-arm64-mac.zip`, // macOS Apple Silicon zip（自动更新）
+  ];
+  return {
+    installers,
+    signatures: installers.map((n) => n + '.sig'),
+    manifests: ['latest.yml', 'latest-linux.yml'],
+  };
+}
+
+/**
+ * 必需资产里**缺失**的那些（纯函数）。
+ * @param {Array<string | {name?: string}>} assets Release 附件（名字或 {name}）
+ * @param {string} version
+ * @returns {{missing: string[], groups: {installers: string[], signatures: string[], manifests: string[]}, total: number}}
+ */
+export function missingReleaseAssets(assets, version) {
+  const names = new Set(
+    (Array.isArray(assets) ? assets : [])
+      .map((a) => (typeof a === 'string' ? a : String(a?.name || '')))
+      .filter(Boolean)
+  );
+  const req = requiredReleaseAssets(version);
+  const groups = {
+    installers: req.installers.filter((n) => !names.has(n)),
+    signatures: req.signatures.filter((n) => !names.has(n)),
+    manifests: req.manifests.filter((n) => !names.has(n)),
+  };
+  const missing = [...groups.installers, ...groups.signatures, ...groups.manifests];
+  return { missing, groups, total: req.installers.length + req.signatures.length + req.manifests.length };
+}
+
+/** GitHub Release 资产检查项（逐一比对必需名单；缺一个就 mismatch）。 */
+export function makeReleaseAssetsCheck({ platform, assets, version }) {
+  const { missing, groups, total } = missingReleaseAssets(assets, version);
+  const base = { platform, item: 'Release 资产' };
+  if (!missing.length) {
+    return { ...base, expected: `必需资产 ${total} 个`, actual: `齐备（${total} 个：7 安装包 + 7 .sig + 2 清单）`, status: STATUS.OK, ok: true };
+  }
+  const parts = [];
+  if (groups.installers.length) parts.push(`安装包缺 ${groups.installers.length}：${groups.installers.slice(0, 4).join('、')}${groups.installers.length > 4 ? ' …' : ''}`);
+  if (groups.signatures.length) parts.push(`.sig 缺 ${groups.signatures.length}：${groups.signatures.slice(0, 3).join('、')}${groups.signatures.length > 3 ? ' …' : ''}`);
+  if (groups.manifests.length) parts.push(`清单缺 ${groups.manifests.length}：${groups.manifests.join('、')}`);
+  return { ...base, expected: `必需资产 ${total} 个`, actual: parts.join('；'), status: STATUS.MISMATCH, ok: false };
+}
+
+/**
+ * 单平台"main == tag == 本地 HEAD"检查项（纯函数）。
+ * 这正是旧版假绿的根因：旧版 main 只与本地 main 比、tag 只与本地 tag 比，两者各自"相等"就打印
+ * "main 与 tag 同 SHA"，而 tag 与 main 之间从没比过。
+ * @param {{platform: string, tag: string, mainSha?: string|null, tagSha?: string|null, localHead?: string|null, mainUnreachable?: string, tagUnreachable?: string}} input
+ */
+export function makeAlignmentCheck({ platform, tag, mainSha, tagSha, localHead, mainUnreachable, tagUnreachable }) {
+  const base = { platform, item: `main==tag==HEAD` };
+  const expected = localHead || '（本地 HEAD 取不到）';
+  if (mainUnreachable || tagUnreachable) {
+    return { ...base, expected, actual: `${LABEL_UNREACHABLE}：${mainUnreachable || tagUnreachable}`, status: STATUS.UNREACHABLE, ok: false };
+  }
+  if (!localHead) {
+    return { ...base, expected, actual: '取不到本地 HEAD（无法判定 tag 是否就是被发布的提交）', status: STATUS.UNREACHABLE, ok: false };
+  }
+  if (!mainSha || !tagSha) {
+    return { ...base, expected, actual: `${LABEL_UNREACHABLE}：远端 main/tag 至少一项没读到时不能判定对齐`, status: STATUS.UNREACHABLE, ok: false };
+  }
+  if (mainSha === tagSha && tagSha === localHead) {
+    return { ...base, expected, actual: `${shortSha(mainSha)}（main == tag == 本地 HEAD）`, status: STATUS.OK, ok: true };
+  }
+  const diffs = [];
+  if (mainSha !== tagSha) diffs.push(`main ${shortSha(mainSha)} ≠ tag ${shortSha(tagSha)}`);
+  if (tagSha !== localHead) diffs.push(`tag ${shortSha(tagSha)} ≠ 本地 HEAD ${shortSha(localHead)}`);
+  if (mainSha !== localHead) diffs.push(`main ${shortSha(mainSha)} ≠ 本地 HEAD ${shortSha(localHead)}`);
+  return { ...base, expected, actual: diffs.join('；'), status: STATUS.MISMATCH, ok: false };
+}
+
+/** 本地 HEAD / main / tag 三者一致性检查（发布必须在 tag 提交上进行）。 */
+export function makeLocalAlignmentCheck({ head, main, tag, tagName }) {
+  const base = { platform: 'local', item: `HEAD==main==${tagName || 'tag'}` };
+  if (!head || !tag) {
+    return {
+      ...base,
+      expected: tag || '（本地应存在该 tag）',
+      actual: `${LABEL_UNREACHABLE}：本地 ${!head ? 'HEAD' : ''}${!head && !tag ? ' 与 ' : ''}${!tag ? tagName || 'tag' : ''} 取不到`,
+      status: STATUS.UNREACHABLE,
+      ok: false,
+    };
+  }
+  if (head === tag && main === tag) {
+    return { ...base, expected: shortSha(tag), actual: shortSha(head), status: STATUS.OK, ok: true };
+  }
+  const diffs = [];
+  if (tag !== head) diffs.push(`${tagName || 'tag'} ${shortSha(tag)} ≠ HEAD ${shortSha(head)}`);
+  if (main && main !== tag) diffs.push(`main ${shortSha(main)} ≠ tag ${shortSha(tag)}`);
+  return { ...base, expected: shortSha(tag), actual: `本地未对齐：${diffs.join('；')}`, status: STATUS.MISMATCH, ok: false };
+}
+
+/** npm `dist-tags.latest` 必须**等于**目标版本（v0.11.0：落后是 mismatch，不再只是警告）。 */
+export function makeNpmLatestCheck({ version, latest }) {
+  const want = String(version || '');
+  const got = String(latest || '');
+  return {
+    platform: 'npm',
+    item: 'dist-tags.latest',
+    expected: want,
+    actual: got || '（无 latest）',
+    status: got === want ? STATUS.OK : STATUS.MISMATCH,
+    ok: got === want,
+  };
+}
+
+/** 解析 latest*.yml 的顶层 version（极简：第一处行首 `version:`；解析不到返回 ''）。 */
+export function parseFeedVersion(text) {
+  const m = /^version\s*:\s*["']?([^"'\s#]+)["']?\s*$/m.exec(String(text ?? ''));
+  return m ? m[1].trim() : '';
+}
+
+/**
+ * `/updates/<file>` 清单检查项：能取到（否则 unreachable）、version 必须等于目标（否则 mismatch）。
+ * @param {{hostId: string, file: string, version: string, result: {ok: boolean, status?: number, text?: string, error?: string}}} input
+ */
+export function makeFeedManifestCheck({ hostId, file, version, result }) {
+  const platform = `feed@${hostId}`;
+  const base = { platform, item: file, expected: `version: ${version}` };
+  if (!result || !result.ok) {
+    const status = result && result.error ? STATUS.UNREACHABLE : isUnreachableHttp(result?.status) ? STATUS.UNREACHABLE : STATUS.MISMATCH;
+    const actual = result && result.error ? readFailureDetail(result.error) : `HTTP ${result?.status ?? '?'}`;
+    return { ...base, actual, status, ok: false };
+  }
+  const got = parseFeedVersion(result.text);
+  if (got === version) return { ...base, actual: `version: ${got}`, status: STATUS.OK, ok: true };
+  return {
+    ...base,
+    actual: got ? `version: ${got}（落后/超前于目标 ${version}）` : '清单里没有可解析的 version',
+    status: STATUS.MISMATCH,
+    ok: false,
+  };
+}
+
+/**
+ * 安装包 `.sig` 可达性检查（每个 host 一条聚合项）：404/410 等 4xx → mismatch（签名没发布），
+ * 5xx/超时/DNS → unreachable（取不到 ≠ 没发布）。**区分保留**是本脚本的既有纪律。
+ * @param {{hostId: string, version: string, results: Array<{name: string, ok: boolean, status?: number, error?: string}>}} input
+ */
+export function makeSigReachabilityCheck({ hostId, version, results }) {
+  const list = Array.isArray(results) ? results : [];
+  const base = { platform: `feed@${hostId}`, item: `安装包 .sig（${version}）`, expected: `${list.length} 个可达` };
+  const missing = list.filter((r) => !r.ok && !r.error && !isUnreachableHttp(r.status));
+  const unreachable = list.filter((r) => !r.ok && (r.error || isUnreachableHttp(r.status)));
+  if (!list.length) return { ...base, expected: '7 个可达', actual: '没有待检查的签名（内部错误）', status: STATUS.MISMATCH, ok: false };
+  if (missing.length) {
+    return {
+      ...base,
+      actual: `缺 ${missing.length}/${list.length}：${missing.slice(0, 4).map((r) => r.name).join('、')}${missing.length > 4 ? ' …' : ''}`,
+      status: STATUS.MISMATCH,
+      ok: false,
+    };
+  }
+  if (unreachable.length) {
+    return {
+      ...base,
+      actual: `${LABEL_UNREACHABLE}：${unreachable.length}/${list.length} 个（${unreachable[0].error || 'HTTP ' + (unreachable[0].status ?? '?')}）`,
+      status: STATUS.UNREACHABLE,
+      ok: false,
+    };
+  }
+  return { ...base, actual: `${list.length}/${list.length} 可达`, status: STATUS.OK, ok: true };
 }
 
 /**
@@ -344,6 +547,39 @@ export async function fetchJson(url, { headers = {}, timeoutMs = DEFAULT_TIMEOUT
   }
 }
 
+/**
+ * 取文本（feed 清单用）：与 fetchJson 同一套超时/错误归类，只是不解 JSON。
+ * @returns {Promise<{ok: boolean, status: number, text?: string, error?: string}>}
+ */
+export async function fetchText(url, { headers = {}, timeoutMs = DEFAULT_TIMEOUT_MS, fetchImpl = globalThis.fetch } = {}) {
+  try {
+    const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(timeoutMs) : undefined;
+    const r = await fetchImpl(url, { headers, signal });
+    if (!r.ok) return { ok: false, status: r.status };
+    return { ok: true, status: r.status, text: await r.text() };
+  } catch (e) {
+    return { ok: false, status: 0, error: String(e?.message || e) };
+  }
+}
+
+/**
+ * 确认一个 URL 可达（`.sig` 用）：先 HEAD；服务端不支持 HEAD（405/501）再退化为 GET。
+ * @returns {Promise<{ok: boolean, status: number, error?: string}>}
+ */
+export async function checkUrlReachable(url, { timeoutMs = DEFAULT_TIMEOUT_MS, fetchImpl = globalThis.fetch } = {}) {
+  const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(timeoutMs) : undefined;
+  try {
+    const r = await fetchImpl(url, { method: 'HEAD', redirect: 'follow', signal });
+    if (r.status === 405 || r.status === 501) {
+      const g = await fetchImpl(url, { method: 'GET', redirect: 'follow', signal });
+      return { ok: g.ok, status: g.status };
+    }
+    return { ok: r.ok, status: r.status };
+  } catch (e) {
+    return { ok: false, status: 0, error: String(e?.message || e) };
+  }
+}
+
 function httpTaskStatus(result) {
   if (result.ok) return STATUS.OK;
   return isUnreachableHttp(result.status) ? STATUS.UNREACHABLE : STATUS.MISMATCH;
@@ -389,13 +625,32 @@ async function resolveTagPeelViaApi(tag, unpeeledSha, { timeoutMs, retryOpts }) 
   return result;
 }
 
+/**
+ * 从 tag 的三路读取里解析出"提交 SHA"（与 makeTagCheck 同一纪律：peel 优先，绝不拿 tag 对象当提交）。
+ * @param {{peeled?: {sha?: string|null}, unpeeled?: {sha?: string|null}, apiPeel?: {sha?: string|null}|null, localTag: string|null}} input
+ * @returns {{sha: string|null, viaApi: boolean}}
+ */
+function resolveTagCommitSha({ peeled, unpeeled, apiPeel, localTag }) {
+  if (peeled?.sha) return { sha: peeled.sha, viaApi: false };
+  if (unpeeled?.sha && localTag && unpeeled.sha === localTag) return { sha: unpeeled.sha, viaApi: false };
+  if (apiPeel?.sha) return { sha: apiPeel.sha, viaApi: true };
+  return { sha: null, viaApi: false };
+}
+
 async function checkGitHosts({ version, timeoutMs, retryOpts }) {
   const tag = `v${version}`;
+  // v0.11.0（审计 P1）：主线是**本地 HEAD**（发布提交），main 与 tag 都必须等于它。
+  // 旧版分别拿远端 main 对本地 main、远端 tag 对本地 tag，于是 "tag≠main" 的坏发布也能全绿。
+  const localHead = localSha('HEAD^{commit}') || localSha('HEAD');
   const localMain = localSha('main^{commit}') || localSha('main');
   const localTag = localSha(`${tag}^{commit}`);
   const checks = [];
+
+  // 本地三者必须同一提交（tag 未打在本机 HEAD 上 → 后面"三平台一致"毫无意义）
+  checks.push(makeLocalAlignmentCheck({ head: localHead, main: localMain, tag: localTag, tagName: tag }));
+
   // 本地都没有这个 tag 时不能只显示「（取不到）」（两端都取不到就分不清是谁的问题），
-  // 直接点明「本地没有 vX.Y.Z」——这通常意味着版本号填错或该 tag 还没打。
+  // 直接点明「本地没有 vX.X.X」——这通常意味着版本号填错或该 tag 还没打。
   if (!localTag) {
     for (const name of Object.keys(GIT_URLS)) {
       checks.push({
@@ -410,7 +665,7 @@ async function checkGitHosts({ version, timeoutMs, retryOpts }) {
   }
   for (const [name, url] of Object.entries(GIT_URLS)) {
     const mainRead = await readWithRetry(url, 'refs/heads/main', { timeoutMs, retryOpts });
-    checks.push(makeMainCheck({ platform: name, localMain, read: mainRead }));
+    checks.push(makeMainCheck({ platform: name, localMain: localHead, read: mainRead }));
 
     if (!localTag) continue;
     const peeled = await readWithRetry(url, `refs/tags/${tag}^{}`, { timeoutMs, retryOpts });
@@ -424,6 +679,30 @@ async function checkGitHosts({ version, timeoutMs, retryOpts }) {
       }
     }
     checks.push(makeTagCheck({ platform: name, tag, localTag, peeled, unpeeled, apiPeel }));
+    // v0.11.0：显式比对 main 与 tag（并同时钉住本地 HEAD）——这是旧版从未做过的断言。
+    const tagCommit = resolveTagCommitSha({ peeled, unpeeled, apiPeel, localTag });
+    const mainUnreachable = !mainRead.sha && mainRead.error ? readFailureDetail(mainRead.error) : '';
+    const tagUnreachable =
+      !tagCommit.sha
+        ? peeled?.error
+          ? readFailureDetail(peeled.error)
+          : unpeeled?.error
+            ? readFailureDetail(unpeeled.error)
+            : apiPeel?.error
+              ? readFailureDetail(apiPeel.error)
+              : ''
+        : '';
+    checks.push(
+      makeAlignmentCheck({
+        platform: name,
+        tag,
+        mainSha: mainRead.sha,
+        tagSha: tagCommit.sha,
+        localHead,
+        mainUnreachable: mainUnreachable || undefined,
+        tagUnreachable: tagUnreachable || undefined,
+      })
+    );
   }
   return checks;
 }
@@ -455,8 +734,9 @@ async function checkReleases({ version, timeoutMs, retryOpts }) {
     if (!ghExists) {
       return { platform: 'GitHub', item: 'Release', expected: '存在且带安装包附件', actual: '不存在（HTTP 200 但无 tag_name）', status: STATUS.MISMATCH, ok: false };
     }
-    let ghAssets = (gh.body.assets || []).length;
-    if (ghAssets === 0 && gh.body.id) {
+    /** @type {string[]} */
+    let ghAssetNames = (gh.body.assets || []).map((a) => String(a?.name || '')).filter(Boolean);
+    if (ghAssetNames.length === 0 && gh.body.id) {
       const alt = await fetchJson(`https://api.github.com/repos/${REPO.owner}/${REPO.name}/releases/${gh.body.id}/assets?per_page=100&ts=${Date.now()}`, {
         headers: ghHeaders,
         timeoutMs,
@@ -464,8 +744,9 @@ async function checkReleases({ version, timeoutMs, retryOpts }) {
       if (!alt.ok) {
         return { platform: 'GitHub', item: 'Release', expected: '存在且带安装包附件', actual: httpFailureDetail(alt), status: httpTaskStatus(alt), ok: false };
       }
-      if (Array.isArray(alt.body)) ghAssets = alt.body.length;
+      if (Array.isArray(alt.body)) ghAssetNames = alt.body.map((a) => String(a?.name || '')).filter(Boolean);
     }
+    const ghAssets = ghAssetNames.length;
     // 0 个附件＝下载页与官网收割都会失败（Gitee/GitCode 按政策不附附件，故只对 GitHub 判）
     return {
       platform: 'GitHub',
@@ -474,9 +755,16 @@ async function checkReleases({ version, timeoutMs, retryOpts }) {
       actual: `存在（附件 ${ghAssets} 个）${ghAssets === 0 ? ' ← 附件为空：无法收割/下载' : ''}`,
       status: ghAssets > 0 ? STATUS.OK : STATUS.MISMATCH,
       ok: ghAssets > 0,
+      assets: ghAssetNames,
     };
   };
-  checks.push((await withRetry(ghTask, retryOpts)).result);
+  const ghResult = (await withRetry(ghTask, retryOpts)).result;
+  const { assets: ghAssetNames, ...ghCheck } = ghResult;
+  checks.push(ghCheck);
+  // v0.11.0（审计 P1）：不再只判"附件 > 0"——必需资产必须**逐一**存在（7 安装包 + 7 .sig + 清单）。
+  if (Array.isArray(ghAssetNames)) {
+    checks.push(makeReleaseAssetsCheck({ platform: 'GitHub', assets: ghAssetNames, version }));
+  }
 
   // Gitee（token 走 query）
   const giteeQ = token.gitee ? `?access_token=${token.gitee}` : '';
@@ -546,17 +834,47 @@ async function checkNpm({ version, timeoutMs, retryOpts }) {
       status: published ? STATUS.OK : STATUS.MISMATCH,
       ok: published,
     },
-    // 回填版会用 --tag backfill 发布，latest 不一定指向它 —— 只警告不判失败
-    {
-      platform: 'npm',
-      item: 'dist-tags.latest',
-      expected: `${V}（回填版可为其他）`,
-      actual: latest,
-      status: STATUS.OK,
-      ok: true,
-      warn: latest !== V,
-    },
+    // v0.11.0（审计 P1）：npm latest 落后就是**发布没完成**（旧版只警告 → PoC 里 latest 落后仍 exit 0）。
+    // 回填（--tag backfill）场景如确需保留旧 latest，属于发布前决策，不能由脚本静默放过。
+    makeNpmLatestCheck({ version: V, latest }),
   ];
+}
+
+/**
+ * v0.11.0（审计 P1）：校验 feed 的**内容**，而不只是"Release 有附件"。
+ *   ① `/updates/latest*.yml`（香港 + 深圳）的 version 必须等于目标版本；
+ *   ② 7 个安装包的 `.sig` 必须可从 `/updates/` 取到（打包版客户端默认 fail-closed，缺签名=更新被拒）。
+ * 网络取不到仍是 unreachable（exit 2），文件缺失/版本不对才是 mismatch（exit 1）。
+ */
+async function checkUpdateFeeds({ version, timeoutMs, retryOpts }) {
+  /** @type {any[]} */
+  const checks = [];
+  const required = requiredReleaseAssets(version);
+  for (const host of UPDATE_FEED_HOSTS) {
+    const manifestChecks = await Promise.all(
+      FEED_MANIFESTS.map(async (file) => {
+        const { result } = await withRetry(async () => {
+          const r = await fetchText(`${host.base}/updates/${file}`, { timeoutMs });
+          const status = r.ok ? STATUS.OK : isUnreachableHttp(r.status) ? STATUS.UNREACHABLE : STATUS.MISMATCH;
+          return { ...r, status };
+        }, retryOpts);
+        return makeFeedManifestCheck({ hostId: host.id, file, version, result });
+      })
+    );
+    checks.push(...manifestChecks);
+    const sigResults = await Promise.all(
+      required.signatures.map(async (sig) => {
+        const { result } = await withRetry(async () => {
+          const r = await checkUrlReachable(`${host.base}/updates/${encodeURIComponent(sig)}`, { timeoutMs });
+          const status = r.ok ? STATUS.OK : isUnreachableHttp(r.status) ? STATUS.UNREACHABLE : STATUS.MISMATCH;
+          return { ...r, status };
+        }, retryOpts);
+        return { name: sig, ...result };
+      })
+    );
+    checks.push(makeSigReachabilityCheck({ hostId: host.id, version, results: sigResults }));
+  }
+  return checks;
 }
 
 // ---------------------------------------------------------------------------
@@ -570,7 +888,12 @@ async function main() {
   const retryOpts = { retries: opts.retry };
   const ctx = { version: V, timeoutMs: opts.timeoutMs, retryOpts };
 
-  const checks = [...(await checkGitHosts(ctx)), ...(await checkReleases(ctx)), ...(await checkNpm(ctx))];
+  const checks = [
+    ...(await checkGitHosts(ctx)),
+    ...(await checkReleases(ctx)),
+    ...(await checkNpm(ctx)),
+    ...(await checkUpdateFeeds(ctx)),
+  ];
   const classified = classifyChecks(checks);
 
   if (opts.json) {

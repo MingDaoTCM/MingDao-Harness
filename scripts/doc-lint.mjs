@@ -206,6 +206,15 @@ function parseDispatchKeys(src) {
       if (!kinds.has(kind) && !/未实现/.test(line)) problems.push(`PACK-API.md 把未实现的 kind 当成可用：${kind}（该行未标注"未实现"）`);
     }
   }
+  // v0.11.0（审计 P2）：**匹配 0 处不能判绿**。② 在 v0.8.1 踩过同一个坑（正则锚点过时 → 0 个 →
+  // 所有命令永久免检，而脚本照样打印通过）。③ 的表格/kind 写法一旦变化，seen=0 同样意味着
+  // "这个守卫什么都没查"，必须按失败处理（fail-closed），而不是静默放行。
+  if (seen === 0) {
+    problems.push(
+      'PACK-API.md 的 kind 表没有匹配到任何 kind（seen=0）——空守卫会让这条检查永久免检，按失败处理。' +
+        '请检查 docs/PACK-API.md 的表格写法（`| … | \`kind-name\` … |`）或 scripts/doc-lint.mjs 的匹配规则'
+    );
+  }
   console.log(`③ PACK-API kind：KINDS=${kinds.size} 个，表中提及 ${seen} 处`);
 }
 

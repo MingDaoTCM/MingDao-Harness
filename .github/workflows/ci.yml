@@ -811,6 +811,126 @@ jobs:
             echo "::error title=deb-update 失败（${{ runner.os }} / node ${{ matrix.node }})::$msg"
           fi
           exit $code
+      # ── v0.11.0：补齐 run-all 里此前不在任何 workflow 的 7 个套件 ──
+      - name: 权限批 93（提权前缀 / 软 deny 大小写 / 沙箱降级披露 / 无令牌不得提权，v0.10.1）
+        # v0.11.0（审计 P2 门禁接线）：`test/run-all.mjs` 里有 7 个套件**不在任何 workflow**——
+        # run-all 是本地/发版口径，CI 不跑就等于"号称全量、实际漏 7 套"。这里补齐（非 macOS 腿，
+        # 与相邻套件同一注解包装；desktop-endpoint 纯函数零网络，恰好适合在这一腿跑）。
+        # 提权边界回归；纯函数 + 本机。
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          set +e
+          node test/permissions-batch93.js > /tmp/t.out 2>&1; code=$?
+          cat /tmp/t.out
+          if [ $code -ne 0 ]; then
+            msg=$(grep -A6 -m1 -E 'AssertionError|Error:|✗' /tmp/t.out | tr '\n' ' ' | tr -s ' ' | cut -c1-700)
+            [ -n "$msg" ] || msg=$(tail -c 500 /tmp/t.out | tr '\n' ' ')
+            echo "::error title=permissions-batch93 失败（${{ runner.os }} / node ${{ matrix.node }})::$msg"
+          fi
+          exit $code
+      - name: 配置写失败（报告2 M-07：磁盘满/只读必须 500 + ok:false）
+        # v0.11.0（审计 P2 门禁接线）：`test/run-all.mjs` 里有 7 个套件**不在任何 workflow**——
+        # run-all 是本地/发版口径，CI 不跑就等于"号称全量、实际漏 7 套"。这里补齐（非 macOS 腿，
+        # 与相邻套件同一注解包装；desktop-endpoint 纯函数零网络，恰好适合在这一腿跑）。
+        # 写失败不得报成功；临时目录。
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          set +e
+          node test/config-save-failure.js > /tmp/t.out 2>&1; code=$?
+          cat /tmp/t.out
+          if [ $code -ne 0 ]; then
+            msg=$(grep -A6 -m1 -E 'AssertionError|Error:|✗' /tmp/t.out | tr '\n' ' ' | tr -s ' ' | cut -c1-700)
+            [ -n "$msg" ] || msg=$(tail -c 500 /tmp/t.out | tr '\n' ' ')
+            echo "::error title=config-save-failure 失败（${{ runner.os }} / node ${{ matrix.node }})::$msg"
+          fi
+          exit $code
+      - name: 代码高亮（报告3 M-3：原文切 token + 逐段转义，XSS 安全）
+        # v0.11.0（审计 P2 门禁接线）：`test/run-all.mjs` 里有 7 个套件**不在任何 workflow**——
+        # run-all 是本地/发版口径，CI 不跑就等于"号称全量、实际漏 7 套"。这里补齐（非 macOS 腿，
+        # 与相邻套件同一注解包装；desktop-endpoint 纯函数零网络，恰好适合在这一腿跑）。
+        # 前端纯函数。
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          set +e
+          node test/highlight.js > /tmp/t.out 2>&1; code=$?
+          cat /tmp/t.out
+          if [ $code -ne 0 ]; then
+            msg=$(grep -A6 -m1 -E 'AssertionError|Error:|✗' /tmp/t.out | tr '\n' ' ' | tr -s ' ' | cut -c1-700)
+            [ -n "$msg" ] || msg=$(tail -c 500 /tmp/t.out | tr '\n' ' ')
+            echo "::error title=highlight 失败（${{ runner.os }} / node ${{ matrix.node }})::$msg"
+          fi
+          exit $code
+      - name: 更新线路选择（香港/深圳：候选/排序/缓存/env 白名单/镜像回退 v0.9.2）
+        # v0.11.0（审计 P2 门禁接线）：`test/run-all.mjs` 里有 7 个套件**不在任何 workflow**——
+        # run-all 是本地/发版口径，CI 不跑就等于"号称全量、实际漏 7 套"。这里补齐（非 macOS 腿，
+        # 与相邻套件同一注解包装；desktop-endpoint 纯函数零网络，恰好适合在这一腿跑）。
+        # 纯函数 + main.js 源码接线；零网络。
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          set +e
+          node test/desktop-endpoint.js > /tmp/t.out 2>&1; code=$?
+          cat /tmp/t.out
+          if [ $code -ne 0 ]; then
+            msg=$(grep -A6 -m1 -E 'AssertionError|Error:|✗' /tmp/t.out | tr '\n' ' ' | tr -s ' ' | cut -c1-700)
+            [ -n "$msg" ] || msg=$(tail -c 500 /tmp/t.out | tr '\n' ' ')
+            echo "::error title=desktop-endpoint 失败（${{ runner.os }} / node ${{ matrix.node }})::$msg"
+          fi
+          exit $code
+      - name: 符号链接能力探测（报告3 H-3：ENOSPC/EPERM 注入、只探测一次）
+        # v0.11.0（审计 P2 门禁接线）：`test/run-all.mjs` 里有 7 个套件**不在任何 workflow**——
+        # run-all 是本地/发版口径，CI 不跑就等于"号称全量、实际漏 7 套"。这里补齐（非 macOS 腿，
+        # 与相邻套件同一注解包装；desktop-endpoint 纯函数零网络，恰好适合在这一腿跑）。
+        # 临时目录；非 macOS 腿跑也能覆盖主路径。
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          set +e
+          node test/link-support.js > /tmp/t.out 2>&1; code=$?
+          cat /tmp/t.out
+          if [ $code -ne 0 ]; then
+            msg=$(grep -A6 -m1 -E 'AssertionError|Error:|✗' /tmp/t.out | tr '\n' ' ' | tr -s ' ' | cut -c1-700)
+            [ -n "$msg" ] || msg=$(tail -c 500 /tmp/t.out | tr '\n' ' ')
+            echo "::error title=link-support 失败（${{ runner.os }} / node ${{ matrix.node }})::$msg"
+          fi
+          exit $code
+      - name: 会话事件日志（v0.7.1 M-11：事件流写入/读取与旧会话兼容）
+        # v0.11.0（审计 P2 门禁接线）：`test/run-all.mjs` 里有 7 个套件**不在任何 workflow**——
+        # run-all 是本地/发版口径，CI 不跑就等于"号称全量、实际漏 7 套"。这里补齐（非 macOS 腿，
+        # 与相邻套件同一注解包装；desktop-endpoint 纯函数零网络，恰好适合在这一腿跑）。
+        # 临时目录 + 纯逻辑。
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          set +e
+          node test/session-events.js > /tmp/t.out 2>&1; code=$?
+          cat /tmp/t.out
+          if [ $code -ne 0 ]; then
+            msg=$(grep -A6 -m1 -E 'AssertionError|Error:|✗' /tmp/t.out | tr '\n' ' ' | tr -s ' ' | cut -c1-700)
+            [ -n "$msg" ] || msg=$(tail -c 500 /tmp/t.out | tr '\n' ' ')
+            echo "::error title=session-events 失败（${{ runner.os }} / node ${{ matrix.node }})::$msg"
+          fi
+          exit $code
+      - name: 会话侧车清理（报告2 M-06：删除/改名原子清理全部侧车）
+        # v0.11.0（审计 P2 门禁接线）：`test/run-all.mjs` 里有 7 个套件**不在任何 workflow**——
+        # run-all 是本地/发版口径，CI 不跑就等于"号称全量、实际漏 7 套"。这里补齐（非 macOS 腿，
+        # 与相邻套件同一注解包装；desktop-endpoint 纯函数零网络，恰好适合在这一腿跑）。
+        # 临时目录；文件锁语义在非 macOS 腿一致。
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          set +e
+          node test/session-sidecars.js > /tmp/t.out 2>&1; code=$?
+          cat /tmp/t.out
+          if [ $code -ne 0 ]; then
+            msg=$(grep -A6 -m1 -E 'AssertionError|Error:|✗' /tmp/t.out | tr '\n' ' ' | tr -s ' ' | cut -c1-700)
+            [ -n "$msg" ] || msg=$(tail -c 500 /tmp/t.out | tr '\n' ' ')
+            echo "::error title=session-sidecars 失败（${{ runner.os }} / node ${{ matrix.node }})::$msg"
+          fi
+          exit $code
       - name: 文档守卫（链接 / 命令表 / kind / 模型 id / 架构覆盖 / API 表 / 变异总数）
         # v0.6.8（文档审计 §7.7）：把"文档与代码不一致"变成 CI 红——此前全靠人肉复查，
         # 结果 ARCHITECTURE 停在 v0.1.x、PACK-API 列了未实现的 kind、README 的 CI 矩阵与模型 id 过时。

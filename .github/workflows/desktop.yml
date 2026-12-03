@@ -59,38 +59,37 @@ jobs:
       - name: 同步桌面版版本号（与根 package.json 联动）
         working-directory: desktop
         run: node ../scripts/sync-versions.mjs
-      - name: 安装 Electron 依赖（npmmirror 镜像）
+      # v0.11.0（桌面壳与发布工程审计 P1）：**不再走第三方镜像**。
+      # 旧实现把 Electron 运行时与 builder 工具链都指向 npmmirror（镜像同时提供二进制与校验和，
+      # 同源即同谋：镜像被投毒 → 产出被我们签名/公证的恶意包自动下发）。现在只用 npm 官方 registry
+      # + electron-builder 的官方 GitHub 源；依赖安装用 `npm ci`（锁文件固定整棵依赖树，
+      # `npm install` 会按 ranges 漂移，等于每次构建的依赖都不可复现）。
+      # 锁文件 desktop/package-lock.json 已提交；`npm ci` 与 package.json 不同步时会直接失败（fail-closed）。
+      - name: 安装 Electron 依赖（官方源 + npm ci）
         working-directory: desktop
-        env:
-          ELECTRON_MIRROR: https://npmmirror.com/mirrors/electron/
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - name: 打包
         working-directory: desktop
         shell: bash
         run: |
+          set -euo pipefail
           # 未配置的签名 Secrets 会被 Actions 替换为空字符串，electron-builder 将空串视为有效证书路径而快速报错——先清空再构建
           for k in CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_CLIENT_SECRET; do
-            if [ -z "${!k}" ]; then unset "$k"; fi
+            if [ -z "${!k:-}" ]; then unset "$k"; fi
           done
           # Apple Developer ID 证书只用于 macOS：非 macOS 腿强制清空 CSC_*，防止 electron-builder
           # 拿 Apple 证书给 Windows exe 做 Authenticode「签名」（产生无效签名，比不签更糟）
           if [ "$RUNNER_OS" != "macOS" ]; then
             unset CSC_LINK CSC_KEY_PASSWORD
           fi
-          # electron-builder 会从 GitHub Release 端点拉取工具链（winCodeSign / nsis / appimage）。
-          # v0.6.44 实测该端点持续返回 **HTTP 504**（本机/香港/深圳同时刻同 URL 也 504，是外部故障），
-          # 整条发版因此卡住，只能临时开恢复分支手工改镜像。这里把"失败了再换镜像"做成一等公民：
-          # 先走默认（最快、最新），失败一次自动切 npmmirror 重试，最后仍失败才红。
-          set +e
-          npx electron-builder ${{ matrix.args }} --publish never
-          rc=$?
-          if [ $rc -ne 0 ]; then
-            echo "::warning title=electron-builder 首次失败，切镜像重试::rc=$rc（常见原因：GitHub 工具链端点 504）"
-            export ELECTRON_BUILDER_BINARIES_MIRROR="https://registry.npmmirror.com/-/binary/electron-builder-binaries/"
+          # v0.11.0（审计 P1）：**不再回退第三方镜像**。旧实现在 electron-builder 失败时切
+          # `ELECTRON_BUILDER_BINARIES_MIRROR`（npmmirror）重试——镜像同时提供二进制与校验和，
+          # 被投毒即可让带我们签名的安装包内置恶意工具链产物。现在只走官方来源；
+          # 官方端点偶发 504（v0.6.44 实测）时重试一次**同一官方命令**，仍失败才红。
+          if ! npx electron-builder ${{ matrix.args }} --publish never; then
+            echo "::warning title=electron-builder 首次失败，官方源重试一次::常见原因：GitHub 工具链端点 504"
             npx electron-builder ${{ matrix.args }} --publish never
-            rc=$?
           fi
-          exit $rc
       # 打包冒烟（0.2.2 事故护栏）：真实运行打包产物主进程（xvfb 无窗口），模块求值通过即退出 0。
       # 只跑 Linux 腿：导入缺失/路径错误这类 bug 平台无关，一个平台就足以拦截；三平台都跑浪费时长。
       - name: 打包冒烟（主进程模块求值，xvfb）
@@ -137,6 +136,23 @@ jobs:
           node-version: 22
       - name: 安装类型检查依赖
         run: npm ci --no-audit --no-fund
+      # v0.11.0（审计 P1）：publish 此前只依赖 build + preflight/smoke/strict——doc-lint、变异、
+      # 其余测试套件都不跑，而 ci.yml 是**另一个 workflow**，它红不阻塞发版。tag 树因此可以
+      # 带着文档漂移/变异漏网/套件失败产出正式 Release。这里把 ci 的关键门禁在 tag 树上重跑：
+      #   ① tag 必须 == v${package.json.version}（旧版允许推任意 v* tag 发任意版本号）；
+      #   ② doc-lint（文档守卫）、③ mutate:shard（变异有效性）、④ run-all（全量套件）。
+      - name: 校验 tag 与版本一致（tag == v${version}）
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./package.json').version")"
+          echo "tag=$TAG package.version=$VERSION"
+          if [ "$TAG" != "v$VERSION" ]; then
+            echo "::error title=tag/version 不一致::tag=$TAG 但 package.json version=$VERSION（应为 v$VERSION）；拒绝发布"
+            exit 1
+          fi
       - name: 发布前门禁（preflight + 冒烟 + strict 棘轮）
         shell: bash
         run: |
@@ -144,6 +160,17 @@ jobs:
           node scripts/preflight.mjs
           node test/smoke.js
           node scripts/strict-ratchet.mjs
+      - name: 文档守卫（doc-lint）
+        run: node scripts/doc-lint.mjs
+      - name: 变异验证（mutate:shard）
+        run: npm run mutate:shard
+      - name: 全量测试套件（run-all，与 ci.yml 同口径）
+        # run-all 覆盖 smoke/e2e/加固/桌面更新链等全部套件；单独再跑 preflight/smoke 是为了
+        # 在 run-all 之前用更短的反馈时间挡住最常见的坏树（失败信息也更集中）。
+        shell: bash
+        run: |
+          set -euo pipefail
+          node test/run-all.mjs
   publish:
     needs: [build, test]
     runs-on: ubuntu-latest
@@ -240,7 +267,9 @@ jobs:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -uo pipefail
+          # v0.11.0（审计 P1）：旧版 `set -uo pipefail` 缺 `-e`——签名/上传命令失败后脚本继续，
+          # 步骤仍可能以 0 退出（发布出"没签名的产物"或"签名没上传"却显示绿）。现在 fail-closed。
+          set -euo pipefail
           TAG="${{ github.ref_name }}"; REPO="${{ github.repository }}"
           # download-artifact 把每个 artifact 解到 artifacts/<name>/ 下；脚本自 v0.6.39 起
           # **默认递归**并把 .sig 写在同目录（保留相对路径），所以这里一次调用即可。

@@ -177,6 +177,56 @@ const ok = (name) => { passed += 1; console.log(`  ✓ ${name}`); };
   ok('⑩b 主路径：不再走单钥（否则 current 更新会被误拒）——单钥路径仍按既定策略 reject');
 }
 
+// ---------- ⑪ v0.11.0（审计 P1）：打包版默认 fail-closed（无签名=拒绝）；显式开关放行且告警 ----------
+{
+  // ① 打包版默认 → 必须验签
+  const packed = U.resolveUpdateSignaturePolicy({ env: {}, packaged: true });
+  assert.equal(packed.requireSignature, true, '打包版默认必须要求来源签名（旧默认 fail-open 已修）');
+  assert.equal(packed.allowUnsigned, false, '打包版默认不得放行无签名');
+  assert.equal(packed.source, 'packaged-default');
+  // ② 开发/本地默认 → 不强制（否则本地调试必须伪造签名）
+  const dev = U.resolveUpdateSignaturePolicy({ env: {}, packaged: false });
+  assert.equal(dev.requireSignature, false, '开发/本地构建默认不强制（打包版才强制）');
+  assert.equal(dev.source, 'dev-default');
+  ok('⑪ 签名策略：打包版默认 require / 开发版默认不 require');
+
+  // ③ 无签名 + 打包版默认 → reject（不是"警告后照装"）
+  const noSigPacked = U.evaluateUpdate({ signatureB64: '', requireSignature: packed.requireSignature, version: '0.11.0' });
+  assert.equal(noSigPacked.decision, 'reject', `无签名 + 打包版默认必须 reject（实际 ${noSigPacked.decision}）`);
+  assert.equal(noSigPacked.allowInstall, false, 'reject 必须 allowInstall=false');
+  assert.match(String(noSigPacked.reason), /MINGDAO_ALLOW_UNSIGNED_UPDATE=1/, '拒绝原因必须给出唯一的显式放行开关');
+  ok('⑪b 无签名 + 打包版默认 → reject（不放行、给出显式开关说明）');
+
+  // ④ 显式开关 → 放行（warn-and-install），且日志/文案显著告警
+  const relaxed = U.resolveUpdateSignaturePolicy({ env: { MINGDAO_ALLOW_UNSIGNED_UPDATE: '1' }, packaged: true });
+  assert.equal(relaxed.requireSignature, false, 'MINGDAO_ALLOW_UNSIGNED_UPDATE=1 必须覆盖打包版默认');
+  assert.equal(relaxed.allowUnsigned, true);
+  assert.equal(relaxed.source, 'allow-unsigned');
+  assert.match(relaxed.warning, /安全告警/, '策略对象必须带显著告警文案');
+  const allowed = U.evaluateUpdate({
+    signatureB64: '',
+    requireSignature: relaxed.requireSignature,
+    allowUnsigned: relaxed.allowUnsigned,
+    version: '0.11.0',
+  });
+  assert.equal(allowed.decision, 'warn-and-install', '显式开关下无签名 → 放行但如实告警');
+  assert.equal(allowed.allowInstall, true);
+  assert.match(allowed.logLine, /安全告警/, '日志必须显著告警（不能静默放行）');
+  assert.match(allowed.logLine, /MINGDAO_ALLOW_UNSIGNED_UPDATE=1/, '日志必须写明是哪个开关放行的');
+  assert.match(allowed.notice.detail, /显式放行/, '弹窗也必须说明这是显式放行，而不是"默认策略"');
+  ok('⑪c 显式放行开关 → warn-and-install，且日志/弹窗显著告警');
+
+  // ⑤ 显式 REQUIRE=1 在任何构建形态都收紧（含开发版）
+  const forced = U.resolveUpdateSignaturePolicy({ env: { MINGDAO_REQUIRE_UPDATE_SIGNATURE: '1' }, packaged: false });
+  assert.equal(forced.requireSignature, true, 'MINGDAO_REQUIRE_UPDATE_SIGNATURE=1 必须在开发版也生效');
+  assert.equal(forced.source, 'require-env');
+  // ⑥ 放行开关优先于 REQUIRE（break-glass 的确定性：两个都设时以放行为准，且必须告警）
+  const both = U.resolveUpdateSignaturePolicy({ env: { MINGDAO_ALLOW_UNSIGNED_UPDATE: '1', MINGDAO_REQUIRE_UPDATE_SIGNATURE: '1' }, packaged: true });
+  assert.equal(both.requireSignature, false, '两个开关都设时以显式放行为准（且日志告警）');
+  assert.equal(both.allowUnsigned, true);
+  ok('⑪d REQUIRE=1 对开发版也生效；放行开关优先于 REQUIRE 且必带告警');
+}
+
 console.log(`\n更新来源签名：${passed} 项通过`);
 
 console.log(`\n更新来源签名：${passed} 项通过`);

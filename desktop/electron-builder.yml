@@ -66,8 +66,11 @@ publish:
   provider: generic
   url: https://harness.mingdao.ai/updates/
 
-electronDownload:
-  mirror: https://npmmirror.com/mirrors/electron/
+# v0.11.0（桌面壳与发布工程审计 P1）：**不得**为 Electron 运行时配置第三方镜像。
+# 旧配置 `electronDownload.mirror: https://npmmirror.com/mirrors/electron/` 与 CI 的
+# ELECTRON_MIRROR 一起，把「运行时二进制 + 校验和」都交给第三方：镜像被投毒即可让
+# 我们签名/公证的安装包内置恶意 Electron。现在走 electron-builder 默认的官方来源
+# （GitHub Releases）；如确需镜像，必须同时 pin 官方 checksum（不能只用镜像自己的校验和）。
 
 # —— 代码签名（可选，详见 ../docs/CODE-SIGNING.md） ——
 # 传统证书（OV/EV）：无需改本文件——设置 CSC_LINK（pfx base64）+ CSC_KEY_PASSWORD 即可。

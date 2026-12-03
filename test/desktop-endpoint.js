@@ -57,19 +57,36 @@ const NOW = 1_800_000_000_000; // 固定时间戳（避免测试依赖真实时�
   ok('① 候选列表：hk/sz 两条、base 精确、默认香港、探测 3s / 缓存 24h / env 名固定');
 }
 
-// ---------- ② normalizeBase：去尾斜杠与非法输入 ----------
+// ---------- ② normalizeBase：去尾斜杠、https+白名单、非法输入 ----------
 {
   assert.equal(E.normalizeBase('https://harness.mingdao.ai/'), HK, '尾斜杠必须去掉');
   assert.equal(E.normalizeBase('https://harness.mingdao.ai///'), HK, '连写尾斜杠也必须去干净');
   assert.equal(E.normalizeBase('  https://harness.mingdao.ai  '), HK, '两侧空白必须去掉');
   assert.equal(E.normalizeBase(SZ + '/'), SZ);
   assert.equal(E.normalizeBase(SZ), SZ);
-  assert.equal(E.normalizeBase('https://h.example/mirror/'), 'https://h.example/mirror', '路径前缀保留（不吞 /mirror）');
-  for (const bad of ['', '   ', 'harness.southdns.com', '/updates/', 'javascript:alert(1)', 'ftp://h', 'https://h/?a=1', 'https://h/#x']) {
-    assert.equal(E.normalizeBase(bad), '', `非法 base（${JSON.stringify(bad)}）必须返回空串，不能拼出相对 URL`);
+  // v0.11.0（审计 P2）：任意主机 / http:// 一律拒绝（旧实现接受任意 host 与 http）。
+  for (const bad of [
+    '',
+    '   ',
+    'harness.southdns.com',
+    '/updates/',
+    'javascript:alert(1)',
+    'ftp://h',
+    'http://harness.mingdao.ai', // 明文降级：签名与包都会被中间人替换
+    'https://evil.example/mirror/', // 白名单外主机
+    'https://harness.mingdao.ai.evil.example', // 后缀伪装
+    'https://harness.mingdao.ai:8443', // 显式端口旁路
+    'https://user:pass@harness.mingdao.ai', // 凭证旁路
+    'https://h/?a=1',
+    'https://h/#x',
+    'https://harness.southdns.com/updates?x=1',
+  ]) {
+    assert.equal(E.normalizeBase(bad), '', `非法 base（${JSON.stringify(bad)}）必须返回空串，不能拼出不可信 URL`);
   }
   assert.equal(E.normalizeBase(/** @type {any} */ (null)), '', 'null 必须返回空串');
-  ok('② normalizeBase：去尾斜杠/空白、保留路径前缀、拒绝相对/非 http(s)/带 query 或 hash');
+  assert.deepEqual([...E.ALLOWED_UPDATE_HOSTS], ['harness.mingdao.ai', 'harness.southdns.com'], '白名单必须恰好是官方源站 + 深圳镜像');
+  assert.ok(Object.isFrozen(E.ALLOWED_UPDATE_HOSTS), '白名单必须冻结（不许运行期被改）');
+  ok('② normalizeBase：去尾斜杠/空白；只接受 https + 白名单主机（拒绝 http/异名/端口/凭证/query/hash）');
 }
 
 // ---------- ③ URL 拼接：base 去尾斜杠 ----------
@@ -174,10 +191,14 @@ const NOW = 1_800_000_000_000; // 固定时间戳（避免测试依赖真实时�
   assert.equal(env.base, SZ, 'env 的 base 必须被规范化（去尾斜杠）');
   assert.equal(probed, 0, 'env 覆盖时必须**不探测**（排障场景不能多等一轮）');
   assert.equal(env.cacheRecord, null, 'env 覆盖不得污染 24h 缓存');
-  const custom = await E.selectEndpoint({ envBase: 'https://update.example/mirror', now: NOW, probe: async () => ({ ms: 1 }) });
-  assert.equal(custom.source, 'env');
-  assert.equal(custom.id, 'env', '非候选的自定义 base 用 id=env 标注（日志仍可见）');
-  assert.equal(custom.base, 'https://update.example/mirror');
+  // v0.11.0：非白名单 / http:// 的 env 覆盖必须被**忽略**（旧实现直接采用 = 控 env 即控更新链）。
+  const custom = await E.selectEndpoint({ envBase: 'https://update.example/mirror', now: NOW, probe: null });
+  assert.equal(custom.source, 'fallback', '白名单外的 env base 必须被忽略并回退香港（实际 ' + custom.source + '）');
+  assert.equal(custom.base, HK);
+  const httpEnv = await E.selectEndpoint({ envBase: 'http://harness.mingdao.ai', now: NOW, probe: null });
+  assert.equal(httpEnv.base, HK, 'http:// 的 env base 必须被忽略（不接受明文降级）');
+  const portEnv = await E.selectEndpoint({ envBase: 'https://harness.mingdao.ai:8443', now: NOW, probe: null });
+  assert.equal(portEnv.base, HK, '带端口的 env base 必须被忽略（白名单只描述主机）');
   const ignored = await E.selectEndpoint({
     envBase: 'not a url',
     now: NOW,
@@ -186,7 +207,7 @@ const NOW = 1_800_000_000_000; // 固定时间戳（避免测试依赖真实时�
   });
   assert.equal(ignored.source, 'cache', '非法 env 值必须被忽略（回落到缓存），不能拼出相对 URL');
   assert.equal(ignored.base, SZ);
-  ok('⑦ selectEndpoint：env 覆盖优先 / 不探测 / 不写缓存；非法 env 被忽略；自定义 base 标 id=env');
+  ok('⑦ selectEndpoint：白名单内 env 覆盖优先 / 不探测 / 不写缓存；非白名单与 http:// 被忽略并回退香港');
 }
 
 // ---------- ⑧ 主入口：24h 缓存命中（不再探测） ----------
@@ -323,7 +344,10 @@ const NOW = 1_800_000_000_000; // 固定时间戳（避免测试依赖真实时�
   assert.match(mainSrc, /getUpdateResource\('\/downloads\/' \+ feed\.path/, 'deb 安装包下载必须走带镜像回退的取资源函数');
   assert.match(mainSrc, /isMirrorMiss\(err\)/, '镜像缺文件时必须自动回退香港再试一次');
   assert.match(mainSrc, /fallbackChain\(updateBase\(\)\)/, '回退链必须由选中线路 + 香港组成');
-  ok('⑮ 源码接线：feed / deb 包 / .sig / 官网链接 / setFeedURL 全部跟随选中线路，404 回退香港');
+  // v0.11.0（审计 P2）：electron-updater 的签名取回也必须跟随选中线路（旧实现写死香港）
+  assert.match(mainSrc, /const sigFeedBases = fallbackChain\(updateBase\(\)\)\.map\(\(b\) => updatesBase\(b\)\)/, '签名取回的 base 必须由选中线路 + 香港兜底计算');
+  assert.match(mainSrc, /feedBases: sigFeedBases/, 'collectUpdateSignature 必须收到按线路排序的 feedBases（不得回落默认香港）');
+  ok('⑮ 源码接线：feed / deb 包 / .sig / 官网链接 / setFeedURL 全部跟随选中线路，404 回退香港（签名取回也跟随线路）');
 }
 
 // ---------- ⑯ 源码接线：问题 1 的四处修复（父窗口 / 空闲超时 / 可见进度 / pkexec 探测） ----------
@@ -353,10 +377,22 @@ const NOW = 1_800_000_000_000; // 固定时间戳（避免测试依赖真实时�
   assert.match(mainSrc, /installPlan\(\{ filePath, pkexecAvailable: !!pkexecPath \}\)/, '没有 pkexec 时必须走手动安装分支（不 spawn 必然 ENOENT 的命令）');
   assert.match(mainSrc, /需要手动安装/, '没有 pkexec 时必须有"手动安装"对话框');
   assert.match(mainSrc, /stage=confirm 用户选择稍后/, '确认阶段必须记录用户选择（区分"稍后"与"静默无响应"）');
-  for (const st of ['feed', 'confirm', 'download', 'save', 'verify', 'sig', 'install']) {
+  for (const st of ['feed', 'confirm', 'download', 'save', 'verify', 'sig', 'install', 'reverify']) {
     assert.ok(mainSrc.includes('stage=' + st), `日志必须能定位 stage=${st}`);
   }
-  ok('⑯ 源码接线：父窗口分调用/不吞异常/空闲超时 aborted+close/标题进度/desktop.log/打开日志/which pkexec/分阶段日志');
+  // v0.11.0（审计 P2）：spawn（pkexec）前必须**重新读盘复验**——只验内存字节时，授权框期间
+  // 同用户进程可换掉磁盘上的 .deb，root 装的就是任意包。
+  const reverifyIdx = mainSrc.indexOf("stage = 'reverify'");
+  const spawnIdx = mainSrc.indexOf('child = spawn(plan.cmd');
+  assert.ok(reverifyIdx > 0, '安装前必须有 stage=reverify 的读盘复验步骤');
+  assert.ok(spawnIdx > reverifyIdx, '读盘复验必须排在 spawn 之前（顺序反了等于没修）');
+  assert.match(mainSrc.slice(reverifyIdx, spawnIdx), /readFileSync\(filePath\)/, '复验必须重新读取磁盘文件（不能复用内存 bytes）');
+  assert.match(mainSrc.slice(reverifyIdx, spawnIdx), /verifySha512Base64\(diskBytes/, '复验必须对磁盘字节重算 sha512');
+  assert.match(mainSrc.slice(reverifyIdx, spawnIdx), /verifyArtifactSignatureWithKeyring\(\{ bytes: diskBytes/, '复验必须对磁盘字节重新验签');
+  // mkdtemp 失败不得回退公共 /tmp（可预测文件名 = 同机换包面）
+  assert.doesNotMatch(mainCode, /workDir = os\.tmpdir\(\)/, 'mkdtemp 失败不得回退公共 /tmp');
+  assert.match(mainSrc, /无法创建安全的临时目录/, 'mkdtemp 失败必须显式报错（不让用户误以为在下载）');
+  ok('⑯ 源码接线：父窗口分调用/不吞异常/空闲超时 aborted+close/标题进度/desktop.log/打开日志/which pkexec/分阶段日志/spawn 前读盘复验');
 }
 
 // ---------- ⑰ 纯函数层与打包配置 ----------

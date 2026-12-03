@@ -113,6 +113,32 @@ export function main(argv = process.argv.slice(2)) {
     console.log(`desktop/package.json 版本已同步为 ${rootPkg.version}`);
   }
 
+  // v0.11.0：`desktop/package-lock.json` 的 version 字段也要跟随（CI 用 `npm ci` 构建）。
+  // 锁文件里留着 0.6.10 之类的旧版本号不会让 npm ci 失败，但会让人误判"锁文件是旧树的"
+  // 或被审计工具当成未同步；这里把它对齐（只改 version 字段，不动依赖解析结果）。
+  const lockPath = path.join(root, 'desktop', 'package-lock.json');
+  if (fs.existsSync(lockPath)) {
+    try {
+      /** @type {any} */
+      const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+      let touched = false;
+      if (lock.version !== rootPkg.version) { lock.version = rootPkg.version; touched = true; }
+      if (lock.packages && lock.packages[''] && lock.packages[''].version !== rootPkg.version) {
+        lock.packages[''].version = rootPkg.version;
+        touched = true;
+      }
+      if (touched) {
+        if (dryRun) console.log(`[dry-run] desktop/package-lock.json version → ${rootPkg.version}`);
+        else {
+          fs.writeFileSync(lockPath, JSON.stringify(lock, null, 2) + '\n');
+          console.log(`desktop/package-lock.json version 已同步为 ${rootPkg.version}`);
+        }
+      }
+    } catch (err) {
+      console.log('跳过 desktop/package-lock.json 版本同步：' + String((/** @type {any} */ (err))?.message || err));
+    }
+  }
+
   const changed = syncPackWindows({ root, dryRun });
   for (const c of changed) {
     console.log(`${dryRun ? '[dry-run] ' : ''}Pack 窗口放宽：${c.file}  ${c.from} → ${c.to}`);

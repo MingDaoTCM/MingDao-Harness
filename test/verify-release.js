@@ -13,7 +13,29 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const M = await import(pathToFileURL(path.join(root, 'scripts', 'verify-release.mjs')).href);
-const { STATUS, EXIT, SUCCESS_LINE, classifyChecks, formatSummary, makeMainCheck, makeTagCheck, withRetry, parseArgs, isTimeoutError, isUnreachableError, isUnreachableHttp } = M;
+const {
+  STATUS,
+  EXIT,
+  SUCCESS_LINE,
+  classifyChecks,
+  formatSummary,
+  makeMainCheck,
+  makeTagCheck,
+  makeAlignmentCheck,
+  makeLocalAlignmentCheck,
+  makeReleaseAssetsCheck,
+  makeSigReachabilityCheck,
+  makeFeedManifestCheck,
+  makeNpmLatestCheck,
+  missingReleaseAssets,
+  parseFeedVersion,
+  requiredReleaseAssets,
+  withRetry,
+  parseArgs,
+  isTimeoutError,
+  isUnreachableError,
+  isUnreachableHttp,
+} = M;
 
 let passed = 0;
 const ok = (name) => {
@@ -190,6 +212,101 @@ const greenChecks = () => [
   // 归成 mismatch 会重复 v0.6.24 那类误报（读失败 ≠ 读到不同 SHA）。
   assert.equal(makeMainCheck({ platform: 'Gitee', localMain: A, read: { sha: null, error: 'fatal: could not read Username' } }).status, STATUS.UNREACHABLE, '任何 git 读失败（含 TLS/代理/凭据）都归 unreachable，不是 mismatch');
   ok('⑥ 超时/读失败 → unreachable/exit 2（HTTP 5xx 同；404 仍是 mismatch）');
+}
+
+// —— ⑦ v0.11.0（审计 P1）：Release 必需资产逐一存在（不再只判"附件>0"） ——
+{
+  const req = requiredReleaseAssets('0.10.1');
+  assert.equal(req.installers.length, 7, '必须列出 7 个平台安装包（win 1 / linux 2 / mac 4）');
+  assert.equal(req.signatures.length, 7, '必须列出 7 个 .sig（每个安装包一个）');
+  assert.equal(req.manifests.length, 2, 'GitHub 渠道清单 latest.yml / latest-linux.yml 必须存在');
+  assert.ok(req.installers.includes('mingdao-setup-0.10.1-x64.exe'), 'Windows NSIS 名字必须与 electron-builder artifactName 一致');
+  assert.ok(req.installers.includes('mingdao-0.10.1-x86_64.AppImage'));
+  assert.ok(req.installers.includes('mingdao-0.10.1-amd64.deb'));
+  assert.ok(req.installers.includes('MingDao.Harness-0.10.1-arm64-mac.zip'));
+
+  const all = [...req.installers, ...req.signatures, ...req.manifests].map((name) => ({ name }));
+  const complete = makeReleaseAssetsCheck({ platform: 'GitHub', assets: all, version: '0.10.1' });
+  assert.equal(complete.status, STATUS.OK, '必需资产齐备必须 ok');
+  assert.ok(String(complete.actual).includes('7 .sig'));
+
+  // PoC 场景：附件数 > 0（旧脚本据此判绿），但 7 个 .sig 全缺 → 必须 mismatch
+  const noSig = all.filter((a) => !a.name.endsWith('.sig'));
+  const miss = missingReleaseAssets(noSig, '0.10.1');
+  assert.equal(miss.groups.signatures.length, 7, '7 个 .sig 缺失必须逐一列出');
+  const bad = makeReleaseAssetsCheck({ platform: 'GitHub', assets: noSig, version: '0.10.1' });
+  assert.equal(bad.status, STATUS.MISMATCH, '"附件>0 但 .sig 全缺"必须 mismatch（旧版正是这里假绿）');
+  assert.ok(String(bad.actual).includes('.sig'), '文案必须点明缺的是 .sig');
+  assert.equal(classifyChecks([bad]).exitCode, EXIT.MISMATCH, '缺必需资产必须 exit 1');
+
+  // 别的版本的资产不能顶数
+  const wrong = [...requiredReleaseAssets('0.10.10').installers].map((name) => ({ name }));
+  assert.equal(missingReleaseAssets(wrong, '0.10.1').groups.installers.length, 7, '0.10.10 的资产不得被当成 0.10.1');
+  ok('⑦ Release 必需资产：7 安装包 + 7 .sig + 2 清单逐一比对；"附件>0"不再能假绿');
+}
+
+// —— ⑧ v0.11.0（审计 P1）：main == tag == 本地 HEAD ——
+{
+  // 旧 PoC：tag 与 main 各自"等于本地对应值"，但彼此不同 → 旧版仍然打印"main 与 tag 同 SHA"。
+  const cross = makeAlignmentCheck({ platform: 'GitHub', tag: 'v0.10.1', mainSha: A, tagSha: B, localHead: A });
+  assert.equal(cross.status, STATUS.MISMATCH, 'tag≠main 必须 mismatch（旧版从不比对二者）');
+  assert.ok(String(cross.actual).includes('≠ tag'), '文案必须点明 main 与 tag 不同');
+  assert.equal(classifyChecks([cross]).exitCode, EXIT.MISMATCH, 'tag≠main → exit 1');
+
+  const headAhead = makeAlignmentCheck({ platform: 'Gitee', tag: 'v0.10.1', mainSha: A, tagSha: A, localHead: B });
+  assert.equal(headAhead.status, STATUS.MISMATCH, '远端 tag/main 不等于本地 HEAD（发布提交）也必须 mismatch');
+  assert.ok(String(headAhead.actual).includes('本地 HEAD'));
+
+  const aligned = makeAlignmentCheck({ platform: 'GitCode', tag: 'v0.10.1', mainSha: A, tagSha: A, localHead: A });
+  assert.equal(aligned.status, STATUS.OK, 'main == tag == 本地 HEAD → ok');
+
+  const net = makeAlignmentCheck({ platform: 'GitHub', tag: 'v0.10.1', mainSha: null, tagSha: null, localHead: A, mainUnreachable: 'ETIMEDOUT' });
+  assert.equal(net.status, STATUS.UNREACHABLE, '取不到时仍是 unreachable（不得混成 mismatch）');
+
+  // 本地 HEAD / main / tag 一致性
+  const localBad = makeLocalAlignmentCheck({ head: A, main: A, tag: B, tagName: 'v0.10.1' });
+  assert.equal(localBad.status, STATUS.MISMATCH, '本地 tag 不在 HEAD 上必须 mismatch');
+  assert.equal(makeLocalAlignmentCheck({ head: A, main: A, tag: A, tagName: 'v0.10.1' }).status, STATUS.OK);
+  assert.equal(makeLocalAlignmentCheck({ head: A, main: B, tag: A, tagName: 'v0.10.1' }).status, STATUS.MISMATCH, '本地 main 不等于 tag 也必须 mismatch');
+  ok('⑧ 对齐：三平台 main==tag==本地 HEAD；tag≠main / HEAD 不匹配 → exit 1；取不到仍 exit 2');
+}
+
+// —— ⑨ v0.11.0（审计 P1）：/updates/latest*.yml 版本 + .sig 可达；npm latest 落后=mismatch ——
+{
+  assert.equal(parseFeedVersion('version: 0.10.1\nfiles:\n'), '0.10.1');
+  assert.equal(parseFeedVersion('version: "0.10.1"\n'), '0.10.1');
+  assert.equal(parseFeedVersion('files:\n  - url: x\n'), '', '没有 version 行必须返回空串（不能默认通过）');
+
+  const manOk = makeFeedManifestCheck({ hostId: 'hk', file: 'latest.yml', version: '0.10.1', result: { ok: true, status: 200, text: 'version: 0.10.1\n' } });
+  assert.equal(manOk.status, STATUS.OK, 'feed 清单版本一致必须 ok');
+  const manOld = makeFeedManifestCheck({ hostId: 'sz', file: 'latest-linux.yml', version: '0.10.1', result: { ok: true, status: 200, text: 'version: 0.10.0\n' } });
+  assert.equal(manOld.status, STATUS.MISMATCH, 'feed 清单版本落后必须 mismatch（不是警告）');
+  assert.ok(String(manOld.item).includes('latest-linux.yml'));
+  const man404 = makeFeedManifestCheck({ hostId: 'hk', file: 'latest-mac.yml', version: '0.10.1', result: { ok: false, status: 404 } });
+  assert.equal(man404.status, STATUS.MISMATCH, '404 = 清单没发布 → mismatch');
+  const man503 = makeFeedManifestCheck({ hostId: 'hk', file: 'latest.yml', version: '0.10.1', result: { ok: false, status: 503 } });
+  assert.equal(man503.status, STATUS.UNREACHABLE, '503 = 取不到 → unreachable（保留三态区分）');
+
+  const sigs = (statuses) =>
+    statuses.map((st, i) => ({ name: `mingdao-0.10.1-${i}.sig`, ok: st === 200, status: st }));
+  const sigOk = makeSigReachabilityCheck({ hostId: 'hk', version: '0.10.1', results: sigs([200, 200, 200, 200, 200, 200, 200]) });
+  assert.equal(sigOk.status, STATUS.OK, '7 个 .sig 全部可达必须 ok');
+  const sigMissing = makeSigReachabilityCheck({ hostId: 'hk', version: '0.10.1', results: sigs([200, 404, 404, 200, 200, 200, 200]) });
+  assert.equal(sigMissing.status, STATUS.MISMATCH, '.sig 404 = 没发布 → mismatch');
+  assert.ok(String(sigMissing.actual).includes('缺 2/7'));
+  const sigNet = makeSigReachabilityCheck({
+    hostId: 'sz',
+    version: '0.10.1',
+    results: [{ name: 'a.sig', ok: false, status: 0, error: 'fetch failed' }, { name: 'b.sig', ok: true, status: 200 }],
+  });
+  assert.equal(sigNet.status, STATUS.UNREACHABLE, '.sig 网络取不到 → unreachable（不得判成没发布）');
+
+  const latestOld = makeNpmLatestCheck({ version: '0.10.1', latest: '0.10.0' });
+  assert.equal(latestOld.status, STATUS.MISMATCH, 'npm latest 落后必须是 mismatch（旧版只 warn）');
+  assert.equal(classifyChecks([latestOld]).exitCode, EXIT.MISMATCH, 'npm latest 落后必须 exit 1');
+  assert.equal(makeNpmLatestCheck({ version: '0.10.1', latest: '0.10.1' }).status, STATUS.OK);
+  assert.equal(makeNpmLatestCheck({ version: '0.10.1', latest: '' }).status, STATUS.MISMATCH, '没有 latest 也是 mismatch');
+  ok('⑨ feed 版本/.sig 可达 + npm latest 严格相等；404→mismatch、超时/5xx→unreachable 仍区分');
 }
 
 console.log(`\n发布校验三态测试全部通过：${passed} 项 ✓`);
