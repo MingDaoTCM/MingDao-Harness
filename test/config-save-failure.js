@@ -152,4 +152,48 @@ const FAIL = async () => ({ ok: false, error: "EACCES: permission denied, open '
   ok('④ 保存成功：200 + ok:true + 既有字段形状不变');
 }
 
+// ===========================================================================
+// ⑤ 写盘失败不得让内存 cfg 生效（v0.11.0 安全审计 #8）
+//
+// 旧实现先改内存 cfg 再写盘：磁盘只读时返回 500「本次修改未保存」，进程里却已经生效
+// （审计实测 contextBudget=77777 得 500，/api/state 已是 77777，磁盘仍 32000）。
+// 现在先在副本上计算、persist 成功后才 commit；失败时内存必须与请求前逐字节一致。
+// ===========================================================================
+{
+  const h = harness({ saveConfigAsync: async () => ({ ok: false, error: 'EROFS: read-only file system' }) });
+  const before = JSON.stringify(h.cfg);
+  const r = await h.call('/api/config', { sandbox: 'readonly', contextBudget: 77777, reasoningEffort: 'max', notify: false, timeout: { firstTokenMs: 1234 } });
+  assert.equal(r.status, 500, `写失败必须 500，实际 ${r.status}`);
+  assert.equal(JSON.stringify(h.cfg), before, `写盘失败时内存 cfg 必须保持原值（不得出现 500 但已生效），实际：${JSON.stringify(h.cfg)}`);
+  assert.equal(h.cfg.contextBudget, 128000, 'contextBudget 不得被提交到内存');
+  assert.equal(h.cfg.sandbox, 'off', 'sandbox 不得被提交到内存');
+  ok('⑤ 写盘失败 → 内存 cfg 不得生效（副本计算 + 成功后才 commit）');
+}
+
+// ===========================================================================
+// ⑥ 无令牌沙箱门禁（v0.11.0 安全审计 #1，与 permission=auto 同口径）
+// 无令牌只许收紧；降级必须 403 + 可见错误码。
+// ===========================================================================
+{
+  const h = harness();
+  // 收紧（off → safe）允许
+  const up = await h.call('/api/config', { sandbox: 'safe' });
+  assert.equal(up.status, 200, `无令牌收紧沙箱（off→safe）应允许，实际 ${up.status}`);
+  assert.equal(up.body.sandbox, 'safe');
+  // 降级（safe → off）必须 403
+  const down = await h.call('/api/config', { sandbox: 'off' });
+  assert.equal(down.status, 403, `无令牌降级沙箱（safe→off）必须 403，实际 ${down.status}`);
+  assert.equal(down.body.code, 'SANDBOX_DOWNGRADE_REQUIRES_TOKEN', '拒绝必须带可见错误码');
+  assert.equal(h.cfg.sandbox, 'safe', '被拒绝的降级不得改动内存 cfg');
+  // 同档不视为降级
+  const same = await h.call('/api/config', { sandbox: 'safe' });
+  assert.equal(same.status, 200, '同档重设不是降级，必须放行');
+  // 有令牌时可以自由降级（闸门只针对本机信任模式）
+  const h2 = harness({ authEnabled: true });
+  h2.cfg.sandbox = 'safe'; // 构造一个"降级"请求：safe → off
+  const down2 = await h2.call('/api/config', { sandbox: 'off' });
+  assert.equal(down2.status, 200, '配置令牌后应允许降级');
+  ok('⑥ 无令牌只许收紧沙箱；降级 403；有令牌可降级');
+}
+
 console.log(`\nconfig-save-failure：${passed} 项通过`);

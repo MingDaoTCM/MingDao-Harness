@@ -400,6 +400,48 @@ try {
     ok(`W15 Web 浏览围栏：软链 403 / 根内 200${linkReady ? '' : '（软链子项已跳过）'}`);
   }
 
+  // -------------------------------------------------------------------------
+  // W16 家目录作工作区：凭证/私钥目录必须显式拒绝（v0.11.0 安全审计 #2）
+  //
+  // 家目录当工作区是受支持形态（workspace.js 只校验存在），旧围栏根=cwd 于是
+  // read('.mingdao/credentials.json') / read('.ssh/id_ed25519') 在"根内"直接返回明文
+  // （read 是只读工具，ask/readonly 档零确认放行）。现在必须**显式拒绝且错误可见**。
+  // -------------------------------------------------------------------------
+  {
+    const fakeHome = tmp('home-fence');
+    const fakeMdh = path.join(fakeHome, '.mingdao');
+    fs.mkdirSync(fakeMdh, { recursive: true });
+    fs.mkdirSync(path.join(fakeHome, '.ssh'), { recursive: true });
+    fs.mkdirSync(path.join(fakeHome, '.gnupg'), { recursive: true });
+    fs.writeFileSync(path.join(fakeMdh, 'credentials.json'), '{"deepseek":"sk-cred-LEAK"}', { mode: 0o600 });
+    fs.writeFileSync(path.join(fakeHome, '.ssh', 'id_ed25519'), '-----BEGIN OPENSSH PRIVATE KEY-----');
+    fs.writeFileSync(path.join(fakeHome, 'notes.txt'), 'ordinary workspace file');
+    const prevHome = process.env.MINGDAO_HOME;
+    process.env.MINGDAO_HOME = fakeMdh; // 让 mingdaoHome() 指向这个临时家目录的凭证库
+    try {
+      const ctx = ctxFor(fakeHome);
+      const cred = read({ path: '.mingdao/credentials.json' }, ctx);
+      check(cred.ok === false, 'W16：cwd=家目录时 read(.mingdao/credentials.json) 必须拒绝', JSON.stringify(cred));
+      check(/敏感路径/.test(errorText(cred)), 'W16：凭证库拒绝理由必须可见（敏感路径）', errorText(cred));
+      check(!String(cred.output || '').includes('sk-cred-LEAK'), 'W16：凭证库内容不得返回给模型', String(cred.output || ''));
+      const priv = read({ path: '.ssh/id_ed25519' }, ctx);
+      check(priv.ok === false && /敏感路径/.test(errorText(priv)), 'W16：cwd=家目录时 read(.ssh/id_ed25519) 必须拒绝', JSON.stringify(priv));
+      const gnupg = write({ path: '.gnupg/gpg.conf', content: 'x' }, ctx);
+      check(gnupg.ok === false && /敏感路径/.test(errorText(gnupg)), 'W16：write 到 .gnupg 必须拒绝', JSON.stringify(gnupg));
+      check(!fs.existsSync(path.join(fakeHome, '.gnupg', 'gpg.conf')), 'W16：被拒绝的写入不得落盘', '');
+      // 白名单也不能"解禁"凭证目录（凭证目录是边界，不是普通越界）
+      const ctxAllow = { ...ctx, cfg: { fsAllowDirs: [fakeMdh, path.join(fakeHome, '.ssh')] } };
+      const allowCred = read({ path: path.join(fakeMdh, 'credentials.json') }, ctxAllow);
+      check(allowCred.ok === false && /敏感路径/.test(errorText(allowCred)), 'W16：fsAllowDirs 不得放行凭证目录', JSON.stringify(allowCred));
+      // 对照：普通工作区文件仍必须放行（不能因为堵凭证把正常文件也拦掉）
+      const normal = read({ path: 'notes.txt' }, ctx);
+      check(normal.ok === true && String(normal.output || '').includes('ordinary workspace file'), 'W16：家目录里的普通文件仍必须可读', JSON.stringify(normal));
+      ok('W16 cwd=家目录：凭证库/私钥/.gnupg 拒绝且理由可见，普通文件放行');
+    } finally {
+      process.env.MINGDAO_HOME = prevHome;
+    }
+  }
+
   console.log(`\nworkspace-fence：${passed} 项全部通过（软链子项按本机能力跳过时已显式打印）`);
 } finally {
   for (const dir of cleanups) {

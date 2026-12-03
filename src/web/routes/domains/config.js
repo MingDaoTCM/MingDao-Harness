@@ -86,12 +86,13 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
   // 可注入的保存实现（单测用假 `{ok:false}` 复现磁盘满/只读；生产默认真实 saveConfigAsync）。
   const persist = typeof deps.saveConfigAsync === 'function' ? deps.saveConfigAsync : saveConfigAsync;
   /** 保存失败 → 500 + `ok:false` + 原因；成功 → true（调用方再返回既有成功形状）。
+   * @param {any} [candidate] 要落盘的配置对象（默认当前内存 cfg）。
    * @returns {Promise<boolean>} */
-  const persistConfig = async () => {
+  const persistConfig = async (candidate = cfg) => {
     /** @type {{ok?: boolean, error?: any}} */
     let result;
     try {
-      result = await persist(cfg);
+      result = await persist(candidate);
     } catch (err) {
       result = { ok: false, error: /** @type {any} */ (err)?.message ?? err };
     }
@@ -181,9 +182,18 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
 
   if (method === 'POST' && p === '/api/config') {
     const body = await readBody(req, MAX_API_BODY);
+    // v0.11.0（安全审计 #8：内存 cfg 先改后写盘）：**先在副本上计算，persist 成功后才 commit**。
+    // 旧实现直接改内存 cfg 再写盘：磁盘只读/磁盘满时返回 500「本次修改未保存」，
+    // 但进程里已经生效（审计实测 contextBudget=77777 得 500，/api/state 却已变成 77777，
+    // 磁盘仍是 32000）——响应与真实状态相反，重启后设置又"回滚"，用户无法判断。
+    // 副本是浅拷贝；下面会替换/深拷贝需要就地修改的嵌套对象（timeout/reasoningByModel/sync）。
+    const draft = /** @type {any} */ ({ ...cfg });
     // 内存 cfg 可能比磁盘旧（如 CLI 改过同步地址）：先从磁盘刷新 sync，避免保存时回滚
-    cfg.sync = loadConfig()?.sync || cfg.sync;
-    const next = /** @type {any} */ ({ model: state.modelName, permission: cfg.permission ?? 'ask' });
+    draft.sync = loadConfig()?.sync || cfg.sync;
+    if (cfg.timeout && typeof cfg.timeout === 'object') draft.timeout = { ...cfg.timeout };
+    if (cfg.reasoningByModel && typeof cfg.reasoningByModel === 'object') draft.reasoningByModel = { ...cfg.reasoningByModel };
+    if (draft.sync && typeof draft.sync === 'object') draft.sync = { ...draft.sync };
+    const next = /** @type {any} */ ({ model: state.modelName, permission: draft.permission ?? 'ask' });
     if (body.model !== undefined) {
       const target = String(body.model).trim();
       if (!target) return json(res, 400, { error: '模型名不能为空' });
@@ -242,8 +252,24 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
       if (!['off', 'readonly', 'safe'].includes(sbx)) {
         return json(res, 400, { error: '沙箱模式必须是 off / readonly / safe' });
       }
+      // v0.11.0（安全审计 #1：与 permission=auto 同口径）：**无令牌只许收紧，降级需令牌**。
+      // 无令牌＝本机信任模式：同机任意进程都能调用本接口；而 readonly/safe 档**放行网络**，
+      // 于是"沙箱内的 agent 自己 curl 回环 API 把 sandbox 降为 off"成立——下一回合就变成全权限直跑。
+      // 严重度顺序 off < readonly < safe（safe 额外断网，隔离更强）；只拦降级，升档/不变照常放行。
+      const sandboxRank = /** @type {Record<string, number>} */ ({ off: 0, readonly: 1, safe: 2 });
+      const curSbx = String(draft.sandbox || 'off');
+      if (sandboxRank[sbx] < sandboxRank[curSbx] && !tokenAuthEnabled) {
+        return json(res, 403, {
+          error:
+            `未配置访问令牌：本机信任模式下沙箱只能「收紧」（当前 ${curSbx} → ${sbx} 属于降级），` +
+            '因为同机任意进程都能调用本接口；且 readonly/safe 沙箱放行网络，沙箱内的命令可回环调用本接口自行解除隔离。' +
+            '请先启用访问令牌（mingdao web --auth-token <令牌>，或 config.json 的 web.token / 环境变量 MINGDAO_WEB_TOKEN）后重试。',
+          code: 'SANDBOX_DOWNGRADE_REQUIRES_TOKEN',
+          sandboxDowngradeRequiresToken: true,
+        });
+      }
       next.sandbox = sbx;
-      cfg.sandbox = sbx;
+      draft.sandbox = sbx;
     }
     if (body.routing !== undefined) {
       const on = body.routing === true || body.routing === 'on';
@@ -251,19 +277,19 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
       // （pro/flash 家族），不再写死某个版本；解析不到才退回家族代表名并在 note 里说明。
       if (on) {
         const defaults = await resolveRoutingDefaults(cfg);
-        cfg.routing = {
+        draft.routing = {
           enabled: true,
-          planner: cfg.routing?.planner || defaults.planner.model,
-          executor: cfg.routing?.executor || defaults.executor.model,
+          planner: draft.routing?.planner || defaults.planner.model,
+          executor: draft.routing?.executor || defaults.executor.model,
         };
         if (defaults.planner.fallback || defaults.executor.fallback) {
           console.warn(`[MingDao] ⚠ 自动路由默认名走兜底：${defaults.note || '模型名可能不是最新的'}`);
         }
       } else {
-        cfg.routing = {
+        draft.routing = {
           enabled: false,
-          planner: cfg.routing?.planner || (await resolveDefaultModel(cfg, 'planner')).model,
-          executor: cfg.routing?.executor || (await resolveDefaultModel(cfg, 'executor')).model,
+          planner: draft.routing?.planner || (await resolveDefaultModel(cfg, 'planner')).model,
+          executor: draft.routing?.executor || (await resolveDefaultModel(cfg, 'executor')).model,
         };
       }
       next.routing = on;
@@ -274,18 +300,18 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
         return json(res, 400, { error: '上下文预算必须是 ≥1000 的整数' });
       }
       next.contextBudget = n;
-      cfg.contextBudget = n;
+      draft.contextBudget = n;
     }
     // v0.3.2 超时分层：firstTokenMs（首 token 等待）/ streamIdleMs（流式空闲）/ totalMs（总量）
+    let timeoutChanged = false;
     if (body.timeout !== undefined && body.timeout && typeof body.timeout === 'object') {
-      cfg.timeout = cfg.timeout || {};
+      timeoutChanged = true;
+      draft.timeout = draft.timeout || {};
       for (const k of ['firstTokenMs', 'streamIdleMs', 'totalMs']) {
         const v = Number(body.timeout[k]);
-        if (Number.isFinite(v) && v > 0) cfg.timeout[k] = Math.round(v);
-        else if (body.timeout[k] === null || body.timeout[k] === '') delete cfg.timeout[k];
+        if (Number.isFinite(v) && v > 0) draft.timeout[k] = Math.round(v);
+        else if (body.timeout[k] === null || body.timeout[k] === '') delete draft.timeout[k];
       }
-      // 超时在 createProvider 时按 cfg 固化进实例，改后清缓存让新值即时生效（否则要重启）
-      dropProviderCache('timeout');
     }
     if (body.reasoningEffort !== undefined) {
       const re = String(body.reasoningEffort);
@@ -293,8 +319,8 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
         return json(res, 400, { error: '思考强度必须是 off / low / high / max' });
       }
       // 按模型独立：写入当前模型的覆盖档位（不污染其他模型）
-      cfg.reasoningByModel = cfg.reasoningByModel || {};
-      cfg.reasoningByModel[state.modelName] = re;
+      draft.reasoningByModel = draft.reasoningByModel || {};
+      draft.reasoningByModel[state.modelName] = re;
     }
     let autostartChanged = false;
     if (body.autostart !== undefined) {
@@ -304,17 +330,24 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
     }
     if (body.notify !== undefined) {
       next.notify = body.notify === true || body.notify === 'on';
-      cfg.notify = next.notify;
+      draft.notify = next.notify;
     }
     if (body.syncAuto !== undefined) {
-      cfg.sync = cfg.sync || {};
-      cfg.sync.auto = body.syncAuto === true || body.syncAuto === 'on';
+      draft.sync = draft.sync || {};
+      draft.sync.auto = body.syncAuto === true || body.syncAuto === 'on';
     }
-    state.modelName = next.model;
-    cfg.model = next.model;
-    cfg.permission = next.permission;
+    draft.model = next.model;
+    draft.permission = next.permission;
     // v0.10.1（报告2 M-07）：写盘失败必须如实 500 + ok:false，绝不能仍回 200（磁盘满/只读时用户会以为生效）。
-    if (!(await persistConfig())) return true;
+    // v0.11.0（#8）：写盘失败时也**不得**让进程内 cfg 生效——落盘成功后才把副本提交回内存。
+    if (!(await persistConfig(draft))) return true;
+    for (const k of ['model', 'permission', 'sandbox', 'routing', 'contextBudget', 'timeout', 'reasoningByModel', 'notify', 'sync']) {
+      if (draft[k] === undefined) delete cfg[k];
+      else cfg[k] = draft[k];
+    }
+    state.modelName = draft.model;
+    // 超时在 createProvider 时按 cfg 固化进实例，改后清缓存让新值即时生效（否则要重启）
+    if (timeoutChanged) dropProviderCache('timeout');
     json(res, 200, { ok: true, model: state.modelName, permission: cfg.permission, sandbox: cfg.sandbox, routing: cfg.routing?.enabled, contextBudget: cfg.contextBudget, reasoningEffort: cfg.reasoningByModel?.[state.modelName] ?? cfg.reasoningEffort, autostart: autostartChanged ? autostartStatus() : undefined, notify: cfg.notify !== false });
     return true;
   }
@@ -510,9 +543,11 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
       const nextPc = resolveProviderConfig(nextCfg, modelForCfg) || {};
       const denied = endpointChangeGuard(curPc, nextPc, body.apiKey);
       if (denied) return json(res, 400, { needKey: true, error: denied });
-      cfg.baseUrl = baseUrl || undefined;
-      if (cfg.baseUrl === undefined) delete cfg.baseUrl;
-      if (!(await persistConfig())) return true;
+      // v0.11.0（#8 同口径）：先落盘、成功后再提交内存——写失败时不得出现「500 说未保存、
+      // 进程里已切到新端点」的自相矛盾状态（否则下一次对话可能已被发往未保存的地址）。
+      if (!(await persistConfig(nextCfg))) return true;
+      if (nextCfg.baseUrl === undefined) delete cfg.baseUrl;
+      else cfg.baseUrl = nextCfg.baseUrl;
       // H-04 的**根因**：此前保存后直接 200，缓存里仍是旧 baseUrl 的实例。
       // 清空 baseUrl 同样要失效（否则新任务继续用旧端点，而不是按「缺少 baseUrl」显式失败）。
       dropProviderCache(baseUrl ? 'setBaseUrl' : 'clearBaseUrl');

@@ -672,9 +672,23 @@ function scanGroups(pattern) {
   return out;
 }
 
-/** 被量词修饰的组内部还有量词吗（`(a+)+`、`(\d+)*`） */
+/** 被量词修饰的组内部还有量词吗（`(a+)+`、`(\d+)*`、`(a?){30,}`）。
+ *
+ * v0.11.0（安全审计 #3 / P1）：补上**「可空原子 + 下界重复」整类**。
+ * 旧判据只把 `+ * {n,m}` 当"内层量词"，于是 `?` 修饰的原子不算——`^(a?){30,}$`
+ * 被放行，而它在 16 字符输入上就让 `RegExp#test` 跑了 >8s（实测子进程 exit 124）：
+ * 每次迭代都可以吃 0/1 个字符，30+ 次迭代的切分方式组合爆炸。
+ * 这里额外用完整解析器的可空性（analyze 已算出每个组的 branches.nullable）判定：
+ * **下界 > 1 的组，若存在可空分支**（`(a?){30,}`、`(?:a*){2,}`、`(x|){3,}`）→ 危险。
+ * 注意 `(a+)?` 不算：外层 `?` 的 min=0，不构成"下界重复"，故仍放行（不扩大误伤面）。
+ * @param {string} pattern
+ */
 export function hasNestedQuantifier(/** @type {string} */ pattern) {
-  return scanGroups(pattern).some((g) => g.quantified && /[+*]|\{\d*,?\d*\}/.test(g.body.replace(/^\?:/, '')));
+  if (scanGroups(pattern).some((g) => g.quantified && /[+*]|\{\d*,?\d*\}/.test(g.body.replace(/^\?:/, '')))) return true;
+  const ctx = analyze(pattern);
+  return ctx.groups.some(
+    (g) => !g.lookaround && g.quant && g.quant.min > 1 && (g.branches || []).some((/** @type {any} */ b) => b.nullable)
+  );
 }
 
 /** 相邻无界量词（`a*a*`、`\d+\d*`、`.*.*` 等）——各自有界但切分组合爆炸。
@@ -713,7 +727,7 @@ export function patternRejectionReason(/** @type {any} */ pattern) {
   }
   if (pattern.length > 500) return 'pattern 过长（>500 字符）';
   if (hasNestedQuantifier(pattern)) {
-    return 'pattern 含嵌套量词（如 (a+)+、(\\d+)*），在长文本上会指数级回溯——实测 29 字符即耗时数秒；请改写为不含嵌套量词的形式';
+    return 'pattern 含嵌套量词或「可空组 + 下界重复」（如 (a+)+、(\\d+)*、(a?){30,}），在长文本上会指数级回溯——实测 29 字符即耗时数秒；请改写为不含嵌套量词/可空重复的形式';
   }
   const ctx = analyze(pattern);
   if (alternationAmbiguous(ctx.groups)) {

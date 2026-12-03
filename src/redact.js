@@ -17,9 +17,12 @@ export const SECRET_NAME_SEGMENTS = new Set([
 // v0.6.7（报告一 M-3）：子进程 env 过滤（bash/hooks/MCP）与脱敏器必须**同一份词表**——
 // 此前两份各自维护，bash 那份漏了 `key` 段：`OPENAI_KEY` / `ANTHROPIC_KEY` / `GITHUB_KEY`
 // 会原样透传给子进程，一条 `env` 就把密钥打进模型上下文。
-// 唯一例外是 `pwd`：`PWD` 是每个 shell 都有的标准变量（不是凭据），
-// 按它过滤会让子进程少一个常用变量 —— 所以 env 侧用下面这份去掉 pwd 的集合。
-export const ENV_SECRET_SEGMENTS = new Set([...SECRET_NAME_SEGMENTS].filter((x) => x !== 'pwd'));
+// 唯一例外是精确名 `PWD`：它是每个 shell 都有的标准变量（不是凭据），按它过滤会让子进程
+// 少一个常用变量。v0.11.0（安全审计 #6 / P2）：此前例外写成"去掉整个 pwd 段"，于是
+// `MYSQL_PWD` / `REDIS_PWD` / `DB_PWD` 这些**真正的密码变量**全部透传给模型 bash，
+// 而日志侧 redactSecrets 仍按 pwd 段掩码 = 口径漂移（掩给人看、不掩给模型看）。
+// 现在只对**精确名 PWD** 破例（见 isSensitiveEnvName），段词表保留 pwd。
+export const ENV_SECRET_SEGMENTS = new Set(SECRET_NAME_SEGMENTS);
 
 // ── 子进程 env 的敏感名单（**与脱敏词表同源**，v0.6.29 核验报告 §5.1）──────────────
 //
@@ -51,6 +54,8 @@ const ENV_SECRET_SEGMENT_RE = new RegExp(`(^|_)(${[...ENV_SECRET_SEGMENTS].join(
 export function isSensitiveEnvName(/** @type {any} */ k) {
   const name = String(k ?? '');
   if (ENV_ALWAYS_KEEP.has(name)) return false;
+  // v0.11.0（安全审计 #6）：例外只判**精确名 PWD**——`*_PWD` 是真凭据，必须与日志侧同口径。
+  if (name === 'PWD') return false;
   if (SENSITIVE_ENV_NAMES.has(name.toUpperCase())) return true;
   if (SENSITIVE_ENV_CONN_URL.test(name)) return true;
   if (SENSITIVE_ENV_PAIR.test(name)) return true;
@@ -150,7 +155,13 @@ export function redactSecrets(/** @type {any} */ text) {
   // 前缀表逐行替换（顺序即优先级；每行的 re 都带 /g，String.replace 会重置 lastIndex，可安全复用）
   for (const { re, mask } of SECRET_PREFIXES) s = s.replace(re, mask);
   s = s.replace(JWT_TOKEN, 'eyJ***');
-  s = s.replace(/(Authorization\s*:\s*Bearer\s+)[^\s"',}]+/gi, '$1***');
+  // v0.11.0（安全审计 #5 / P2）：Authorization 的 **Basic / Digest / Token** 值此前整段漏掩——
+  // scheme 名（`Basic`）被"认证方案名不是凭据"的豁免放过，值却没有任何规则接手，于是
+  // `Authorization: Basic dXNlcjpzM2NyZXQ=` 原样进审计/同步（base64 里就是明文 `user:s3cret`）。
+  // 现在 Bearer/Basic/Token 掩掉单个 token 值；Digest 的值含引号/逗号，整行剩余部分一起掩。
+  // 允许 scheme 前有成对引号（JSON 形态 `"Authorization":"Basic …"` 同样命中）。
+  s = s.replace(/(Authorization["']?\s*:\s*["']?(?:Bearer|Basic|Token)\s+)[^\s"',}]+/gi, '$1***');
+  s = s.replace(/(Authorization["']?\s*:\s*["']?Digest\s+)[^\r\n]+/gi, '$1***');
   // 赋值式密钥：**按名字分段判定**，而不是枚举固定字段名。
   //
   // 原写法要求密钥词**紧跟** `=`/`:`，于是三种最常见的形态全漏：

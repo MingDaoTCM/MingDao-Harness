@@ -429,6 +429,75 @@ try {
   ok(`M-03 共 ${scenarioNo} 个早期异常故障点全部完整收尾`);
 
   // =========================================================================
+  // ③b /api/chat 请求体错误必须先于 SSE 头（v0.11.0 安全审计 #7）
+  // 旧顺序先 writeHead(200 SSE) 再 readBody：坏 JSON/超限都变成 200 + error 帧，
+  // readBody 的 400/413/408 整段失效。现在必须先得到真正的 4xx JSON。
+  // =========================================================================
+  heading('3b. /api/chat 请求体错误 → 4xx（不得先开 SSE 200）');
+  {
+    const badJson = await fetch(base + '/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{"message": bad json',
+    });
+    assert.equal(badJson.status, 400, `坏 JSON 必须 400（旧实现是 200 SSE），实际 ${badJson.status}`);
+    assert.ok(String(badJson.headers.get('content-type') || '').includes('application/json'), `坏 JSON 必须回 JSON（不是 SSE），实际 content-type=${badJson.headers.get('content-type')}`);
+    const badJ = await badJson.json();
+    assert.ok(String(badJ.error || '').includes('JSON'), `坏 JSON 错误文案应可读，实际：${badJ.error}`);
+    ok('坏 JSON → 400 application/json（不再 200 SSE）');
+
+    // 41MB > chat 的 40MB 上限：必须 413，而不是 200 + error 帧
+    const huge = 'a'.repeat(41 * 1024 * 1024);
+    const tooBig = await fetch(base + '/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: huge,
+    });
+    assert.equal(tooBig.status, 413, `超限请求体必须 413（旧实现是 200 SSE），实际 ${tooBig.status}`);
+    assert.ok(String(tooBig.headers.get('content-type') || '').includes('application/json'), `超限必须回 JSON，实际 content-type=${tooBig.headers.get('content-type')}`);
+    ok('41MB 超限 → 413 application/json（不再 200 SSE）');
+  }
+
+  // =========================================================================
+  // ③c 客户端断连：预检/发起窗口不得产生「幽灵回合」（v0.11.0 安全审计 #9）
+  //
+  // 旧实现要等到 runTurn 前才挂 res 'close'：在 workspace 锁这类 await 期间客户端 RST，
+  // 服务端既不知道也不收手，await 结束后照常 runTurn（PoC：RST@700ms 后回合仍跑 64s）。
+  // 这里用"外部持有 session-workspaces 锁"制造一个可控的 await 窗口：
+  //   RST@150ms → 释放锁 → 旧实现会继续向模型发请求（幽灵回合，任务最终 done）；
+  //   新实现必须在 await 返回后看到 resClosed、按失败收尾且**不再请求模型**。
+  // =========================================================================
+  heading('3c. 断连窗口不产生幽灵回合（tasks.set 后立刻挂 close）');
+  {
+    const file = newSession('ghost');
+    const lockPath = path.join(home, 'session-workspaces.json.lock');
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, at: Date.now() }));
+    const before = mockRequests;
+    const ctrl = new AbortController();
+    const pending = fetch(base + '/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ file, message: 'ghost-turn' }),
+      signal: ctrl.signal,
+    }).catch((e) => e);
+    await sleep(150);
+    ctrl.abort(); // 客户端 RST：此时服务端正卡在 setSessionWorkspace 的锁等待里
+    await pending;
+    await sleep(400);
+    try {
+      fs.unlinkSync(lockPath); // 让 await 继续，检验"await 边界是否收手"
+    } catch {}
+    await sleep(2500);
+    const tasksResp = await (await fetch(base + '/api/tasks')).json();
+    assert.equal(tasksResp.running, 0, `断连后不得留下幽灵 running 回合，实际 running=${tasksResp.running}`);
+    const task = tasksResp.tasks.find((t) => t.message === 'ghost-turn');
+    assert.ok(task, '断连的任务应仍可在 /api/tasks 中查到（收尾不是删除）');
+    assert.equal(task.status, 'failed', `断连后回合必须按失败收尾（旧实现会继续跑成 done），实际 ${task.status}`);
+    assert.equal(mockRequests, before, `断连后不得再向模型发起回合请求（幽灵回合），实际新增 ${mockRequests - before} 次`);
+    ok('断连@锁等待 → 不再请求模型、任务 failed、running=0');
+  }
+
+  // =========================================================================
   // ④ 独立子进程：真实 CLI 进程存活（H-01 的直接证据）
   // =========================================================================
   heading('4. 真实 CLI 进程存活（H-01）');

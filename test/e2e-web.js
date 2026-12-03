@@ -260,11 +260,21 @@ let base = await startWeb(work1);
   assert.ok(st1.models.every((m) => m.providerLabel), '模型应带服务商分组标签');
   assert.ok(Array.isArray(st1.permissions) && st1.permissions.length === 3);
   assert.ok(typeof st1.contextBudget === 'number');
-  const set2 = await (await fetch(base + '/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sandbox: 'safe', routing: true, contextBudget: 50000 }) })).json();
+  const set2 = await (await fetch(base + '/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ routing: true, contextBudget: 50000 }) })).json();
   assert.equal(set2.ok, true);
-  assert.equal(set2.sandbox, 'safe');
   assert.equal(set2.routing, true);
   assert.equal(set2.contextBudget, 50000);
+  // v0.11.0（安全审计 #1）：沙箱必须与 permission=auto **同口径**——无令牌只许收紧，降级需令牌。
+  // 旧门禁在这里正面断言"无令牌改 sandbox 成功"，等于把缺陷（本机任意进程可关沙箱，
+  // 且 readonly/safe 档放行网络 → 沙箱内命令可回环解除隔离）固化成契约。
+  const sbxUp = await fetch(base + '/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sandbox: 'safe' }) });
+  const sbxUpJ = await sbxUp.json();
+  assert.equal(sbxUp.status, 200, '无令牌收紧沙箱（off → safe）应允许');
+  assert.equal(sbxUpJ.sandbox, 'safe', '收紧后的沙箱档位应回显');
+  const sbxDown = await fetch(base + '/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sandbox: 'off' }) });
+  const sbxDownJ = await sbxDown.json();
+  assert.equal(sbxDown.status, 403, '无令牌降级沙箱（safe → off）必须被拒，与 auto→403 对称');
+  assert.equal(sbxDownJ.code, 'SANDBOX_DOWNGRADE_REQUIRES_TOKEN', '拒绝应带可见错误码');
   const badBudget = await fetch(base + '/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contextBudget: 100 }) });
   assert.equal(badBudget.status, 400, '预算过小应拒绝');
   const bad = await fetch(base + '/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: 'qwen3.7-max' }) });
@@ -276,7 +286,7 @@ let base = await startWeb(work1);
   const backJ = await back.json();
   assert.equal(back.status, 403, '无令牌 WebUI 改 auto 必须被拒');
   assert.equal(backJ.code, 'PERMISSION_AUTO_REQUIRES_TOKEN', '拒绝应带可见错误码');
-  ok('界面配置：权限切换 / 模型列表 / 无 Key 拒绝 / 无令牌 auto 拒绝');
+  ok('界面配置：权限切换 / 模型列表 / 无 Key 拒绝 / 无令牌 auto 拒绝 / 无令牌沙箱降级 403');
 
   // 后续聊天用例需要 auto：绕开被限制的改档入口，直接把 auto 写进 config.json 后重启
   // （H-11 只约束服务端改档入口，不禁止用户显式声明的配置）。

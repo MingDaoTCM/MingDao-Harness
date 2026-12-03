@@ -280,6 +280,37 @@ async function testB2() {
     ok(`B2-${String(caseNo).padStart(2, '0')} ${label} 被掩码为 ${expect}`);
   }
 
+  // ①b v0.11.0（安全审计 #5）：Authorization 的 **Basic / Digest / Token** 值必须一并掩码。
+  // 旧规则只认 Bearer，scheme 名（Basic）被"认证方案名不是凭据"的豁免放过、值又无人接手，
+  // 于是 `Authorization: Basic dXNlcjpzM2NyZXQ=` 原样进审计/同步服务端（base64 里就是明文凭据）。
+  {
+    const authCases = [
+      ['Authorization: Basic dXNlcjpzM2NyZXQ=', 'Basic', 'Basic 裸头'],
+      ['Authorization: Digest username="u", response="deadbeef"', 'Digest', 'Digest 裸头'],
+      ['curl -H "Authorization: Basic YWRtaW46aHVudGVyMg==" https://x', 'Basic', '命令行里的 Basic'],
+      ['{"Authorization":"Basic YWRtaW46aHVudGVyMg=="}', 'Basic', 'JSON 键值里的 Basic'],
+      ['Authorization: Token abcdef1234567890', 'Token', 'Token 裸头'],
+    ];
+    for (const [line, scheme, label] of authCases) {
+      const out = R.redactSecrets(line);
+      assert.ok(!out.includes('dXNlcjpzM2NyZXQ=') && !out.includes('YWRtaW46aHVudGVyMg==') && !out.includes('deadbeef') && !out.includes('abcdef1234567890'), `B2：${label} 的凭据值必须被掩码，实际：${out}`);
+      assert.ok(out.includes(scheme) && out.includes('***'), `B2：${label} 必须保留 scheme 名并掩码值，实际：${out}`);
+      ok(`B2-auth ${label} 被掩码为 ${scheme} ***`);
+    }
+  }
+
+  // ①c v0.11.0（安全审计 #6）：`*_PWD` 是真凭据，env 侧与日志侧必须同口径——
+  // 旧例外把整个 `pwd` 段从 env 名单剔掉（MYSQL_PWD/REDIS_PWD 透传给模型 bash），
+  // 而日志侧仍按 pwd 段掩码 = 漂移。例外只允许**精确名 PWD**。
+  {
+    for (const name of ['MYSQL_PWD', 'REDIS_PWD', 'DB_PWD', 'PGPASSWORD']) {
+      assert.equal(R.isSensitiveEnvName(name), true, `B2：${name} 必须被判为敏感 env（*_PWD 是真凭据）`);
+      assert.ok(R.redactSecrets(`${name}=hunter2hunter2`).includes(`${name}=***`), `B2：${name} 日志侧必须掩码`);
+    }
+    assert.equal(R.isSensitiveEnvName('PWD'), false, 'B2：精确名 PWD 是 shell 标准变量，必须放行（唯一例外）');
+    ok('B2-pwd MYSQL_PWD/REDIS_PWD/DB_PWD 两侧同判敏感；精确名 PWD 放行');
+  }
+
   // ② 值形态表本身：每行 sample 必须被本行规则认出（新增厂商漏配会当场红）。
   for (const row of R.SECRET_VALUE_PATTERNS) {
     const out = R.redactSecrets(`K=${row.sample} tail`);

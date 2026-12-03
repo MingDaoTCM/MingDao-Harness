@@ -154,6 +154,20 @@ export function createHooks(hooksCfg = {}, /** @type {any} */ workingDir, /** @t
           finish({ ok: false, error: `hook 输入写入失败：${why}` });
           return;
         }
+        // v0.11.0（安全审计 #4 / P1）：**钩子崩溃即 fail-open** —— 旧判据只看"载荷是否送达"，
+        // 于是 `exit 3`、命令不存在（127）、stderr + exit 1、语法错 四种崩溃**全部**返回 approve：
+        // 一个本该拦写的合规钩子只要坏掉，策略就静默失效（fail-open 是安全工具最坏的默认值）。
+        // 现在：退出码非 0 且**没有任何输出** → 按 hook 失败处理（调用方 !ok → block）。
+        // 仍保留既有例外：有输出时尊重它的判定（`echo '{"decision":"approve"}'` 这类不读 stdin
+        // 的钩子、以及把原因写进 stderr 后以非 0 退出的策略脚本，其输出由上游按原判据解析）。
+        if (!String(out).trim() && code !== 0) {
+          const extra = String(err || '').trim();
+          finish({
+            ok: false,
+            error: `hook 执行失败（退出码 ${code === null ? 'null' : code}，无 stdout 判定）${extra ? `：${extra.slice(0, 200)}` : ''}`,
+          });
+          return;
+        }
         finish({ ok: true, exitCode: code, output: out, stderr: err, truncated: outTruncated });
       });
       try {

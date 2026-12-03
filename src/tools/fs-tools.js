@@ -2,7 +2,9 @@
 // 所有工具返回 { ok, output? | error? }，由 agent 序列化后交给模型。
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { mingdaoHome } from '../config.js';
 import { MAX_FILE_READ_BYTES } from '../web/constants.js';
 import { patternRejectionReason } from '../regex-safety.js'; // v0.6.7（M-5）/ v0.6.31（C-1）：ReDoS 判定的**唯一来源**
 
@@ -88,6 +90,67 @@ export function withinRoot(/** @type {any} */ root, /** @type {any} */ target, /
   }
   return false;
 }
+// ── v0.11.0（安全审计 #2 / P1）：围栏根内的**凭证目录**必须显式排除 ─────────────────────
+//
+// 围栏根 = ctx.cwd，而"家目录当工作区"是受支持形态（workspace.js 只校验目录存在，不禁止 ~）：
+// CLI 在家里直接 `mingdao` 启动、或 WebUI 把 ~ 登记成工作空间，cwd 就是家目录。此时
+// read('.mingdao/credentials.json') / read('.ssh/id_ed25519') 都在"根内"→ 直接返回明文，
+// 而 read 属只读工具（ask/readonly 档自动放行、零确认）——被提示注入的模型一条命令即可窃取凭证。
+//
+// 判据：**无论它们是否落在某个围栏根/白名单里**，凭证目录与私钥文件一律拒绝；显式报错，
+// 不静默失败。家目录可以被当工作区，但家目录里的密钥库不是"工作区文件"。
+const SENSITIVE_DIR_SEGMENTS = new Set(['.ssh', '.gnupg', '.aws', '.kube', '.docker', '.mingdao']);
+const SENSITIVE_HOME_FILES = new Set(['.netrc', '.git-credentials', '.npmrc', '.pypirc', '.vault-token']);
+
+/** 取路径的"真实目标"：存在时 realpath；不存在时逐级向上找最近的已存在祖先再拼回尾部
+ * （这样"指向 ~/.ssh 的新文件"也能在创建前被判定）。符号链接由 realpath 展开。
+ * @param {string} p @returns {string} */
+function realTargetPath(/** @type {string} */ p) {
+  const norm = normCmp(p);
+  const hit = realPathOrNull(norm);
+  if (hit) return hit;
+  let cur = norm;
+  let tail = '';
+  for (let i = 0; i < 64; i++) {
+    const parent = path.dirname(cur);
+    if (parent === cur) return norm;
+    tail = tail ? path.join(path.basename(cur), tail) : path.basename(cur);
+    cur = parent;
+    const pr = realPathOrNull(cur);
+    if (pr) return normCmp(path.join(pr, tail));
+  }
+  return norm;
+}
+
+/** 是否命中凭证/私钥路径（绝对家目录 + 任意围栏根内的首段目录名两条判据）。
+ * @param {string} target @param {string[]} roots @returns {boolean} */
+function isSensitiveTarget(/** @type {string} */ target, /** @type {string[]} */ roots) {
+  const abs = realTargetPath(target);
+  /** @type {string[]} */
+  const denys = [];
+  try { denys.push(normCmp(mingdaoHome())); } catch {}
+  let userHome = '';
+  try { userHome = normCmp(os.homedir()); } catch { userHome = ''; }
+  if (userHome) {
+    for (const seg of SENSITIVE_DIR_SEGMENTS) denys.push(normCmp(path.join(userHome, seg)));
+    for (const f of SENSITIVE_HOME_FILES) denys.push(normCmp(path.join(userHome, f)));
+  }
+  for (const d of denys) {
+    if (!d) continue;
+    if (abs === d || abs.startsWith(d + path.sep)) return true;
+  }
+  // 家目录本身可以当工作区：根内**第一段**是敏感目录/文件名同样拒。
+  // 这一条不依赖 os.homedir() 等于当前根——自定义 MINGDAO_HOME / 临时家目录都覆盖。
+  for (const root of roots) {
+    const rr = realPathOrNull(root);
+    if (!rr) continue;
+    if (!(abs === rr || abs.startsWith(rr + path.sep))) continue;
+    const first = path.relative(rr, abs).split(path.sep)[0];
+    if (SENSITIVE_DIR_SEGMENTS.has(first) || SENSITIVE_HOME_FILES.has(first)) return true;
+  }
+  return false;
+}
+
 /**
  * 解析路径并做工作目录边界检查。
  * @param {any} ctx
@@ -100,6 +163,12 @@ function boundedPath(/** @type {any} */ ctx, /** @type {any} */ p) {
   if (!raw) return { ok: false, error: '缺少 path 参数。' };
   const allowDirs = Array.isArray(ctx?.cfg?.fsAllowDirs) ? ctx.cfg.fsAllowDirs : [];
   const roots = [cwd, ...allowDirs.map((/** @type {any} */ d) => path.resolve(String(d)))];
+  if (isSensitiveTarget(raw, roots)) {
+    return {
+      ok: false,
+      error: `拒绝访问敏感路径（凭证/私钥目录不在任何工作区围栏内）：${raw}。工作目录与 fsAllowDirs 不能放行 ~/.ssh、~/.gnupg、~/.aws 或 mingdao 凭证库等目录。`,
+    };
+  }
   for (const r of roots) {
     if (withinRoot(r, raw)) return { ok: true, path: raw };
   }
@@ -446,6 +515,11 @@ function globToRegExp(pattern) {
 function walkFiles(root, visitor) {
   const stack = [root];
   let scanned = 0;
+  // v0.11.0 patch（审计 Agent/工具域 P2，PoC 已复现）：扫描上限此前是**静默截断**——
+  // walkFiles 把扫描条数当返回值丢掉，glob 只知道自己是否撞到"匹配上限"，
+  // 于是只扫了 20000 条就报 "(无匹配)"，模型把"没扫完"当成"不存在"。
+  // 现在同时回传 truncated（扫描条数用尽），由调用方把"可能不全"写进输出。
+  let truncated = false;
   while (stack.length) {
     const dir = stack.pop();
     let entries;
@@ -455,17 +529,21 @@ function walkFiles(root, visitor) {
       continue;
     }
     for (const e of entries) {
-      if (scanned++ > MAX_SCAN_FILES) return scanned;
+      if (scanned >= MAX_SCAN_FILES) {
+        truncated = true;
+        return { scanned, truncated };
+      }
+      scanned += 1;
       const full = path.join(dir, e.name);
       if (e.isDirectory()) {
         if (e.name === '.git' || e.name === 'node_modules') continue;
         stack.push(full);
       } else if (e.isFile()) {
-        if (visitor(full) === false) return scanned;
+        if (visitor(full) === false) return { scanned, truncated };
       }
     }
   }
-  return scanned;
+  return { scanned, truncated };
 }
 
 /**
@@ -484,7 +562,7 @@ export function glob(args, ctx) {
     /** @type {any[]} */
     const results = [];
     let truncated = false;
-    walkFiles(root, (full) => {
+    const walk = walkFiles(root, (full) => {
       if (results.length >= MAX_GLOB_RESULTS) {
         truncated = true;
         return false;
@@ -492,10 +570,13 @@ export function glob(args, ctx) {
       const rel = path.relative(root, full).split(path.sep).join('/');
       if (re.test(matchRel ? rel : path.basename(full))) results.push(rel);
     });
+    // v0.11.0 patch（审计 P2）：扫描上限用尽时**必须说出来**——"(无匹配)"只有在真扫完时才成立，
+    // 否则模型会把"没扫到"当成"不存在"（PoC：目录里其实有 zzz/hit.md，却报无匹配）。
     let output = results.join('\n');
-    if (!results.length) output = '(无匹配)';
+    if (!results.length) output = walk.truncated ? '(未发现匹配——但目录未扫描完，结果可能不全)' : '(无匹配)';
     if (truncated) output += `\n…[结果超过 ${MAX_GLOB_RESULTS} 条，已截断]`;
-    return { ok: true, output };
+    if (walk.truncated) output += `\n…[扫描上限已截断：已扫描 ${walk.scanned} 条，结果可能不全]`;
+    return { ok: true, output, truncated: truncated || walk.truncated, scanTruncated: walk.truncated, scanned: walk.scanned };
   } catch (/** @type {any} */ err) {
     return { ok: false, error: `glob 失败：${err?.message || err}` };
   }

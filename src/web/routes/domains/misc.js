@@ -25,22 +25,25 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
       refs.inflight -= 1;
       return json(res, 429, { error: `并发任务已达上限（${MAX_CONCURRENT}），请等待任务完成或中断` });
     }
-    res.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache',
-      Connection: 'keep-alive',
-      'X-Accel-Buffering': 'no',
-    });
+    // v0.11.0（安全审计 #7 / P2）：**先读请求体，再写 SSE 头**。
+    // 旧顺序是先 writeHead(200, text/event-stream) 再 readBody：于是坏 JSON、41MB 超限、
+    // 上传超时全都已经以 200 开流，只能往 SSE 里塞一条 error 帧——readBody 里的 400/413/408
+    // 状态码整段失效，客户端/网关看到的是"成功"。现在错误走真正的 JSON 400/413/408。
     let body;
     try {
       // chat 保留默认 40MB 上限（附件 base64 可达 ~26MB）；普通 JSON 接口才用 MAX_API_BODY=1MB
       body = await readBody(req);
     } catch (/** @type {any} */ e) {
       refs.inflight -= 1;
-      res.write(`data: ${JSON.stringify({ type: 'error', message: e.message })}\n\n`);
-      res.end();
-      return true;
+      const status = Number(e?.status) >= 400 ? Number(e.status) : 400;
+      return json(res, status, { error: String(e?.message || e) });
     }
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
     /**
      * M-03（v0.6.28 审计）：路由层是覆盖整个聊天生命周期的**最外层边界**。
      * handleChat 在任务注册后立刻把幂等 finishChat 挂到 entry.finish；这里在 catch/finally

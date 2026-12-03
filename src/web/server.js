@@ -797,6 +797,44 @@ export async function runWebServer({ host = '127.0.0.1', port = 3820, authToken,
     srvlog('chat 开始 ' + taskId + ' session=' + (body.file || '新会话') + ' 消息长度=' + String(body.message || '').length);
     tasks.set(taskId, entry);
     notifyBusy(); // 进入 running → 忙
+    // v0.11.0（安全审计 #9 / P2）：**断连监听必须在 tasks.set 之后立刻挂上**。
+    // 旧实现要等会话 claim、自动路由、工作空间、Provider 创建/预检等多个 await 之后才注册
+    // `res.on('close')`——这段窗口里浏览器关页/RST 完全无人处理，`resClosed` 也无人置位：
+    // 预检（冷路由模型 5–15s）照跑，随后 runTurn 照常执行（实测 RST@700ms 后回合仍跑 64 秒），
+    // 既白烧 token 又留下"幽灵回合"。这里先置 `resClosed`、解挂起确认、按拒绝处理并 abort。
+    /** @type {boolean} */
+    let resClosed = false;
+    const onClientClose = () => {
+      if (resClosed) return;
+      resClosed = true;
+      // 诊断（v0.4.2 network error 排查）：区分「服务端正常收尾」与「客户端中途断开」
+      if (!res.writableEnded && entry.status === 'running') {
+        srvlog('chat 客户端断连 ' + taskId + ' 已跑=' + Math.round((Date.now() - entry.startedAt) / 1000) + 's status=' + entry.status + ' writableEnded=' + res.writableEnded);
+      }
+      if (entry.pendingAsk) {
+        try {
+          entry.pendingAsk.resolve('');
+        } catch {}
+        entry.pendingAsk = null;
+      }
+      if (entry.status === 'running') {
+        try {
+          entry.abortHandler?.();
+        } catch {}
+        entry.status = 'failed';
+        notifyBusy();
+        entry.durationMs = Date.now() - entry.startedAt;
+        pruneTasks();
+      }
+    };
+    res.on('close', onClientClose);
+    /** 断连后每个 await 边界立刻收手（运行期靠 abortHandler，await 窗口靠这个检查）。
+     * @returns {boolean} false = 已断连且本回合已收尾，调用方必须 return。 */
+    const ensureLive = () => {
+      if (!resClosed) return true;
+      finishChat(chatFailure('客户端已断开连接，本回合已取消（未执行的工具调用不会运行）。'));
+      return false;
+    };
     // 每帧带 streamSeq/id（切片 B1）：流游标随本 task 新建，两个并发请求互不占号。
     const send = createSseWriter(res, taskId);
     entry.send = send;
@@ -916,6 +954,7 @@ export async function runWebServer({ host = '127.0.0.1', port = 3820, authToken,
     // 而为了让门控通过去写 customModels，又会把 provider 解析劫持到 openai-compatible 直连
     // （见 providers/index.js 的 isEndpointDeclaration 注释）。现在统一走 resolveVisionSupport。
     const visionSupported = await resolveVisionSupport(cfg, modelName);
+    if (!ensureLive()) return;
     const built = buildUserContent(userMessage, body.attachments, visionSupported);
     if (built.error) {
       finishChat(chatFailure(built.error));
@@ -959,8 +998,10 @@ export async function runWebServer({ host = '127.0.0.1', port = 3820, authToken,
       for (const k of claimedKeys) busySessions.delete(k);
       claimedKeys.clear();
     };
-    // 用 res 的 close 兜底释放（正常结束与客户端断开都会触发），避免漏放导致该会话永久「忙」
-    res.on('close', releaseSessionClaim);
+    // v0.11.0（#9）：**claim 只在回合结束时释放**（finishChat 中的 releaseSessionClaim）。
+    // 旧实现在 res close 时就释放：客户端断连但回合（尤其是预检/工具执行中的长回合）仍在跑时，
+    // 同一会话的第二轮会被受理 → 两个回合并发写同一个会话文件（交错/丢一轮）。
+    // 断连不再直接放锁：onClientClose 会 abort，等 runTurn/早期 await 真正收尾后由 finishChat 放。
 
     // 自动路由（与 CLI 一致）：规划/生成类任务 → planner（大输出），执行类 → executor；
     // 会话粘滞 + 分类缓存（评估 P2-1），路由结果挂在会话对象上（进程内，不落盘）
@@ -983,6 +1024,7 @@ export async function runWebServer({ host = '127.0.0.1', port = 3820, authToken,
         }
       } catch {}
     }
+    if (!ensureLive()) return;
     if (routeReason) send({ type: 'banner', text: `⤷ 自动路由 → ${runModel}（${routeReason}）` });
 
     // 会话级工作空间（P3-4）：已记录工作空间的会话固定用自己目录——运行中的任务不受全局切换影响；
@@ -993,6 +1035,7 @@ export async function runWebServer({ host = '127.0.0.1', port = 3820, authToken,
     if (!sessionWsDir) {
       await setSessionWorkspace(sessionName, taskDir, currentWorkspace(workingDir)?.name || null);
     }
+    if (!ensureLive()) return;
     // v0.3.0 P0-3：项目记忆会话内快照——本会话全程用同一份快照（前缀稳定），
     // 每轮结束提取的新条目只写文件、不回灌当前会话。
     let projectMemorySnapshot = sessionMemoryCache.get(sessionName);
@@ -1097,6 +1140,7 @@ export async function runWebServer({ host = '127.0.0.1', port = 3820, authToken,
     /** @type {any} */
     const persistUser = { role: 'user', content: built.persistText };
     await withSessionLock(session.file, () => appendMessages(session.file, [persistUser]));
+    if (!ensureLive()) return;
     {
       const lastUserMsg = messages[messages.length - 1];
       if (lastUserMsg && typeof lastUserMsg === 'object' && !lastUserMsg.ts && persistUser.ts) lastUserMsg.ts = persistUser.ts;
@@ -1150,6 +1194,7 @@ export async function runWebServer({ host = '127.0.0.1', port = 3820, authToken,
         throw new Error(`模型 ${runModel} 尚未配置 API Key：请点击右上角 ⚙ 设置 →「模型与 API Key」填入密钥。`);
       }
       providerNow = await getProviderFor(runModel); // 审计 P1-1：失败时清理任务占位，避免僵尸 running 耗尽并发
+      if (!ensureLive()) return;
       // v0.6.13（A 追加）：**本地端点先预检、再开工**——"这个端点能不能跑这种任务"必须几秒内有答案。
       // 预检结果：① 打到界面上（banner，发送前可见）；② 落 web-server.log；③ 随 chatCfg 传给 agent，
       // 让"发送前规模预告"把实测 TTFT 与本任务上下文一起说出来；④ 没配超时时按它自适应看门狗阈值。
@@ -1212,6 +1257,7 @@ export async function runWebServer({ host = '127.0.0.1', port = 3820, authToken,
       finishChat(chatFailure(`模型 ${runModel} 不可用：${String(err?.message || err)}`));
       return;
     }
+    if (!ensureLive()) return;
     // v0.4.4：长任务费用逐轮入账——记录已按轮入账的累计 usage，最终补记最后一轮 + 兜底总结的剩余。
     // v0.4.5：onUsage 收 (modelName, delta)——主/子代理各自按实际模型归属（子代理经 spawnTask 透传，费用不漏计）。
     const recorded = { prompt_tokens: 0, completion_tokens: 0, prompt_cache_hit_tokens: 0, prompt_cache_miss_tokens: 0 };
@@ -1245,29 +1291,11 @@ export async function runWebServer({ host = '127.0.0.1', port = 3820, authToken,
       sessionRef: { name: path.basename(session.file) },
     });
 
-    res.on('close', () => {
-      // 诊断（v0.4.2 network error 排查）：区分「服务端正常收尾」与「客户端中途断开」——
-      // writableEnded=false 且任务仍在跑 = 浏览器/渲染层静默断连（此前无任何日志，根因不可见）。
-      if (!res.writableEnded && entry.status === 'running') {
-        srvlog('chat 客户端断连 ' + taskId + ' 已跑=' + Math.round((Date.now() - entry.startedAt) / 1000) + 's status=' + entry.status + ' writableEnded=' + res.writableEnded);
-      }
-      // 浏览器断开：中止正在跑的生成（否则白白烧 token），挂起的权限确认按拒绝处理
-      if (entry.pendingAsk) {
-        entry.pendingAsk.resolve('');
-        entry.pendingAsk = null;
-      }
-      if (entry.status === 'running') {
-        try {
-          entry.abortHandler?.();
-        } catch {}
-        entry.status = 'failed';
-        notifyBusy();
-        entry.durationMs = Date.now() - entry.startedAt;
-        pruneTasks();
-      }
-    });
+    // v0.11.0（#9）：断连处理已提前到 tasks.set 之后（onClientClose），此处不再注册第二份。
 
     try {
+      // runTurn 前最后一道：整个发起阶段（预检/provider/会话落盘）期间客户端若已断开，绝不进入回合
+      if (!ensureLive()) return;
       const r = await agent.runTurn(messages);
       srvlog('chat 回合完成 ' + taskId + ' text=' + String(r.text || '').length + ' ' + (Date.now() - entry.startedAt) + 'ms');
       // v0.6.13（探针误报修复）：**回合结束后**的复核行——"预检判不可达、但本回合实际可用"必须留痕。
