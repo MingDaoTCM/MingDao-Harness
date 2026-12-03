@@ -6169,14 +6169,16 @@ if (process.platform !== 'win32') {
     //   · 本轮只做**加固**：内容先做行尾归一化（CRLF 工作树上 `\n` 跨行匹配会整体失配 → 假红；
     //     本仓已被 CRLF 打过两次，且同一块里插 300 字注释也会假红，本轮实测）。
     const srvSrc = fs.readFileSync(path.join(srcDir, 'web', 'server.js'), 'utf8').replace(/\r\n?/g, '\n');
-    // 文本绊线，不是行为证明：这条只能证明"存在一个叫 claimSessionKey 的声明"。
-    // 它证明不了改名路径真的会走迁移（把调用挪进 `if (false)` 旧守卫照样绿，§3.49 探针已实证）。
-    // 释放一侧的保护已行为化（§144：同一会话第二轮必须能立即再发起）；迁移本身要制造
-    // "自动标题改名 × 并发回合"的几十毫秒窗口，端到端无法稳定复现，故保留这道绊线。
-    assert.ok(/const claimSessionKey\b/.test(srvSrc), '应有 claimSessionKey（占位迁移）——文本绊线，不是行为证明');
+    // v0.11.0：忙锁键的生命周期收进 `web/chat-lifecycle.js#createSessionClaim`（结构守卫要求
+    // server.js 的巨型函数回基线）。文本绊线随之拆成两段，仍然只覆盖"声明存在 + 改名后调用"，
+    // 依旧是**文本绊线而非行为证明**（§3.49 口径不变）。
+    const claimSrc = fs.readFileSync(path.join(srcDir, 'web', 'chat-lifecycle.js'), 'utf8').replace(/\r\n?/g, '\n');
+    assert.ok(/export function createSessionClaim\b/.test(claimSrc), '应有 createSessionClaim（占位迁移）——文本绊线，不是行为证明');
+    assert.ok(/claimed\.add\(key\)/.test(claimSrc), 'createSessionClaim.claim 必须把新键加入 claimed 集合');
+    assert.ok(/claimSessionKey: sessionClaim\.claim/.test(srvSrc), '回合必须把 sessionClaim.claim 作为 claimSessionKey 接线');
     assert.ok(
-      /if \(renamed\) \{[\s\S]{0,240}claimSessionKey\(session\.file\)/.test(srvSrc),
-      '会话改名后必须调用 claimSessionKey(session.file)——否则新文件名发起的回合不会被判「忙」，同一会话可并发两个回合'
+      /if \(renamed\) \{[\s\S]{0,300}sessionClaim\.claim\(session\.file\)/.test(srvSrc),
+      '会话改名后必须调用 sessionClaim.claim(session.file)——否则新文件名发起的回合不会被判「忙」，同一会话可并发两个回合'
     );
     // 原单行文本守卫 `/for \(const k of claimedKeys\) busySessions\.delete\(k\)/` 已**行为化**：
     // §144 用同一会话的第二个回合证明"释放不彻底 → 该会话永久判忙"这件事（真起 Web 服务）。
