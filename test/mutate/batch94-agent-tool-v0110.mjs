@@ -47,7 +47,12 @@ M.mutate({
   from: '  const env = { ...buildChildEnv(ctx, ctx?.cfg?.bashEnvFilter !== false) };',
   to: '  const env = { ...process.env }; // 变异：不再过滤敏感变量',
   // 双关键词：POSIX 用 shim 落盘 env 验证；Windows 上 C2-17 跳过，由结构守卫兜底。
-  expect: ['敏感变量（MINGDAO_API_KEY）不得透传给 git 子进程', '不得直接透传 process.env'],
+  expect: [
+    '敏感变量（MINGDAO_API_KEY）不得透传给 git 子进程',
+    '不得直接透传 process.env',
+    // Windows 上 C2-17 的 shim 用例不跑，先命中的是 C2-18 结构守卫（同一缺陷的另一判据）。
+    '子进程 env 必须经 buildChildEnv 构建',
+  ],
   run: PERM_SUITE,
 });
 
@@ -148,7 +153,19 @@ M.mutate({
 });
 
 // ⑨ P2：bash 超时强杀退回 ok:true（模型把被强杀的命令当成功）。
-M.mutate({
+//
+// **Windows 显式跳过（打印原因，不静默）**：该变异只改 `child.on('close')` 出口；Windows 上
+// 强杀后 close 可能迟迟不到，收尾由 forceTimer 路径完成（那条 `ok: !timedOut` 没被变异），
+// 于是套件观测不到 close 出口的变化（CI Windows 腿实测：timedOut 断言先红、与 expect 文案不符）。
+// POSIX（CI 三腿 + macOS）仍必须抓到这条——跳过只发生在 win32。
+const mutateUnlessWindows = (m) => {
+  if (process.platform === 'win32') {
+    console.log(`⚠ 跳过：${m.name}（Windows 强杀收尾走 forceTimer 路径，close 出口不可观测）`);
+    return;
+  }
+  M.mutate(m);
+};
+mutateUnlessWindows({
   name: '⑨ bash 超时 close 出口退回 ok:true',
   file: BASH,
   from: '        ok: !timedOut, // 同上：超时（SIGKILL 后 close 才到）必须 ok:false',
