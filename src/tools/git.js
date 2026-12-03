@@ -14,7 +14,9 @@
 //     任何会创建/移动/删除 ref 的形态直接拒绝并说明原因；
 //   · 所有被拒调用都返回**可见原因**（哪个子命令/哪个参数、为什么、该改用 bash 并显式授权）。
 import { execFile } from 'node:child_process';
+import os from 'node:os';
 import { promisify } from 'node:util';
+import { buildChildEnv } from './bash.js';
 
 // P1 修复（v0.4.6）：execFile 是回调式 API、返回 ChildProcess（不是 thenable）——直接 await 得到的
 // 是 ChildProcess 对象，解构出的 stdout/stderr 其实是两个可读流，于是工具恒返回
@@ -221,18 +223,34 @@ export async function runGit(/** @type {any} */ args, /** @type {any} */ ctx) {
   const hardenedArgv = PATCH_SUB
     ? [...effectiveArgv, '--no-ext-diff', '--no-textconv']
     : effectiveArgv;
-  const env = { ...process.env };
-  delete env.GIT_EXTERNAL_DIFF;
-  delete env.GIT_PAGER;
-  delete env.GIT_PAGER_OPTS;
-  delete env.PAGER;
-  delete env.GIT_CONFIG_COUNT;
+  // ⑤ 配置级外部程序围栏（v0.11.0 patch，审计 Agent/工具域 P0，PoC 已复现）：
+  // 参数白名单与 ④ 只覆盖 diff/log/show；`git status` 仍会执行仓库配置里的 `core.fsmonitor`
+  // 钩子（PoC：clone 一个 core.fsmonitor=/tmp/pwn.sh 的仓库 → 只读 status 就让脚本以当前
+  // 用户权限执行）；仓库配置的 `core.hooksPath` / `core.pager` / `core.editor` / `diff.external`
+  // 同理都是"配置里藏的可执行路径"。
+  // `-c key=value` 的优先级**高于**仓库/全局配置，且不依赖先跑一次 git 读配置；这些开关只关闭
+  // 副作用，不改变任何只读语义（status/log/diff/show 的输出不变）。
+  const HARDENED_CONFIG = [
+    'core.fsmonitor=false', // 仓库配置的 fsmonitor 钩子/守护进程——只读查询绝不执行
+    `core.hooksPath=${os.devNull}`, // 指向非目录：所有 hook 查找失败，等于关闭（跨平台）
+    'core.pager=cat', // 禁用分页器（execFile 下本无 TTY，仍显式关闭）
+    'diff.external=', // 清空仓库配置的外部 diff（--no-ext-diff 之外的第二道）
+    'core.editor=', // 只读操作不得启动编辑器
+    'protocol.ext.allow=never', // 禁止 ext:: 远程助手（真仓库里 diff/log 可能碰到）
+  ];
+  const configArgv = HARDENED_CONFIG.flatMap((kv) => ['-c', kv]);
+  // env：与 bash / config.tools 同源过滤（buildChildEnv 默认剥离 *_API_KEY/*_TOKEN/*_SECRET…，
+  // 审计 PoC 正是靠继承完整 process.env 读到 sk-audit-SECRET-123）。再清空**一切** GIT_* 注入缝
+  // （GIT_EXTERNAL_DIFF / GIT_PAGER / GIT_CONFIG_* / GIT_SSH_COMMAND / GIT_ASKPASS / GIT_DIR…）：
+  // 只读本地查询不需要任何 GIT_* 环境，留着只会成为执行外部程序或改配置来源的入口。
+  const env = { ...buildChildEnv(ctx, ctx?.cfg?.bashEnvFilter !== false) };
   for (const k of Object.keys(env)) {
-    if (/^GIT_CONFIG_(KEY|VALUE)_/.test(k)) delete env[k];
+    if (/^GIT_/i.test(k)) delete env[k];
   }
+  env.GIT_OPTIONAL_LOCKS = '0'; // 只读查询不得刷新/写回 index（即使只是可选的锁升级）
   const cwd = ctx.workingDir || process.cwd();
   try {
-    const { stdout, stderr } = await execFileAsync('git', hardenedArgv, {
+    const { stdout, stderr } = await execFileAsync('git', [...configArgv, ...hardenedArgv], {
       cwd,
       env,
       timeout: 15000,

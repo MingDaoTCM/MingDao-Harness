@@ -328,6 +328,33 @@ function tempWorkdir() {
     assert.equal(out[1], a, '不得复制/改写原始消息引用');
     ok('D3⑤ 预算充足时原样返回，不污染原始消息引用');
   }
+
+  // ⑥ v0.11.0 patch（审计 Agent/上下文域 P1，PoC 已复现）：预算极紧 + 最后一条是 tool 消息时，
+  // 「最后一条必留」只保住了 cleanToolPairing **之前**——它的 assistant(tool_calls) 被贪心丢掉后，
+  // 清洗会把孤立 tool 删掉，投影只剩 system。必须按 tool_call_id 反查 owner，成对保留。
+  {
+    const sys = { role: 'system', content: 'S'.repeat(200) };
+    const user = { role: 'user', content: '把仓库全部源码审计一遍并写报告' };
+    const asst = {
+      role: 'assistant',
+      content: null,
+      tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'read', arguments: '{"path":"src/agent.js"}' } }],
+      reasoning_content: 'R'.repeat(2000), // thinking 模型：这一条可以很大
+    };
+    const tool = { role: 'tool', tool_call_id: 'call_1', content: 'X'.repeat(1200) };
+    const cap = (/** @type {any} */ m) => messageTokens(m, (/** @type {string} */ t) => Math.ceil(String(t).length / 2));
+    const budget = cap(sys) + cap(tool) + 5; // 只容得下 system + 最后一条 tool
+    // 预算靠注入的计数器函数不得命中全局 token 缓存：用与全局不同的函数实例（WeakMap key 含 fn）。
+    const out = trimMessages([sys, user, asst, tool], budget, (/** @type {string} */ t) => Math.ceil(String(t).length / 2));
+    const roles = out.map((m) => m.role);
+    assert.ok(out.length > 1, `投影不得只剩 system（预算极紧 + 末条是 tool），实际 roles=${JSON.stringify(roles)}`);
+    assert.deepEqual(roles, ['system', 'assistant', 'tool'], `必须成对保留 assistant(tool_calls)+tool，实际 ${JSON.stringify(roles)}`);
+    assert.equal(out[1].tool_calls[0].id, 'call_1', '重建的 assistant 必须只保留对应 id 的 tool_call');
+    assert.equal(out[2].tool_call_id, 'call_1', 'tool 响应必须紧跟其 assistant');
+    // 严格网关判据：assistant.tool_calls 与 tool 响应等量同序、无孤儿
+    strictGatewayValidate(out);
+    ok('D3⑥ 预算极紧 + 末条是 tool：按 tool_call_id 反查 assistant，成对保留（不再只剩 system）');
+  }
 }
 
 // ---------------------------------------------------------------------------

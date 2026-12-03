@@ -27,7 +27,7 @@ const { createAgent } = await import(pathToFileURL(path.join(srcDir, 'agent.js')
 const { createIO } = await import(pathToFileURL(path.join(srcDir, 'ui.js')).href);
 const { createSession } = await import(pathToFileURL(path.join(srcDir, 'session.js')).href);
 const { readRun } = await import(pathToFileURL(path.join(srcDir, 'ledger.js')).href);
-const { readEvents, eventFileFor } = await import(pathToFileURL(path.join(srcDir, 'session-events.js')).href);
+const { readEvents, eventFileFor, deriveTurnSummaries } = await import(pathToFileURL(path.join(srcDir, 'session-events.js')).href);
 const { registerTool } = await import(pathToFileURL(path.join(srcDir, 'tools', 'index.js')).href);
 
 let passed = 0;
@@ -120,10 +120,26 @@ function lastRunEvents(/** @type {string} */ home) {
   // v0.7.1：allSettled 抽成模块级 runToolBatch helper 后，正文只剩 1 处 Promise.allSettled，
   // 但两处并行批都必须调用 helper——所以同时钉「helper 内用 allSettled」与「两处调用 helper」。
   const allSettledCount = (agentSrc.match(/Promise\.allSettled\(/g) || []).length;
-  const runToolBatchCalls = (agentSrc.match(/runToolBatch\(/g) || []).length;
+  // v0.11.0 patch（门禁修复）：此前匹配 `runToolBatch\(` 会把**函数定义**也数进去（3 条 = 定义 1 + 调用 2），
+  // 删掉一处调用点后仍是 2，断言照样过。改为只数 `await runToolBatch(` 调用点。
+  const runToolBatchCalls = (agentSrc.match(/await runToolBatch\(/g) || []).length;
   assert.ok(allSettledCount >= 1, `并行批次必须用 Promise.allSettled（退回 all 会整体丢弃兄弟结果），实际 ${allSettledCount} 处`);
-  assert.ok(runToolBatchCalls >= 2, `两处并行批次（纯只读 + 前导子批）都必须调用 runToolBatch helper，实际 ${runToolBatchCalls} 处`);
+  assert.ok(runToolBatchCalls >= 2, `两处并行批次（纯只读 + 前导子批）都必须调用 runToolBatch helper，实际 ${runToolBatchCalls} 个调用点`);
   ok('结构守卫：并行批次使用 Promise.allSettled（经 runToolBatch helper）');
+
+  // v0.11.0 patch（审计 P1）：runToolBatch 必须逐项 try/catch（收尾抛错不连坐兄弟），
+  // 且 io.renderTool 必须单独包 try（展示层失败不得中断审计/账本/tool 回填）。
+  // 注意：不能用一个「后面才出现的函数名」当边界——`async function runTool(` 在 createAgent 内部，
+  // 这样切会跨越半个 agent.js，任何 try/catch 都能让守卫通过（本守卫第一版就这么逃逸了）。
+  // runToolBatch 是模块级函数，边界取它后面紧跟的 createAgent JSDoc 起点。
+  const batchStart = agentSrc.indexOf('async function runToolBatch(');
+  const createAt = agentSrc.indexOf('export function createAgent', batchStart);
+  const batchSrc = agentSrc.slice(batchStart, createAt > batchStart ? createAt : batchStart + 2000);
+  assert.ok(/try\s*\{/.test(batchSrc) && /catch\s*\(/.test(batchSrc), 'runToolBatch 必须逐项 try/catch（否则收尾抛错会让整批拒绝、兄弟结果全丢）');
+  assert.ok(batchSrc.includes('onFinishError'), 'runToolBatch 的 catch 必须回调 onFinishError 回填失败 tool 消息（否则 tool_calls 无响应 → 下一轮 400）');
+  const finishSrc = agentSrc.slice(agentSrc.indexOf('async function finishTool('), agentSrc.indexOf('function emitDeniedToolEvents('));
+  assert.ok(/try\s*\{[\s\S]{0,300}io\.renderTool\(/.test(finishSrc), 'io.renderTool 必须单独包 try（渲染抛错不得中断收尾）');
+  ok('结构守卫：runToolBatch 逐项 try/catch + onFinishError 回填 + io.renderTool 单独 try');
 
   // 用带括号的形式避免前缀匹配到 `runToolBatch`（否则 try 会去 helper 里找，守卫失效）。
   const runToolSrc = agentSrc.slice(agentSrc.indexOf('async function runTool('), agentSrc.indexOf('async function finishTool('));
@@ -218,12 +234,20 @@ function lastRunEvents(/** @type {string} */ home) {
 }
 
 // ===========================================================================
-// ⑦ 异常出口：工具收尾抛错 → 账本 status=error（不是 done）
+// ⑦ 收尾渲染抛错：展示层失败不得吞掉工具结果 / 拒绝整批（v0.11.0 patch 新契约）
 // ===========================================================================
+//
+// 旧契约（本文件 261 行，已废止）：io.renderTool 抛错 → 整批拒绝 → 回合异常退出。
+// 问题是工具**已经执行**、兄弟结果也在内存里，异常一冒泡就全丢，历史成了"已中断、未执行"；
+// 且并行批次里一个工具的渲染器抛错会连坐所有兄弟。新契约：渲染属展示层，失败对用户可见、
+// 工具真实结果照常回填、回合正常继续；收尾的其它步骤（审计/账本/约束）不受影响。
 {
-  const home = freshHome('exception-outcome');
+  const home = freshHome('render-tool-throw');
   fs.writeFileSync(path.join(home, 'x.txt'), 'X');
   const io = createIO({ quiet: true });
+  /** @type {string[]} */
+  const logs = [];
+  io.print = (/** @type {any} */ s) => logs.push(String(s));
   io.renderTool = () => {
     throw new Error('render tool boom');
   };
@@ -251,22 +275,128 @@ function lastRunEvents(/** @type {string} */ home) {
     cfg: { permission: 'auto', maxRounds: 1 },
   });
   const messages = [{ role: 'system', content: '系统' }, { role: 'user', content: '读文件' }];
+  const r = await agent.runTurn(messages); // 不得 reject（旧契约已废止）
+  assert.equal(r.text, 'done', '收尾渲染抛错不得让整回合异常退出');
+  const toolMsgs = messages.filter((/** @type {any} */ m) => m.role === 'tool');
+  assert.equal(toolMsgs.length, 1, '工具已执行，必须回填 1 条 tool 消息');
+  assert.equal(toolMsgs[0].tool_call_id, 'c0', 'tool 响应的 tool_call_id 必须与调用配对');
+  assert.ok(String(toolMsgs[0].content).includes('X'), '回填的必须是工具**真实结果**，不是异常占位');
+  assert.ok(logs.some((/** @type {string} */ l) => l.includes('渲染失败')), '展示层失败必须对用户可见（不得静默）');
+  const runEnd = lastRunEvents(home).find((/** @type {any} */ e) => e.type === 'run.end');
+  assert.ok(runEnd, '回合正常收尾必须有 run.end');
+  assert.equal(runEnd.status, 'done', '渲染失败不是回合失败：正常走到文本收尾应记 done');
+  ok('收尾渲染抛错：真实结果照常回填 + 用户可见 + 回合正常收尾（新契约）');
+}
+
+// ===========================================================================
+// ⑧ 异常出口（模型请求抛错）：仍必须异常退出且账本 status=error（不是 done）
+// ===========================================================================
+{
+  const home = freshHome('exception-outcome');
+  fs.writeFileSync(path.join(home, 'x.txt'), 'X');
+  const io = createIO({ quiet: true });
+  let t = 0;
+  const fake = {
+    async chat() {
+      t += 1;
+      if (t === 1) {
+        return {
+          text: '',
+          toolCalls: [{ id: 'c0', type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: 'x.txt' }) } }],
+          usage: {},
+          finish: 'tool_calls',
+        };
+      }
+      throw new Error('provider boom');
+    },
+  };
+  const agent = createAgent({
+    provider: fake,
+    permission: { mode: 'auto', async check() { return true; } },
+    io,
+    modelName: 'deepseek-v4-flash',
+    workingDir: home,
+    cfg: { permission: 'auto', maxRounds: 1 },
+  });
+  const messages = [{ role: 'system', content: '系统' }, { role: 'user', content: '读文件' }];
   let threw = false;
   try {
     await agent.runTurn(messages);
   } catch (/** @type {any} */ e) {
     threw = true;
-    assert.match(String(e?.message || e), /render tool boom/, '异常必须原样透出');
+    assert.match(String(e?.message || e), /provider boom/, '上游异常必须原样透出（不得被展示层/批次逻辑吞掉）');
   }
-  assert.ok(threw, '工具收尾抛错必须让回合异常退出');
+  assert.ok(threw, '模型请求抛错必须让回合异常退出');
   const runEnd = lastRunEvents(home).find((/** @type {any} */ e) => e.type === 'run.end');
   assert.ok(runEnd, '异常回合必须有 run.end');
   assert.equal(runEnd.status, 'error', `异常出口必须 markOutcome('error')，账本不得记 done（实际 ${runEnd.status}）`);
-  ok('异常出口：markOutcome("error") 落账');
+  ok('异常出口：模型请求抛错 → 账本 markOutcome("error")');
 }
 
 // ===========================================================================
-// ⑧ 会话写锁结构守卫：appendMessages / rewriteSession 共用同一把 <session>.lock
+// ⑨ 云端 507 / memory_refusal 出口：真实结局是失败，账本必须是 error（不是 done）
+// ===========================================================================
+{
+  const home = freshHome('cloud-507-outcome');
+  const boom = Object.assign(new Error('HTTP 507 insufficient memory'), { status: 507 });
+  const fake = { async chat() { throw boom; } };
+  const agent = createAgent({
+    provider: fake,
+    permission: { async check() { return true; } },
+    io: createIO({ quiet: true }),
+    modelName: 'deepseek-v4-flash',
+    workingDir: home,
+    cfg: { permission: 'auto', maxRounds: 1, baseUrl: 'https://api.deepseek.com/v1' },
+  });
+  const r = await agent.runTurn([{ role: 'system', content: '系统' }, { role: 'user', content: '写报告' }]);
+  assert.equal(r.text, null, '507 出口不产出正文');
+  assert.match(String(r.note || ''), /507|内存不足/, 'note 必须说明内存不足及处置');
+  const runEnd = lastRunEvents(home).find((/** @type {any} */ e) => e.type === 'run.end');
+  assert.ok(runEnd, '507 出口必须有 run.end');
+  assert.equal(runEnd.status, 'error', `507 出口真实结局是失败，账本不得记 done（实际 ${runEnd.status}）`);
+  ok('云端 507 出口：账本 status=error（与返回值/note 同口径）');
+}
+
+// ===========================================================================
+// ⑩ 内存降级重试：step 事件号必须唯一（不得对同一步发两次 step.start）
+// ===========================================================================
+{
+  const home = freshHome('memory-retry-steps');
+  const s = createSession(home);
+  let n = 0;
+  const err = Object.assign(new Error('insufficient memory during prefill'), { status: 507 });
+  const fake = {
+    async chat() {
+      n += 1;
+      if (n === 1) throw err;
+      return { text: '好了', toolCalls: null, usage: { prompt_tokens: 10, completion_tokens: 5 }, finish: 'stop' };
+    },
+  };
+  const agent = createAgent({
+    provider: fake,
+    permission: { mode: 'auto', async check() { return true; } },
+    io: createIO({ quiet: true }),
+    modelName: 'deepseek-v4-flash',
+    workingDir: home,
+    sessionRef: { file: s.file, name: s.name },
+    cfg: { permission: 'auto', maxRounds: 1, baseUrl: 'http://127.0.0.1:1234', contextBudget: 32000, ledger: false },
+  });
+  const r = await agent.runTurn([{ role: 'system', content: 'sys' }, { role: 'user', content: '你好' }]);
+  assert.equal(r.text, '好了', '内存降级重试后必须正常拿到回复');
+  assert.equal(n, 2, '内存降级必须真的重试一次（本地端点）');
+  const read = readEvents(eventFileFor(s.file));
+  assert.equal(read.ok, true, `事件侧车必须可读：${read.error || ''}`);
+  const starts = read.events.filter((/** @type {any} */ e) => e.type === 'step.start').map((/** @type {any} */ e) => e.data.step);
+  const ends = read.events.filter((/** @type {any} */ e) => e.type === 'step.end').map((/** @type {any} */ e) => e.data.step);
+  assert.equal(new Set(starts).size, starts.length, `同一个 step 号不得重复 step.start（实际 ${JSON.stringify(starts)}）`);
+  assert.deepEqual([...ends].sort((a, b) => a - b), [...starts].sort((a, b) => a - b), '每个 step.start 必须有同号 step.end');
+  const summaries = deriveTurnSummaries(read.events);
+  assert.equal(summaries[0].steps, starts.length, `summary 步数必须等于真实请求数（start ${starts.length} 次，summary ${summaries[0].steps}）`);
+  ok('内存降级重试：step 号唯一 + start/end 配对 + summary 按真实请求计数');
+}
+
+// ===========================================================================
+// ⑪ 会话写锁结构守卫：appendMessages / rewriteSession 共用同一把 <session>.lock
 // ===========================================================================
 {
   const sessionSrc = fs.readFileSync(path.join(srcDir, 'session.js'), 'utf8');

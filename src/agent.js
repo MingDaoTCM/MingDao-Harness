@@ -186,7 +186,8 @@ function drainSteeringInto(steering, messages, io) {
 async function runToolBatch(
   /** @type {any[]} */ items,
   /** @type {(prep: any) => Promise<any>} */ runTool,
-  /** @type {(prep: any, result: any, t0: number) => Promise<any>} */ finishTool
+  /** @type {(prep: any, result: any, t0: number) => Promise<any>} */ finishTool,
+  /** @type {((prep: any, err: any) => void)|null} */ onFinishError = null
 ) {
   const settled = await Promise.allSettled(
     items.map((/** @type {any} */ b) => {
@@ -196,8 +197,17 @@ async function runToolBatch(
   );
   for (let idx = 0; idx < items.length; idx += 1) {
     const s = settled[idx];
-    if (s.status === 'fulfilled') await finishTool(items[idx].prep, s.value.r, s.value.t0);
-    else await finishTool(items[idx].prep, JSON.stringify({ ok: false, error: String(s.reason?.message || s.reason) }), Date.now());
+    const prep = items[idx].prep;
+    // v0.11.0 patch（审计 Agent 域 P1，PoC 已复现）：收尾（渲染/钩子/审计/账本/serialize 任一步）
+    // 抛错时，旧实现让整个 runToolBatch 拒绝 → 同一批**已执行完**的兄弟结果与 tool 回填全部丢失
+    // （历史里成了"已中断、未执行"）。这里逐项 try/catch：兄弟不受连坐，失败项由调用方回填
+    // `{ok:false,error}` 的 tool 消息，保证 assistant.tool_calls ↔ tool 响应仍然一一对应。
+    try {
+      if (s.status === 'fulfilled') await finishTool(prep, s.value.r, s.value.t0);
+      else await finishTool(prep, JSON.stringify({ ok: false, error: String(s.reason?.message || s.reason) }), Date.now());
+    } catch (/** @type {any} */ err) {
+      try { onFinishError?.(prep, err); } catch {}
+    }
   }
 }
 
@@ -252,6 +262,12 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
   // 因此即使某个出口提前 return，事件流里也不会留下永远不结束的 step。
   /** @type {{step:number,round:number}|null} */
   let openStep = null;
+  // 事件侧步号（v0.11.0 patch，审计 Agent 域 P2，PoC 已复现）：内存降级重试会把预算步数
+  // `steps -= 1` 后重试同一步。若 step 事件号也取自预算步数，同一个 step 号会**发两次
+  // step.start**（事件侧车与账本 modelRound 里"同一步"出现两次请求，步号不再唯一）。
+  // 这里把事件步号独立成**每次请求单调 +1** 的计数器：正常路径与预算步数一致，
+  // 重试路径不会重号（重试本身是真实请求，理应有自己的 step 区间）。
+  let eventStep = 0;
   /** @param {string} status */
   const closeStep = (status) => {
     if (!openStep) return;
@@ -259,11 +275,12 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
     openStep = null;
     emitEvent('step.end', { step: s.step, round: s.round, status });
   };
-  /** @param {number} step @param {number} round */
-  const beginStep = (step, round) => {
+  /** @param {number} round */
+  const beginStep = (round) => {
     closeStep('next');
-    openStep = { step, round };
-    emitEvent('step.start', { step, round });
+    eventStep += 1;
+    openStep = { step: eventStep, round };
+    emitEvent('step.start', { step: eventStep, round });
   };
   // safeBudget 恒用：即使用户显式 contextBudget 也套「窗口−输出−余量」上限与 75% 舒适区，
   // 防显式值撑爆窗口（本地模型窗口可能只有 32k/131k，用户却留了默认 128000）。
@@ -1086,7 +1103,7 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
       // recordUsage，长任务期间「今日费用」恒为 0 被误读为「无统计」；中断时已完成轮次费用也保留）。
       const roundUsageStart = { prompt_tokens: usage.prompt_tokens, completion_tokens: usage.completion_tokens, prompt_cache_hit_tokens: usage.prompt_cache_hit_tokens || 0, prompt_cache_miss_tokens: usage.prompt_cache_miss_tokens || 0 };
       while (steps < stepLimit) {
-      beginStep(steps + 1, round + 1);
+      beginStep(round + 1);
       steps += 1;
       // v0.6.28（L-13）：`finish` 是**本次模型请求**的 finish_reason，不是回合级状态。
       // 每步开始重置，且只由本步的 res.finish 写入（见下方赋值）——否则上一轮 length/capped
@@ -1545,7 +1562,10 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
         const engineShedCaches = /engine shed its caches and stays up|allocator wall/i.test(String(e?.message || ''));
         if (!engineShedCaches && (e?.status === 507 || /memory_refusal|内存不足|内存拒绝/i.test(String(e?.message || '')))) {
           finishTurn();
-          markOutcome('done');
+          // v0.11.0 patch（审计 Agent 域 P2，PoC 已复现）：这个出口 text=null + 失败 note，
+          // 真实结局是**失败**，账本却记 status='done'（与 v0.7.1 修的 aborted/capped 同类：
+          // 账本与返回值分裂）。三口径必须同源：账本/事件/返回值都按 error 记。
+          markOutcome('error');
           return {
             text: null,
             reasoning: '',
@@ -1882,7 +1902,16 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
           ts.calls += 1;
           ts.ms += ms;
           toolStats.set(prep.name, ts);
-          io.renderTool(prep.name, prep.args, result, ms);
+          // v0.11.0 patch（审计 Agent 域 P1，PoC 已复现）：渲染是**展示层**。它抛错（自定义主题/
+          // 终端/WebUI 渲染器异常）若冒泡，收尾会从这一步中断——审计、账本、tool 回填全部丢失，
+          // 并行批次里还会连坐兄弟。这里单独兜住：展示失败打一条可见 warn，工具结果照常回填。
+          try {
+            io.renderTool(prep.name, prep.args, result, ms);
+          } catch (/** @type {any} */ renderErr) {
+            try {
+              io.print?.(style(`⚠ 工具结果渲染失败（${prep.name}）：${String(renderErr?.message || renderErr)}`, C.yellow));
+            } catch {}
+          }
           // v0.3.1 P1-2 修复：write/edit 成功落盘的路径记入交付物（CLI/REPL 续跑检查点用）
           if ((prep.name === 'write' || prep.name === 'edit') && prep.args?.path && result && result.ok !== false) {
             const p = String(prep.args.path);
@@ -1964,6 +1993,20 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
           });
         }
 
+        // v0.11.0 patch（审计 Agent 域 P1）：收尾抛错时的兜底回填。工具**已经执行**，历史里必须有
+        // 一条同 id 的 tool 响应（否则下一轮 API 因 tool_calls 无响应报 400）；成败按失败记，
+        // 并带上原因，模型才能判断是工具失败还是展示层失败。
+        function finishToolFailed(/** @type {any} */ prep, /** @type {any} */ err) {
+          pendingToolMessages.push({
+            idx: prep.idx,
+            msg: {
+              role: 'tool',
+              tool_call_id: prep.tc?.id,
+              content: JSON.stringify({ ok: false, error: `工具收尾失败：${String(err?.message || err)}` }),
+            },
+          });
+        }
+
         let i = 0;
         while (i < res.toolCalls.length) {
           // v0.6.5（审计 BUG-025）：工具执行期间用户按了 Ctrl+C → 立刻停止，不再执行后续批次
@@ -1998,10 +2041,10 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
           if (allBatchable && prefix.length === batch.length) {
             // 纯只读批次：并行执行（顺序收集结果，UI 事件顺序不变）；per-tool 计时（审计 B3）
             // allSettled：单个兄弟工具即使拒绝也绝不整体丢弃其余并行结果（审计报告1 S-2/H-2）。
-            await runToolBatch(batch, runTool, finishTool);
+            await runToolBatch(batch, runTool, finishTool, finishToolFailed);
           } else if (allBatchable && prefix.length > 1) {
             // 前导只读子批并行 + 其余串行
-            await runToolBatch(prefix, runTool, finishTool);
+            await runToolBatch(prefix, runTool, finishTool, finishToolFailed);
             for (const b of batch.slice(prefix.length)) {
               if (b.prep.denied != null) {
                 emitDeniedToolEvents(b.prep);

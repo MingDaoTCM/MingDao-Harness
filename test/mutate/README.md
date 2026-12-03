@@ -19,7 +19,14 @@ node test/mutate/run.mjs batch12    # 只跑某一批
 
 ## 变异总数
 
-变异总数：883（由 `scripts/doc-lint.mjs` 守卫：文档里的数字必须等于各 `batch*.mjs` 里真实的 `name:` 条数，漂移即 CI 红）。
+变异总数：892（由 `scripts/doc-lint.mjs` 守卫：文档里的数字必须等于各 `batch*.mjs` 里真实的 `name:` 条数，漂移即 CI 红）。
+
+> v0.11.0（patch，审计 Agent/工具域 7 条）：新增 `batch94-agent-tool-v0110`（9 条）——只读 git 工具
+> 执行仓库配置的 `core.fsmonitor` 钩子 / 子进程 env 透传 API Key / `GIT_*` 注入缝未清空；
+> `trimMessages` 经 `cleanToolPairing` 后只剩 system（末条是 tool 时不再成对兜底）；`io.renderTool`
+> 抛错中断收尾（不再单独 try）/ `runToolBatch` 收尾抛错连坐整批（不再逐项 try/catch）；
+> 云端 507 出口退回 `markOutcome('done')`；内存降级重试的事件步号重复；bash 超时强杀退回 `ok:true`。
+> batches 883 → 892。（`fs-tools.js` 的 glob 扫描截断修复由道3 独占提交，其变异条目不在本批。）
 
 > v0.10.1（patch，v0.8.1 审计遗留安全批）：新增 `batch93-security`（10 条）——提权型包装前缀缺项
 > （`su`/`runuser`/`pkexec`/`chroot`/`nsenter`/`unshare`/`capsh`：真命令位置归一、`su -c` 命令串再分词、

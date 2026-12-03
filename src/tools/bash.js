@@ -24,6 +24,12 @@ export const isSensitiveEnv = isSensitiveEnvName;
 
 // 审计修复（v0.4.6）：导出供 config.tools 子进程复用——此前它是唯一不筛敏感变量的子进程入口
 // （bash / hooks / MCP 都筛），与全项目「默认剥离 *_API_KEY/*_TOKEN/*_SECRET」口径不一致。
+// v0.11.0 patch：补 @returns ProcessEnv（原来推断成 `{}`，git 工具 spread 后取不到 Record 索引类型）。
+/**
+ * @param {any} ctx
+ * @param {any} filterSensitive
+ * @returns {NodeJS.ProcessEnv}
+ */
 export function buildChildEnv(/** @type {any} */ ctx, /** @type {any} */ filterSensitive) {
   if (!filterSensitive) return process.env;
   const keep = new Set((ctx?.cfg?.bashEnvKeep || []).map(String));
@@ -334,7 +340,10 @@ export function runBash(/** @type {any} */ args, /** @type {any} */ ctx) {
       clearTimeout(timer);
       killGroup('SIGKILL');
       resolve({
-        ok: true,
+        // v0.11.0 patch（审计 Agent/工具域 P2，PoC 已复现）：超时强杀仍是 **失败**。
+        // 旧值恒为 ok:true（与 tools/index.js / schema 声明的 `ok: timedOut ? false : true` 相反），
+        // 模型会把被强杀的命令当成执行成功。管道未释放（未超时）仍算成功。
+        ok: !timedOut,
         exitCode: timedOut ? 124 : 0,
         timedOut,
         sandbox,
@@ -359,7 +368,7 @@ export function runBash(/** @type {any} */ args, /** @type {any} */ ctx) {
       clearTimeout(timer);
       clearTimeout(forceTimer);
       resolve({
-        ok: true,
+        ok: !timedOut, // 同上：超时（SIGKILL 后 close 才到）必须 ok:false
         exitCode: code,
         timedOut,
         sandbox,

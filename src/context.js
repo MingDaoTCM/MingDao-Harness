@@ -274,7 +274,31 @@ export function trimMessages(/** @type {any} */ messages, /** @type {any} */ bud
       total += t;
       tail.unshift(out[i]);
     }
-    return cleanToolPairing(system.concat(tail));
+    const projected = cleanToolPairing(system.concat(tail));
+    // 不变量兜底（v0.11.0 patch，审计 Agent/上下文域 P1，PoC 已复现）：
+    // cleanToolPairing 会删掉「找不到对应 assistant.tool_calls」的 tool 消息。若最后一条是 tool
+    // 消息、而它的 assistant 调用恰好在尾部贪心时被丢掉，清洗后投影就只剩 system——「最后一条
+    // 必留」的不变量只保住了 cleanToolPairing **之前**，模型仍会对着空气作答。
+    // 这里按 tool_call_id 反查 owner assistant，把两者**成对**保留（宁可略超预算，与单条必留同口径）；
+    // 只有历史本身已损坏（找不到 owner）才退回未清洗的 system+tail，绝不收成只剩 system。
+    if (projected.length > system.length) return projected;
+    if (!tail.length) return projected;
+    const lastMsg = tail[tail.length - 1];
+    const owner =
+      lastMsg.role === 'tool' && lastMsg.tool_call_id != null
+        ? out.find(
+            (/** @type {any} */ m) =>
+              m.role === 'assistant' &&
+              Array.isArray(m.tool_calls) &&
+              m.tool_calls.some((/** @type {any} */ tc) => tc?.id === lastMsg.tool_call_id)
+          )
+        : null;
+    if (owner) {
+      const onlyCall = { ...owner, tool_calls: owner.tool_calls.filter((/** @type {any} */ tc) => tc?.id === lastMsg.tool_call_id) };
+      const pair = cleanToolPairing(system.concat([onlyCall, lastMsg]));
+      if (pair.length > system.length) return pair;
+    }
+    return system.concat(tail);
   }
   return cleanToolPairing(system.concat(rest));
 }

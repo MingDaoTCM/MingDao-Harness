@@ -39,6 +39,8 @@ const SUITES = [
   ['freeze-hardening', 'node', ['test/freeze-hardening.js']],
   // v0.6.30 审计收口：授权边界（deny 归一化 / git 只读白名单 / fetch 出网默认拒绝）
   ['permission-hardening', 'node', ['test/permission-hardening.js']],
+  // v0.11.0 patch（审计 Agent/工具域 P2）：bash 超时 ok:false / glob 扫描截断必须可见
+  ['tools-hardening', 'node', ['test/tools-hardening.js']],
   // v0.10.1 遗留安全批（v0.8.1 审计 H-1/H-2/H-3 + 自审 H-10）：提权型包装器前缀、软 deny 大小写与
   // cmd /c 归一化、bash 沙箱降级用户可见披露、/api/chat 无令牌不得用请求体提权到 auto
   ['permissions-batch93', 'node', ['test/permissions-batch93.js']],

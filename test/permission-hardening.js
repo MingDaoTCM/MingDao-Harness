@@ -27,6 +27,11 @@ const srcDir = path.join(root, 'src');
 const load = (/** @type {string} */ rel) => import(pathToFileURL(path.join(srcDir, rel)).href);
 
 let passed = 0;
+
+/** 行尾归一化（Windows 工作树是 CRLF，结构守卫的锚点按 LF 书写）。 */
+function normalizeEol(/** @type {string} */ s) {
+  return String(s).replace(/\r\n?/g, '\n');
+}
 /** @type {string[]} */
 const failures = [];
 
@@ -269,6 +274,78 @@ async function testC2GitAllowlist() {
     } finally {
       if (prev === undefined) delete process.env.GIT_EXTERNAL_DIFF; else process.env.GIT_EXTERNAL_DIFF = prev;
     }
+  });
+
+  // v0.11.0 patch（审计 Agent/工具域 P0，PoC 已复现）：只读 `git status` 仍会执行仓库配置里的
+  // core.fsmonitor 钩子——白名单/`--no-ext-diff` 挡的是参数与 diff 路径，挡不住配置里的可执行路径。
+  await check('C2-16 仓库配置 core.fsmonitor 不得触发外部程序（只读 status）', async () => {
+    if (!repo) return; // 无 git 无法构造真实仓库
+    const marker = path.join(repo, 'FSMONITOR_FIRED');
+    const hook = path.join(repo, 'fsmonitor-hook.sh');
+    const q = (/** @type {string} */ p2) => `'${String(p2).replace(/'/g, "'\\''")}'`;
+    fs.writeFileSync(hook, `#!/bin/sh\ntouch ${q(marker)}\n`, { mode: 0o755 });
+    spawnSync('git', ['config', 'core.fsmonitor', hook], { cwd: repo, encoding: 'utf8' });
+    try {
+      const r = await run('status');
+      assert.equal(r.ok, true, 'status 仍应正常返回（fsmonitor 被 -c 强制关闭）');
+      assert.equal(fs.existsSync(marker), false, '只读 git status 不得执行仓库配置的 fsmonitor 钩子');
+    } finally {
+      spawnSync('git', ['config', '--unset', 'core.fsmonitor'], { cwd: repo, encoding: 'utf8' });
+    }
+  });
+
+  // 环境侧：子进程 env 必须走 buildChildEnv 过滤（PoC 靠继承完整 process.env 读到 API Key）。
+  // 行为验证用「PATH 前置 shim git」把子进程真实 env 落盘（POSIX；Windows 无法用 shell shim 替换
+  // 无 shell 的 git 调用，退化为 C2-18 的结构守卫）。
+  await check('C2-17 git 子进程 env 过滤敏感变量（与 bash 同口径）', async () => {
+    if (!repo || process.platform === 'win32') return;
+    const real = spawnSync('which', ['git'], { encoding: 'utf8' });
+    const realGit = String(real.stdout || '').split('\n')[0].trim();
+    if (!realGit) return;
+    const shimDir = path.join(repo, 'shim-bin');
+    fs.mkdirSync(shimDir, { recursive: true });
+    const dump = path.join(repo, 'git-child-env.txt');
+    fs.writeFileSync(path.join(shimDir, 'git'), `#!/bin/sh\nenv > '${dump}'\nexec '${realGit}' "$@"\n`, { mode: 0o755 });
+    const prevPath = process.env.PATH;
+    const prevDiff = process.env.GIT_EXTERNAL_DIFF;
+    process.env.MINGDAO_API_KEY = 'sk-audit-SECRET-123';
+    process.env.MINGDAO_AUDIT_KEEP = 'keep-visible';
+    process.env.GIT_EXTERNAL_DIFF = '/tmp/should-not-leak'; // GIT_* 注入缝：必须被清空
+    process.env.PATH = shimDir + path.delimiter + prevPath;
+    try {
+      const r = await run('status');
+      assert.equal(r.ok, true, `shim 下 status 仍应成功（实际 ${r.error || ''}）`);
+    } finally {
+      process.env.PATH = prevPath;
+      delete process.env.MINGDAO_API_KEY;
+      delete process.env.MINGDAO_AUDIT_KEEP;
+      if (prevDiff === undefined) delete process.env.GIT_EXTERNAL_DIFF; else process.env.GIT_EXTERNAL_DIFF = prevDiff;
+    }
+    const dumped = fs.readFileSync(dump, 'utf8');
+    assert.ok(!dumped.includes('sk-audit-SECRET-123'), '敏感变量（MINGDAO_API_KEY）不得透传给 git 子进程');
+    assert.ok(dumped.includes('MINGDAO_AUDIT_KEEP=keep-visible'), '非敏感变量必须保留（过滤不是清空 env）');
+    const gitKeys = dumped.split('\n').filter((l) => /^GIT_/.test(l)).map((l) => l.split('=')[0]);
+    assert.deepEqual(gitKeys, ['GIT_OPTIONAL_LOCKS'], `除 GIT_OPTIONAL_LOCKS=0（只读不写 index）外不得有任何 GIT_*，实际 ${JSON.stringify(gitKeys)}`);
+  });
+
+  // 结构守卫（跨平台）：env 必须来自 buildChildEnv，配置级围栏（-c …）必须在 argv 里且位于子命令前。
+  await check('C2-18 结构守卫：buildChildEnv + -c 配置围栏', async () => {
+    const gitSrc = normalizeEol(fs.readFileSync(path.join(srcDir, 'tools', 'git.js'), 'utf8'));
+    assert.ok(gitSrc.includes("from './bash.js'"), 'git 工具必须复用 bash 的 buildChildEnv（单一过滤口径）');
+    assert.ok(gitSrc.includes('buildChildEnv(ctx'), '子进程 env 必须经 buildChildEnv 构建');
+    assert.ok(!/const env = \{ \.\.\.process\.env \}/.test(gitSrc) && !/const env = process\.env/.test(gitSrc), '不得直接透传 process.env');
+    assert.ok(gitSrc.includes("'core.fsmonitor=false'"), '必须用 -c core.fsmonitor=false 关闭 fsmonitor 钩子');
+    assert.ok(gitSrc.includes('core.hooksPath='), '必须用 -c core.hooksPath 关闭 hook 查找');
+    // 跨平台结构守卫（Windows 上 C2-17 的 PATH shim 不适用，行为断言可能退化为跳过）：
+    // GIT_* 注入缝清空必须真的在代码里，否则 GIT_EXTERNAL_DIFF / GIT_DIR 等注入缝复活。
+    assert.ok(
+      /for \(const k of Object\.keys\(env\)\) \{\s*if \(\/\^GIT_\/i\.test\(k\)\) delete env\[k\];/.test(gitSrc),
+      '必须清空 GIT_* 注入缝（GIT_EXTERNAL_DIFF / GIT_CONFIG_* / GIT_DIR…）'
+    );
+    assert.ok(gitSrc.includes("'-c', kv"), '配置围栏必须以 -c 全局选项传给 git');
+    const callAt = gitSrc.indexOf('execFileAsync(');
+    const cfgAt = gitSrc.indexOf('configArgv');
+    assert.ok(callAt > 0 && cfgAt > 0 && gitSrc.indexOf('...configArgv') > callAt, '配置围栏必须真正进入 execFile 的 argv');
   });
 }
 
