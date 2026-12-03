@@ -729,7 +729,11 @@ export function makeMutator(opts = {}) {
           ok: false,
           why: `变异点未找到：${JSON.stringify(m.from.slice(0, 60))}${crlf ? '（该文件是 CRLF，已按 LF 归一化后仍未匹配）' : ''}`,
         });
-        if (!quiet) console.log(`✗ ${m.name}\n    变异点未找到（${m.file}）`);
+        if (!quiet) {
+          console.log(`✗ ${m.name}\n    变异点未找到（${m.file}）`);
+          // v0.11.0 CI 实跑：注解匿名可读（日志 API 403），失败原因必须能直接带走。
+          console.log(`::error title=变异点未找到（${m.file}）::${m.name}`);
+        }
         return false;
       }
       const patched = orig.replace(m.from, m.to);
@@ -756,7 +760,12 @@ export function makeMutator(opts = {}) {
       results.push({ name: m.name, ok: hit });
       if (!quiet) {
         if (hit) console.log(`✓ ${m.name}`);
-        else console.log(`✗ 逃逸：${m.name}（exit=${out?.status}）\n${text.slice(-500)}`);
+        else {
+          console.log(`✗ 逃逸：${m.name}（exit=${out?.status}）\n${text.slice(-500)}`);
+          // 注解放**一行**：GitHub 注解的 message 保留换行会很难读；只留能让下一次 CI 定位的尾巴。
+          const tail = text.slice(-400).replace(/\s+/g, ' ').trim();
+          console.log(`::error title=变异逃逸（${m.file}）::${m.name}｜exit=${out?.status}｜${tail}`);
+        }
       }
       return hit;
     },
