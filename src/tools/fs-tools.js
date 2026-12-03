@@ -99,8 +99,18 @@ export function withinRoot(/** @type {any} */ root, /** @type {any} */ target, /
 //
 // 判据：**无论它们是否落在某个围栏根/白名单里**，凭证目录与私钥文件一律拒绝；显式报错，
 // 不静默失败。家目录可以被当工作区，但家目录里的密钥库不是"工作区文件"。
+//
+// v0.11.0 CI 实跑修正（两处**都不能再犯**）：
+//   ① **两侧必须同口径 realpath**：deny 列表旧实现存的是未 realpath 的路径，而目标侧走 realpath，
+//      macOS 上 `/var/...` vs `/private/var/...` 直接不匹配 → 这条安全修复在 macOS 上**整条失效**
+//      （本地门禁全绿恰好掩盖了它）。
+//   ② **只 deny 敏感目标，不 deny 整个 MINGDAO_HOME**：家目录当工作区是受支持形态，整目录 deny 会让
+//      普通文件写不了（CI 上 smoke 的 workingDir 恰为临时 MINGDAO_HOME，四条腿全红）。
 const SENSITIVE_DIR_SEGMENTS = new Set(['.ssh', '.gnupg', '.aws', '.kube', '.docker', '.mingdao']);
 const SENSITIVE_HOME_FILES = new Set(['.netrc', '.git-credentials', '.npmrc', '.pypirc', '.vault-token']);
+/** MINGDAO_HOME 内需要拒绝的**具体文件**（凭证库/配置/账本密钥/发布私钥/OSS 凭据）。
+ *  刻意不把整个 MINGDAO_HOME 当敏感目录——见上方 ②。 */
+const MINGDAO_SENSITIVE_FILES = ['credentials.json', 'config.json', 'ledger-key.json', 'update-signing-key.pem', 'oss.env'];
 
 /** 取路径的"真实目标"：存在时 realpath；不存在时逐级向上找最近的已存在祖先再拼回尾部
  * （这样"指向 ~/.ssh 的新文件"也能在创建前被判定）。符号链接由 realpath 展开。
@@ -123,23 +133,38 @@ function realTargetPath(/** @type {string} */ p) {
 }
 
 /** 是否命中凭证/私钥路径（绝对家目录 + 任意围栏根内的首段目录名两条判据）。
+ *
+ * **两侧同口径**：目标与 deny 列表都先 realTargetPath（realpath），否则符号链接路径
+ * （macOS `/var` → `/private/var`、自建链接）会让整条判据静默失效（v0.11.0 CI 实跑教训）。
  * @param {string} target @param {string[]} roots @returns {boolean} */
 function isSensitiveTarget(/** @type {string} */ target, /** @type {string[]} */ roots) {
   const abs = realTargetPath(target);
   /** @type {string[]} */
-  const denys = [];
-  try { denys.push(normCmp(mingdaoHome())); } catch {}
+  const denyDirs = [];
+  /** @type {string[]} */
+  const denyFiles = [];
+  // ① MINGDAO_HOME 里的**具体**敏感文件（不 deny 整个 home：家目录当工作区是受支持形态）。
+  try {
+    const mhome = realTargetPath(mingdaoHome());
+    for (const rel of MINGDAO_SENSITIVE_FILES) denyFiles.push(realTargetPath(path.join(mhome, rel)));
+  } catch { /* 取不到 MINGDAO_HOME 时跳过；下面两条判据仍然生效 */ }
+  // ② 用户家目录下的凭证目录与凭据/私钥文件。
   let userHome = '';
-  try { userHome = normCmp(os.homedir()); } catch { userHome = ''; }
+  try { userHome = realTargetPath(os.homedir()); } catch { userHome = ''; }
   if (userHome) {
-    for (const seg of SENSITIVE_DIR_SEGMENTS) denys.push(normCmp(path.join(userHome, seg)));
-    for (const f of SENSITIVE_HOME_FILES) denys.push(normCmp(path.join(userHome, f)));
+    for (const seg of SENSITIVE_DIR_SEGMENTS) denyDirs.push(realTargetPath(path.join(userHome, seg)));
+    for (const f of SENSITIVE_HOME_FILES) denyFiles.push(realTargetPath(path.join(userHome, f)));
+    denyFiles.push(realTargetPath(path.join(userHome, '.aws', 'credentials')));
+    denyFiles.push(realTargetPath(path.join(userHome, '.config', 'gh', 'hosts.yml')));
   }
-  for (const d of denys) {
+  for (const d of denyDirs) {
     if (!d) continue;
     if (abs === d || abs.startsWith(d + path.sep)) return true;
   }
-  // 家目录本身可以当工作区：根内**第一段**是敏感目录/文件名同样拒。
+  for (const f of denyFiles) {
+    if (f && abs === f) return true;
+  }
+  // ③ 家目录本身可以当工作区：根内**第一段**是敏感目录/文件名同样拒。
   // 这一条不依赖 os.homedir() 等于当前根——自定义 MINGDAO_HOME / 临时家目录都覆盖。
   for (const root of roots) {
     const rr = realPathOrNull(root);

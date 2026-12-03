@@ -19,7 +19,14 @@ node test/mutate/run.mjs batch12    # 只跑某一批
 
 ## 变异总数
 
-变异总数：928（由 `scripts/doc-lint.mjs` 守卫：文档里的数字必须等于各 `batch*.mjs` 里真实的 `name:` 条数，漂移即 CI 红）。
+变异总数：931（由 `scripts/doc-lint.mjs` 守卫：文档里的数字必须等于各 `batch*.mjs` 里真实的 `name:` 条数，漂移即 CI 红）。
+
+> v0.11.0（patch，CI 实跑修正 3 条）：新增 `batch98-fs-home-fence`（3 条）——v0.11.0 的 P1 围栏修复
+> 在 CI 四条腿上红：把**整个 MINGDAO_HOME** 当敏感目录 deny（家目录当工作区时普通文件写不了），
+> 且 deny 侧未 realpath（macOS `/var → /private/var` 让这条安全修复整条失效，本地门禁全绿掩盖了它）。
+> 本批 3 条分别改回：deny 侧不做 realpath / 整个 MINGDAO_HOME 当敏感目录 / 敏感清单漏掉
+> `credentials.json`。`test/workspace-fence.js` 补 W17（cwd==MINGDAO_HOME 普通文件可写、凭证仍拒）
+> 与 W18（符号链接路径下 realpath 同口径拒绝）。batches 928 → 931。
 
 > v0.11.0（patch，会话与持久化域 11 条）：新增 `batch96-session-persist-v0110`（11 条）——删除不持会话主文件锁
 > （并发写者把主文件重建出来）/ 删除把锁文件一起搬走（正被持有的锁被搬离，互斥当场失效）/ 改名退回「先查后 rename」

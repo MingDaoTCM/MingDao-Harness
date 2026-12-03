@@ -34,7 +34,7 @@
 > **结构**：回合生命周期收进 `src/web/chat-lifecycle.js`；`createAgent` 2294→2220、`runTurnInner` 1760→1707、
 > `runWebServer` 1036→986、`handleChat` 723→673（只许降不许升的基线守住了）。
 > **门禁**：typecheck 0 / strict 0 / preflight ✓ / smoke ✓ / `run-all` **67 套全绿** /
-> 变异 **928 条 · 4 片全中**（新增 batch94/95/96/97 共 45 条）/ event-parity 0 / doc-lint ✓。
+> 变异 **931 条 · 4 片全中**（新增 batch94/95/96/97/98 共 48 条）/ event-parity 0 / doc-lint ✓。
 > **边界**：部分 P2（读放大、repair 边界、sync-server 引导码、TOCTOU 之外的时序、schedule 越界）留待 v0.11.1；
 > `desktop.yml` 与 `.github` 改动无法本地验证，需下次 tag 实跑；Linux deb 真机验收清单仍需人工走。
 

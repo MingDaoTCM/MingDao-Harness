@@ -93,7 +93,7 @@
 | preflight / doc-lint | ✓ / ✓ |
 | smoke（私有 TMPDIR） | ✓ |
 | `run-all` | **67 套 / 67 通过** |
-| `mutate:shard` | **4 片全中，928 条**（新增 batch94/95/96/97 共 45 条） |
+| `mutate:shard` | **4 片全中，931 条**（新增 batch94/95/96/97/98 共 48 条） |
 | event-parity | 不一致 0 |
 
 ## 6. 未验证 / 边界

@@ -437,6 +437,51 @@ try {
       const normal = read({ path: 'notes.txt' }, ctx);
       check(normal.ok === true && String(normal.output || '').includes('ordinary workspace file'), 'W16：家目录里的普通文件仍必须可读', JSON.stringify(normal));
       ok('W16 cwd=家目录：凭证库/私钥/.gnupg 拒绝且理由可见，普通文件放行');
+
+      // -----------------------------------------------------------------------
+      // W17：cwd **就是** MINGDAO_HOME（家目录当工作区的最直接形态）
+      //
+      // v0.11.0 CI 实跑抓到的回归：安全批把**整个 MINGDAO_HOME** 当敏感目录 deny，
+      // 于是"工作目录 = MINGDAO_HOME"时连普通文件都写不进去（smoke 的续跑闭环因此红在
+      // 四条腿）。家目录可以被当工作区 → 普通文件必须放行，只有敏感文件仍拒。
+      // -----------------------------------------------------------------------
+      const ctxHome = ctxFor(fakeMdh);
+      const wHome = write({ path: 'a.txt', content: 'ordinary' }, ctxHome);
+      check(wHome.ok === true && fs.existsSync(path.join(fakeMdh, 'a.txt')), 'W17：cwd==MINGDAO_HOME 时普通文件必须可写', JSON.stringify(wHome));
+      const credHome = read({ path: 'credentials.json' }, ctxHome);
+      check(credHome.ok === false && /敏感路径/.test(errorText(credHome)), 'W17：cwd==MINGDAO_HOME 时 read(credentials.json) 必须拒绝', JSON.stringify(credHome));
+      const configHome = read({ path: 'config.json' }, ctxHome);
+      check(configHome.ok === false && /敏感路径/.test(errorText(configHome)), 'W17：cwd==MINGDAO_HOME 时 read(config.json) 必须拒绝', JSON.stringify(configHome));
+      ok('W17 cwd==MINGDAO_HOME：普通文件可写，凭证/配置仍拒绝');
+
+      // -----------------------------------------------------------------------
+      // W18：deny 与目标**两侧 realpath 同口径**（v0.11.0 macOS 漏判的回归）
+      //
+      // 旧实现 deny 列表存未 realpath 的路径、目标侧走 realpath：macOS 的 `/var` → `/private/var`
+      // 让这条安全修复整条失效（本地门禁全绿、CI 才红）。这里用自建目录软链复现，
+      // 不依赖平台的 /var 链接；软链不可用的平台显式跳过（绝不静默）。
+      // -----------------------------------------------------------------------
+      let w18LinkReady = true;
+      {
+        const linkRoot = tmp('home-symlink');
+        const linkHome = path.join(linkRoot, 'home-link');
+        w18LinkReady = links.makeLink(fakeMdh, linkHome, 'dir');
+        if (w18LinkReady) {
+          const prevMdh = process.env.MINGDAO_HOME;
+          process.env.MINGDAO_HOME = linkHome; // deny 侧是链接路径，目标侧是 realpath —— 必须仍拒
+          try {
+            const viaReal = read({ path: path.join(fakeMdh, 'credentials.json') }, ctxFor(fakeMdh));
+            check(viaReal.ok === false && /敏感路径/.test(errorText(viaReal)), 'W18：MINGDAO_HOME 是符号链接时（realpath 访问）凭证必须拒绝', JSON.stringify(viaReal));
+            const viaLink = read({ path: path.join(linkHome, 'credentials.json') }, ctxFor(linkHome));
+            check(viaLink.ok === false && /敏感路径/.test(errorText(viaLink)), 'W18：经符号链接路径访问凭证必须拒绝', JSON.stringify(viaLink));
+          } finally {
+            process.env.MINGDAO_HOME = prevMdh;
+          }
+        } else {
+          links.skip('W18 符号链接路径下的凭证拒绝');
+        }
+      }
+      ok(`W18 realpath 同口径：符号链接路径访问凭证仍拒绝${w18LinkReady ? '' : '（软链子项已跳过）'}`);
     } finally {
       process.env.MINGDAO_HOME = prevHome;
     }
