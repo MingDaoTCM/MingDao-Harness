@@ -11,6 +11,33 @@
 > tarball 与 tag 树的 sha256，已写入 RELEASE-CHECKLIST），并在下一个版本重新发布修正后的包。
 > 桌面版 / GitHub Release / feed / 镜像的 0.9.0 **没有**此问题。**已在 v0.9.1 修正 npm 包。**
 
+## v0.11.0（2026-12-03）— 全量代码审计修复（P0×4 + P1×18 + 门禁硬化 13）
+
+> **patch，纯修复**：不新增能力。依据 `docs/AUDIT-v0.10.1.md`（6 域并行审计 5.2 万行，PoC 复现）。
+> 完整说明见 `RELEASE-NOTES-0.11.0.md`。
+>
+> **P0（都有 PoC）**
+> 1. **只读 git 执行不可信仓库配置的外部程序**：`git status` 会跑 `core.fsmonitor` 且子进程拿到完整 `process.env`
+>    → 加 `-c core.fsmonitor=false` / `core.hooksPath=/dev/null` / `pager=cat` / `diff.external=` / `protocol.ext.allow=never`，
+>    env 改白名单并清空 `GIT_*`。**这是唯一"打开别人的仓库即中招"的路径。**
+> 2. **应用模式记账恒为 0**：`message_delta` 的 usage 整体覆盖，丢掉 input/cache → 合并 usage；
+>    并**纠正契约测试 DS-03 的错误期望**（它此前把这个 bug 钉成期望，等于门禁锁死修复）。
+> 3. **会话删除/改名不持锁**：删除后会话复活、并发改名**丢整份会话** → 全程持 `<session>.lock`、
+>    锁文件不搬不删、锁内二次确认；改名目标用 `open(wx)` 独占占名，冲突改随机后缀。
+> 4. **append 无残尾修复/fsync**：崩溃后新消息被静默吞、账本不可校验 → 补残尾换行 + fsync + 坏行可见。
+> **P1（18 条）**：无令牌不能把 `sandbox` 降级（与 `permission=auto` 同闸门）· 家目录工作区不得读 `credentials.json`/`.ssh` ·
+> `regex-safety` 补「可空原子重复」（此前 16 字符输出**冻死 8 秒**）· hooks 崩溃改 fail-closed · 脱敏补 Basic/Digest 与 `*_PWD` ·
+> 坏帧置 truncated / 断流不重发非幂等 POST · 断连监听提前挂载（消除幽灵回合）· 更新签名默认 fail-closed ·
+> `verify-release` 补六类判据 · desktop.yml publish 纳入全量门禁 · CLI 失败非零退出 · 命令层 ANSI 净化 · `--format json` 不被污染 · 等。
+> **门禁硬化（13 条）**：把"看起来在测、其实测不到"的断言逐条修好——把 bug 钉成期望的 DS-03、只扫半个目录的守卫、
+> 只在空闲状态测并发、纯桩 SSE、7 个不在 CI 的套件、`doc-lint ③` 匹配 0 也绿、`publish-update-sigs` 子串匹配版本 …
+> **结构**：回合生命周期收进 `src/web/chat-lifecycle.js`；`createAgent` 2294→2220、`runTurnInner` 1760→1707、
+> `runWebServer` 1036→986、`handleChat` 723→673（只许降不许升的基线守住了）。
+> **门禁**：typecheck 0 / strict 0 / preflight ✓ / smoke ✓ / `run-all` **67 套全绿** /
+> 变异 **928 条 · 4 片全中**（新增 batch94/95/96/97 共 45 条）/ event-parity 0 / doc-lint ✓。
+> **边界**：部分 P2（读放大、repair 边界、sync-server 引导码、TOCTOU 之外的时序、schedule 越界）留待 v0.11.1；
+> `desktop.yml` 与 `.github` 改动无法本地验证，需下次 tag 实跑；Linux deb 真机验收清单仍需人工走。
+
 ## v0.10.1（2026-11-20）— 审计遗留安全批 + 四项正确性修复 + 发版联动根治
 
 > **patch，纯修复**：不新增能力、不改版本语义。完整说明见 `RELEASE-NOTES-0.10.1.md`。
