@@ -149,7 +149,7 @@ export function writeSchedule(/** @type {any} */ home, /** @type {any} */ job) {
  * @param {any} home @param {any} question
  * @param {{at?: any, every?: any, after?: any, permission?: any, model?: any, cwd?: any, anchor?: any, offpeak?: any}} opts
  * @returns {any} */
-function prepareSchedule(/** @type {any} */ home, /** @type {any} */ question, /** @type {any} */ { at, every, after, permission, model, cwd, anchor, offpeak }) {
+function prepareSchedule(/** @type {any} */ home, /** @type {any} */ question, /** @type {any} */ { at, every, after, permission, model, cwd, anchor, offpeak, immediate = false }) {
   // 审计 BUG-061（实测复现）：原实现用 `Date.now() + Math.random().slice(2,5)` ——
   // ① `Math.random()` 不是密码学安全的；② 3 位 base36 只有约 4.7 万空间，同一毫秒内可碰撞；
   // 而 `writeSchedule` 直接写 `<id>.json`，碰撞即**静默覆盖**前一个任务（实测固定 Date.now 与
@@ -173,7 +173,9 @@ function prepareSchedule(/** @type {any} */ home, /** @type {any} */ question, /
   // 于是 `--at` 缺值时 at 是 undefined、after 是空数组，判据误以为"有依赖"，落进空依赖分支
   // 变成**立即执行**（用户以为排了时间，实际马上就跑）。空数组不是依赖。
   const hasAfter = afterList.length > 0;
-  if (at == null && interval == null && !hasAfter) return { error: '需要 --at、--every 或 --after 之一' }; // 质检 L2：hasAfter 已蕴含后两子条件
+  // v0.11.0 patch：链头（chainSchedules）的"立即执行"必须用**独立标志**表达，不能再借"空 after 数组"这条
+  // 隐式约定——那正是 CLI `--at` 缺值时误判成"有依赖"、任务立即执行的同一个根因（after:[]）。
+  if (at == null && interval == null && !hasAfter && immediate !== true) return { error: '需要 --at、--every 或 --after 之一' }; // 质检 L2：hasAfter 已蕴含后两子条件
   if (at != null && parseAt(at) == null) return { error: `无法解析时间 "${at}"（格式：YYYY-MM-DD HH:MM 或 HH:MM）` };
   if (every != null && interval == null) return { error: `无法解析周期 "${every}"（格式：<数字>s|m|h|d）` };
   let nextRunAt = null;
@@ -407,7 +409,8 @@ export function chainSchedules(/** @type {any} */ home, /** @type {any} */ quest
   let prev = null;
   for (const q of questions) {
     const after = prev ? [prev] : [];
-    const r = addSchedule(home, q, { ...opts, after });
+    // 链头没有前置依赖 → 立即执行：显式传 immediate（不再依赖"空 after 数组"被当成依赖）。
+    const r = addSchedule(home, q, { ...opts, after, ...(prev ? {} : { immediate: true }) });
     if (r.error) return r;
     ids.push(r.id);
     prev = r.id;
@@ -423,7 +426,7 @@ export async function chainSchedulesAsync(/** @type {any} */ home, /** @type {an
   let prev = null;
   for (const q of questions) {
     const after = prev ? [prev] : [];
-    const r = await addScheduleAsync(home, q, { ...opts, after });
+    const r = await addScheduleAsync(home, q, { ...opts, after, ...(prev ? {} : { immediate: true }) });
     if (r.error) return r;
     ids.push(r.id);
     prev = r.id;
