@@ -568,6 +568,11 @@ export async function probeEndpoint(/** @type {any} */ cfg, /** @type {string} *
     if (failedAll) {
       const { best, by } = tally();
       const f = best || failures[failures.length - 1];
+      // v0.11.0 patch（审计 P2 的边界）：上面那次 state 赋值把 toolState==='unknown' 判成
+      // 'inconclusive'，但**每一次尝试都以失败告终**（HTTP 4xx / 读流抛错 / 首帧超时）不是
+      // "已连通但样本不可判定"——它必须仍然判 'unreachable'（只保鲜 60s，等引擎恢复）。
+      // 这里显式覆盖，否则"连上了但全失败"会被按成功 TTL 缓存 10 分钟。
+      info.state = 'unreachable';
       info.reason = f.kind;
       const kinds = Object.entries(by);
       const mix = kinds.length > 1 ? `（${failures.length} 次尝试：${kinds.map(([k, v]) => `${k}×${v}`).join('、')}）` : '';

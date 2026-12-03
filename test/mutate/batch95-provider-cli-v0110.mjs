@@ -69,6 +69,16 @@ M.mutate({
   run: HARDENING,
 });
 
+// ⑤b [P2 边界] 已连通但**每一次尝试都失败**仍须判 unreachable（不能被按成功 TTL 缓存）
+M.mutate({
+  name: '⑤b 全失败结论被当成 inconclusive（按成功 TTL 缓存）',
+  file: 'src/model-discovery.js',
+  from: "      info.state = 'unreachable';\n      info.reason = f.kind;",
+  to: '      info.reason = f.kind; // 变异：全失败不覆盖 state',
+  expect: ['每一次尝试都失败'],
+  run: HARDENING,
+});
+
 // ⑥ [P2] CLI 自己再实现一遍「先剥 /v1」：.../anthropic/v1 → .../anthropic → 双拼 /anthropic/anthropic/v1
 M.mutate({
   name: '⑥ CLI baseUrl 归一不再复用 apiRoot()（anthropic 前缀双拼）',

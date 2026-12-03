@@ -19,7 +19,7 @@ node test/mutate/run.mjs batch12    # 只跑某一批
 
 ## 变异总数
 
-变异总数：926（由 `scripts/doc-lint.mjs` 守卫：文档里的数字必须等于各 `batch*.mjs` 里真实的 `name:` 条数，漂移即 CI 红）。
+变异总数：927（由 `scripts/doc-lint.mjs` 守卫：文档里的数字必须等于各 `batch*.mjs` 里真实的 `name:` 条数，漂移即 CI 红）。
 
 > v0.11.0（patch，会话与持久化域 11 条）：新增 `batch96-session-persist-v0110`（11 条）——删除不持会话主文件锁
 > （并发写者把主文件重建出来）/ 删除把锁文件一起搬走（正被持有的锁被搬离，互斥当场失效）/ 改名退回「先查后 rename」
@@ -28,7 +28,7 @@ node test/mutate/run.mjs batch12    # 只跑某一批
 > 合闭）/ 裁剪按字符数截断（中文行被切坏）/ cachestats 坏行不计数 / 费用护栏不告警坏行（少计不可见）。
 > 本批新增 11 条（全仓总数含并行道批次；`883 → 892 → 901 → 915 → 926` 为各道增量累加）。
 
-> v0.11.0（patch，Provider / 应用协议 / CLI 14 条）：新增 `batch95-provider-cli-v0110`（14 条）——
+> v0.11.0（patch，Provider / 应用协议 / CLI 15 条）：新增 `batch95-provider-cli-v0110`（15 条）——
 > `message_delta` 的 usage 整体覆盖 `message_start`（input/cache 丢失 → 应用模式账本 prompt=0、
 > 日费用护栏恒放行） / 应用模式 `usage=null` 直接不记账（连「用量未知」都没有） / SSE 坏帧只
 > warn+计数（半截回答判成功） / `sawFrame` 只在完整行置位（末帧无换行断流 → 重发非幂等 POST） /
@@ -38,7 +38,7 @@ node test/mutate/run.mjs batch12    # 只跑某一批
 > 在 stdin EOF 不 reject（悬空、exit 0） / `parseAt` 不校验时·分范围（`99:99`/`09:60` 静默归一） /
 > `hasAfter` 把空数组当依赖（`--at` 缺值 → 立即执行） / schedule 删·暂停·恢复不存在 id 仍 exit 0 /
 > 命令层 `console.log` 绕过净化（OSC 52 写剪贴板原样输出）。
-> 本批新增 14 条（`batches 883 → 897` 为本批增量；全仓总数含并行道批次）。
+> 本批新增 15 条（`batches 883 → 898` 为本批增量；全仓总数含并行道批次）。
 
 > v0.11.0（patch，安全与 Web 边界 9 条）：新增 `batch97-web-security-v0110`（9 条）——无令牌沙箱
 > 降级门禁失效（safe→off 放行）/ 写配置先改内存后写盘（500 却已生效）/ Authorization 只掩 Bearer

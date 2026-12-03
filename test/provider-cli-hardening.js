@@ -275,6 +275,22 @@ function bodyStream(/** @type {string} */ text) {
   });
   assert.equal(p.toolState, 'unknown', '被 max_tokens 截断的样本不能当结论');
   assert.equal(p.state, 'inconclusive', `已连通但样本不可判定必须判 inconclusive（实际 ${p.state}）——不得写成 unreachable`);
+
+  // 边界：HTTP 头已回、但**每一次尝试都失败**（读流抛错）不是"样本不可判定"，仍须判 unreachable
+  // （否则会被按成功 TTL 缓存 10 分钟，而它其实连一个结论都没拿到）。
+  const allFailed = () => ({
+    ok: true,
+    status: 200,
+    text: async () => '',
+    body: { getReader() { throw new Error('no reader'); } },
+  });
+  const q = await M.probeEndpoint(
+    { model: 'cloud-inconclusive-edge', customModels: { 'cloud-inconclusive-edge': { baseUrl: 'http://127.0.0.1:1/v1' } } },
+    'cloud-inconclusive-edge',
+    { fetchImpl: allFailed, force: true, persist: false, timeoutMs: 1500, attemptMs: 300 },
+  );
+  assert.equal(q.state, 'unreachable', `已连通但每一次尝试都失败仍判 unreachable（实际 ${q.state}）——它不是"样本不可判定"`);
+  assert.equal(M.probeVerdictFailed(q), true, '全失败的结论必须按失败结论保鲜（60s），不能按成功 TTL 缓存');
   ok('⑤ 预检 inconclusive 态：已连通 + 样本不可判定 → 按成功 TTL 缓存（不再 60s 重探）');
 }
 

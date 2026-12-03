@@ -555,7 +555,7 @@ export async function finalizeSession(/** @type {any} */ { cfg, provider, model,
   const hadToolWork = messages.some((/** @type {any} */ m) => m.role === 'tool');
   if (workingDir && (hadToolWork || turns >= 2)) {
     const mem = await extractAndAppendProjectMemory({ cfg, provider, model, messages, workingDir });
-    if (mem.written && !jsonMode) {
+    if (mem.written) { // 变异：jsonMode 不静默
       // 让用户看得见自动记忆写了什么（可据此发现被注入的指令）
       const print = (/** @type {string} */ line) => {
         if (io && typeof io.print === 'function') io.print(line); // io.print 自带 sanitizeKeepingSgr
