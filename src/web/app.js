@@ -4335,6 +4335,222 @@ async function undoResend(file, backupId) {
 }
 
 // @uiv2-13.1-end
+// @uiv2-13.2-begin
+// ============================================================================
+// §13.2 对话区选中文本后的自定义右键菜单
+// ============================================================================
+
+/** 右键菜单当前状态（供键盘 ↑↓ 导航）。 */
+const ctxState = { open: false, kb: -1 };
+
+/** 关闭两个浮层菜单。 */
+function closeAllMenus() {
+  closeCtxMenu();
+  const pop = $('#popMenu');
+  if (pop) pop.hidden = true;
+}
+function closeCtxMenu() {
+  const menu = $('#ctxMenu');
+  if (menu) { menu.hidden = true; menu.innerHTML = ''; }
+  ctxState.open = false;
+  ctxState.kb = -1;
+}
+
+/** 菜单项（右键菜单用：左图标 + 右快捷键）。 */
+function ctxMenuItem(opts) {
+  const d = document.createElement('div');
+  d.className = 'cm-item';
+  d.setAttribute('role', 'menuitem');
+  if (opts.disabled) {
+    d.setAttribute('aria-disabled', 'true');
+    if (opts.title) d.title = opts.title;
+  }
+  const ico = document.createElement('span');
+  ico.className = 'cm-ico';
+  ico.textContent = String(opts.icon || '');
+  const label = document.createElement('span');
+  label.textContent = String(opts.label || '');
+  d.appendChild(ico);
+  d.appendChild(label);
+  if (opts.key) {
+    const k = document.createElement('span');
+    k.className = 'cm-key';
+    k.textContent = String(opts.key);
+    d.appendChild(k);
+  }
+  if (!opts.disabled) {
+    d.onclick = () => { closeCtxMenu(); try { opts.onClick?.(); } catch { /* ignore */ } };
+  }
+  return d;
+}
+
+/** 定位右键菜单（先显示再量尺寸，防贴边溢出）。 */
+function placeCtxMenu(menu, x, y) {
+  menu.hidden = false;
+  const rect = menu.getBoundingClientRect();
+  const pad = 8;
+  const left = Math.max(pad, Math.min(x, window.innerWidth - rect.width - pad));
+  let top = y;
+  if (top + rect.height > window.innerHeight - pad) top = Math.max(pad, window.innerHeight - rect.height - pad);
+  menu.style.left = left + 'px';
+  menu.style.top = top + 'px';
+}
+
+/** 键盘导航高亮（↑↓ / Home / End），只跳过禁用项。 */
+function paintCtxKb() {
+  const menu = $('#ctxMenu');
+  if (!menu) return;
+  const items = Array.from(menu.querySelectorAll('.cm-item')).filter((el) => el.getAttribute('aria-disabled') !== 'true');
+  items.forEach((el, i) => el.classList.toggle('kb', i === ctxState.kb));
+  if (ctxState.kb >= 0 && items[ctxState.kb]) items[ctxState.kb].scrollIntoView({ block: 'nearest' });
+}
+
+/**
+ * 选区 → Markdown（§13.2「复制为 Markdown」）：保留代码围栏、标题、列表、链接 URL、粗体/斜体/行内代码。
+ * 只做「选中片段」的序列化；跨块选择以空行分隔。
+ * @param {Range} range
+ * @returns {string}
+ */
+function selectionToMarkdown(range) {
+  /**
+   * @param {Node} node
+   * @returns {string}
+   */
+  const walk = (node) => {
+    if (node.nodeType === Node.TEXT_NODE) return node.nodeValue || '';
+    if (node.nodeType !== Node.ELEMENT_NODE) return '';
+    const el = /** @type {Element} */ (node);
+    const tag = el.tagName.toLowerCase();
+    const inner = () => Array.from(el.childNodes).map(walk).join('');
+    if (tag === 'br') return '\n';
+    if (tag === 'pre') {
+      const code = el.textContent || '';
+      const lang = (el.querySelector('code')?.className || '').replace(/^.*?lang-/, '').trim();
+      return '```' + (lang && lang !== el.className ? lang : '') + '\n' + code.replace(/\n$/, '') + '\n```\n\n';
+    }
+    if (tag === 'code') return '`' + inner() + '`';
+    if (tag === 'strong' || tag === 'b') return '**' + inner() + '**';
+    if (tag === 'em' || tag === 'i') return '*' + inner() + '*';
+    if (tag === 'a') {
+      const href = el.getAttribute('href') || '';
+      const txt = inner();
+      return href ? '[' + txt + '](' + href + ')' : txt;
+    }
+    if (/^h[1-6]$/.test(tag)) return '#'.repeat(Number(tag.slice(1))) + ' ' + inner() + '\n\n';
+    if (tag === 'li') return '- ' + inner().trim() + '\n';
+    if (tag === 'tr') {
+      return Array.from(el.children).map((c) => (c.textContent || '').trim()).join(' | ') + '\n';
+    }
+    if (tag === 'p' || tag === 'div' || tag === 'blockquote' || tag === 'ul' || tag === 'ol' || tag === 'table' || tag === 'section') {
+      const t = inner();
+      return t.endsWith('\n') ? t : t + '\n\n';
+    }
+    return inner();
+  };
+  const frag = range.cloneContents();
+  return Array.from(frag.childNodes).map(walk).join('').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/** 全选：优先选中右键所在的助手回复，否则整个对话区。 */
+function selectReplyOrChat(target) {
+  const scope = target && target.closest ? (target.closest('.msg-ai') || chatEl) : chatEl;
+  const sel = window.getSelection();
+  if (!sel) return;
+  const range = document.createRange();
+  range.selectNodeContents(scope);
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+
+/**
+ * 打开右键菜单（只处理「#chat 内有非空选中文本」的情况；其余一律不拦截，交给浏览器）。
+ * @param {MouseEvent} e
+ * @returns {boolean} true = 已接管（调用方应 preventDefault）
+ */
+function handleChatContextMenu(e) {
+  const target = /** @type {any} */ (e.target);
+  // 输入框/可编辑区：不拦截
+  if (target && target.closest && target.closest('input,textarea,[contenteditable="true"]')) return false;
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return false;
+  const selected = sel.toString();
+  if (!selected.trim()) return false;
+  const range = sel.getRangeAt(0);
+  const host = chatEl;
+  if (!host.contains(range.commonAncestorContainer)) return false;
+  const preEl = target && target.closest ? target.closest('#chat pre') : null;
+  const codeEl = preEl ? (preEl.querySelector('code') || preEl) : null;
+  const menu = $('#ctxMenu');
+  if (!menu) return false;
+  closeAllMenus();
+  menu.innerHTML = '';
+  menu.appendChild(ctxMenuItem({ icon: '⧉', label: '复制', key: '⌘C', onClick: () => {
+    copyToClipboard(selected).then(() => toast('已复制选中内容', { ms: 3000 }), () => toast('复制失败：剪贴板不可用', { error: true }));
+  } }));
+  menu.appendChild(ctxMenuItem({ icon: 'M↓', label: '复制为 Markdown', onClick: () => {
+    const md = selectionToMarkdown(range);
+    copyToClipboard(md).then(() => toast('已复制为 Markdown', { ms: 3000 }), () => toast('复制失败：剪贴板不可用', { error: true }));
+  } }));
+  menu.appendChild(ctxMenuItem({
+    icon: '{ }', label: '复制代码', disabled: !preEl,
+    title: preEl ? '复制整个代码块' : '仅代码块内可用',
+    onClick: () => {
+      if (!preEl) return;
+      const code = String((codeEl && codeEl.textContent) || '');
+      copyToClipboard(code).then(() => toast('已复制代码块', { ms: 3000 }), () => toast('复制失败：剪贴板不可用', { error: true }));
+    },
+  }));
+  menu.appendChild(ctxMenuItem({ icon: '▤', label: '全选', key: '⌘A', onClick: () => selectReplyOrChat(target) }));
+  const sep = document.createElement('div');
+  sep.className = 'cm-sep';
+  menu.appendChild(sep);
+  menu.appendChild(ctxMenuItem({ icon: '⌕', label: '搜索选中内容…', onClick: () => openPalette(selected.slice(0, 200)) }));
+  placeCtxMenu(menu, e.clientX, e.clientY);
+  ctxState.open = true;
+  ctxState.kb = -1;
+  if (!preEl) toast('「复制代码」仅代码块内可用', { ms: 2600 });
+  return true;
+}
+
+// 右键：只接管「对话区内有选中文本」的情况
+chatEl.addEventListener('contextmenu', (e) => {
+  if (handleChatContextMenu(e)) e.preventDefault();
+});
+// 点击外部 / 滚动 / Esc 关闭菜单（capture：模态与内部滚动容器都能收到）
+document.addEventListener('mousedown', (e) => {
+  const t = /** @type {any} */ (e.target);
+  if (t && t.closest && (t.closest('#ctxMenu') || t.closest('#popMenu'))) return;
+  closeAllMenus();
+}, true);
+window.addEventListener('scroll', closeAllMenus, true);
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    if ($('#pvDrawer') && !$('#pvDrawer').hidden) { closePreview(); return; }
+    if (ctxState.open) { closeCtxMenu(); return; }
+    const pop = $('#popMenu');
+    if (pop && !pop.hidden) { closeAllMenus(); return; }
+    if (editingUserMsg) cancelEditUserMessage();
+    return;
+  }
+  if (!ctxState.open) return;
+  const menu = $('#ctxMenu');
+  if (!menu) return;
+  const items = Array.from(menu.querySelectorAll('.cm-item')).filter((el) => el.getAttribute('aria-disabled') !== 'true');
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
+    e.preventDefault();
+    if (!items.length) return;
+    if (e.key === 'Home') ctxState.kb = 0;
+    else if (e.key === 'End') ctxState.kb = items.length - 1;
+    else if (e.key === 'ArrowDown') ctxState.kb = (ctxState.kb + 1) % items.length;
+    else ctxState.kb = (ctxState.kb - 1 + items.length) % items.length;
+    paintCtxKb();
+  } else if (e.key === 'Enter' && ctxState.kb >= 0) {
+    e.preventDefault();
+    /** @type {any} */ (items[ctxState.kb]).click();
+  }
+});
+
+// @uiv2-13.2-end
 
 if('serviceWorker' in navigator){ navigator.serviceWorker.register('/sw.js').catch(()=>{}); }
 // §3.88：左栏先接线（读折叠偏好 + 渲染一次）；init() 里的 refreshSessions 会再次用最新数据刷新。

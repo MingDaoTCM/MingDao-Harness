@@ -118,7 +118,8 @@
 /* ==== 以下为组件样式：只许引用上面的令牌，禁止裸色值/字号/圆角/栅格间距 ==== */
 /* —— 可访问性基线（§6）：全站 2px 焦点环，不逐个组件写；鼠标点击不触发（:focus-visible） —— */
 :focus-visible{outline:2px solid var(--focus-ring);outline-offset:2px}
-::selection{background:var(--a-24)}
+/* UI v2 §13.2：选中态高亮用 --brand 20% 透明底（暗/亮自适应，比灰阶更容易看出选了什么） */
+::selection{background:color-mix(in srgb,var(--brand) 20%,transparent)}
 *{box-sizing:border-box}
 *::-webkit-scrollbar{width:10px;height:10px}
 *::-webkit-scrollbar-thumb{background:var(--bg-3);border-radius:var(--r-chip);border:2px solid transparent;background-clip:content-box}
@@ -1081,6 +1082,16 @@ textarea.fld{resize:vertical}
 .edit-actions .edit-send:disabled{opacity:.5;cursor:not-allowed}
 
 /* @uiv2-13.1-end */
+/* @uiv2-13.2-begin */
+/* —— 13.2 右键菜单：224 宽 / r-control / E2 阴影 / 行高 32 / 快捷键 11px --fg-2 —— */
+#ctxMenu{position:fixed;width:224px;z-index:90;padding:var(--sp-1);background:var(--bg-2);border:1px solid var(--border);border-radius:var(--r-control);box-shadow:var(--shadow-pop)}
+#ctxMenu .cm-item{display:flex;align-items:center;gap:var(--sp-2);height:32px;padding:0 var(--sp-2);border-radius:var(--r-chip);color:var(--fg-1);font-size:var(--fs-body-s);cursor:pointer;user-select:none}
+#ctxMenu .cm-item:hover,#ctxMenu .cm-item.kb{background:var(--bg-3)}
+#ctxMenu .cm-item[aria-disabled="true"]{color:var(--fg-3);cursor:not-allowed;background:none}
+#ctxMenu .cm-ico{width:16px;flex:none;text-align:center;color:var(--fg-2)}
+#ctxMenu .cm-key{margin-left:auto;font-size:var(--fs-micro);color:var(--fg-2);font-family:var(--mono)}
+#ctxMenu .cm-sep{height:1px;margin:var(--sp-1) var(--sp-1);background:var(--border-weak)}
+/* @uiv2-13.2-end */
 /* ⋯ 行内菜单（交付物行）复用同一套视觉，但宽度自适应 */
 #popMenu{position:fixed;min-width:168px;z-index:90;padding:var(--sp-1);background:var(--bg-2);border:1px solid var(--border);border-radius:var(--r-control);box-shadow:var(--shadow-pop)}
 #popMenu .cm-item{display:flex;align-items:center;height:30px;padding:0 var(--sp-2);border-radius:var(--r-chip);color:var(--fg-1);font-size:var(--fs-body-s);cursor:pointer;white-space:nowrap}
@@ -1643,6 +1654,10 @@ textarea.fld{resize:vertical}
     <button id="pvDefaultApp" type="button" class="pv-primary" title="交给系统默认应用打开（仅桌面版）">用默认应用打开 ↗</button>
   </div>
 </aside>
+<!-- @uiv2-13.2-begin -->
+<!-- UI v2 §13.2：对话区选中文本后的自定义右键菜单（224 宽 / 行高 32 / 右快捷键）。-->
+<div id="ctxMenu" role="menu" aria-label="选中内容操作" hidden></div>
+<!-- @uiv2-13.2-end -->
 <!-- 交付物行「⋯」的行内菜单（复用同一套视觉令牌）。-->
 <div id="popMenu" role="menu" aria-label="交付物操作" hidden></div>
 <!-- 所有动作的反馈出口（成功/失败都说话；撤销 toast 带按钮）。-->
