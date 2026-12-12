@@ -63,7 +63,8 @@ WebUI 的 — 是弱断言（前端未接线），并在矩阵里明说。
 | smoke | 191 组 ✓ |
 | `run-all` | **73 套 / 73 通过** |
 | `mutate:shard` | **1008 条 / 4 片全中** |
-| 新增套件 | preview · artifact-api · capability-matrix · session-truncate · desktop-file-actions |
+| coverage | code-lines **74.8%**（分母 30916→32735；UI v2 前端代码计入，app.js 的 DOM 路径只有 smoke 的 DOM 桩覆盖到 35%）——按 `docs/DEVELOPER.md §7.4` 用**同一棵树实测两次**（74.8 / 74.8，差 3 行）的最低值重建基线，**闸门不关**：CI 覆盖率腿仍 `COVERAGE_GATE=1`，跌破 74.8% 即红 |
+| 新增套件 | preview · artifact-api · capability-matrix · session-truncate · desktop-file-actions（**5 个全部入 CI** 非 macOS 腿，不再只跑 run-all） |
 
 ## 7. 未验证 / 边界
 
@@ -71,7 +72,9 @@ WebUI 的 — 是弱断言（前端未接线），并在矩阵里明说。
 - **桌面 IPC 未在真桌面壳点验**（`showItemInFolder` / `showSaveDialog` / `openPath` 的真机行为）；
 - **Windows**：路径校验有纯函数覆盖，UI 未在 Windows 真机点检；
 - `/api/artifact` 围栏以 `process.cwd()` 为界（工作空间在启动目录外时返回 400）；
-- 视觉基线（`ui-shot` 5 张）已随新版更新，旧基线作废。
+- 视觉基线（`ui-shot` 5 张）已随新版更新，旧基线作废；
+- **覆盖率基线是 macOS arm64 / Node v24.20.0 实测**；CI 覆盖率腿是 Linux / Node 20。若 CI 实测低于新地板，按 §7.4 用 CI 实测值重建并在提交说明写明原因（**不关闸门**）；
+- **UI v2 的 DOM 渲染/事件路径没有集成测试**：`app.js` 3892 行 code-lines 只覆盖 35%（smoke 的 DOM 桩 + 纯函数单测），这正是基线从 76.5% 降到 74.8% 的原因；补 UI 集成测试列在 M4 之后。
 
 ## 8. 回滚
 

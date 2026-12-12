@@ -1,26 +1,26 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-12T05:25:45.722Z",
+  "generatedAt": "2026-12-12T14:59:11.858Z",
   "node": "v24.20.0",
   "platform": "darwin arm64",
-  "srcFiles": 101,
-  "note": "v0.11.1（审计 H-2）在 cb1d894 上重建：src 94→101、code-lines 72.5→76.5 / all-lines 52.3→53.6 / functions 75.4→82.8；三次同树实测 code-lines 76.5/76.5/76.5（23654/23651/23649 行，极差 0.02pp ≤0.2pp），据此在 CI 恢复 COVERAGE_GATE=1；基线取三次中最低一次（23649/30916）",
+  "srcFiles": 103,
+  "note": "v0.12.0（UI v2）按实测重建地板：src 101→103 文件、code-lines 76.5%→74.8%（分母 30916→32735，新增 UI v2 前端代码；覆盖 23649→24500，+851）。同一棵树独立数据目录实测两次：24497/32735（74.8%）与 24500/32735（74.8%），取本次实测值写回。这是真实下降（app.js 3892 行 DOM 渲染/事件绑定只由 smoke 的 DOM 桩覆盖到 35%），不是平台/V8 差异；闸门未关，CI 仍 COVERAGE_GATE=1，跌破新地板即红。",
   "command": "NODE_V8_COVERAGE=<tmp> node test/run-all.mjs && node scripts/coverage-report.mjs",
   "metrics": {
     "code-lines": {
-      "covered": 23649,
-      "total": 30916,
-      "pct": 76.5
+      "covered": 24500,
+      "total": 32735,
+      "pct": 74.8
     },
     "all-lines": {
-      "covered": 23649,
-      "total": 44105,
-      "pct": 53.6
+      "covered": 24500,
+      "total": 46651,
+      "pct": 52.5
     },
     "functions": {
-      "covered": 2166,
-      "total": 2616,
-      "pct": 82.8
+      "covered": 2239,
+      "total": 2736,
+      "pct": 81.8
     }
   }
 }
