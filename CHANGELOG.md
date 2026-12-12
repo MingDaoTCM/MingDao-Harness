@@ -11,6 +11,44 @@
 > tarball 与 tag 树的 sha256，已写入 RELEASE-CHECKLIST），并在下一个版本重新发布修正后的包。
 > 桌面版 / GitHub Release / feed / 镜像的 0.9.0 **没有**此问题。**已在 v0.9.1 修正 npm 包。**
 
+## v0.11.1（2026-12-12）— v0.11.0 两份审计的 P0/P1 收口 + 上版遗留 P2 + 覆盖率闸门恢复
+
+> **patch，纯修复**。依据 `0.11.0审计/` 下两份审计（1049 行 + 715 行，附 5 个 PoC）与 `docs/PLAN-v0.11.1.md`。
+> 完整说明见 `RELEASE-NOTES-0.11.1.md`。
+>
+> **P0（两条是我们上一轮"只修了一半"）**
+> 1. **应用模式协议块/signature 从不落盘**：`app-mode-run` 只写 `r.text`，第二轮追问时上一轮读过的页面静默丢失
+>    （官方明确"不报错"）。修：`applyAppEvent` 新增 **`out.rawBlocks`**（原样保留 `server_tool_use` /
+>    `web_search_tool_result` / `web_fetch_tool_result` / `signature`，**不改协议名**），成功回合落盘数组；
+>    新增**往返集成测试**（真实 SSE → 落盘 → 第二轮请求体断言 signature 在），并入 CI。
+> 2. **`bash` 非零退出仍 `ok:true`**：v0.11.0 只修了超时维度。修：两处出口 `ok = !timedOut && code!==null && code===0`，
+>    forceTimer 兜底判失败——模型不再把失败的构建/测试当成功。
+>
+> **P1**
+> - **Windows 引号缺陷**：`spawn('cmd.exe',[...])` 会被 Node 转义成 `\"`，cmd 不认 → 含引号命令输出污染/执行失败、含空格路径失败。
+>   修：win32 改 `spawn(command,{shell:true})` 单字符串；三项 Windows 测试可移植性（hooks 用 `execPath -e`、smoke 给路径加引号、
+>   link-support 真实建链探测）；`run-all` 消除 DEP0190。
+> - **`latest_reminder` 接线**（此前零调用）：以官方独立 `role:'latest_reminder'` 消息注入本轮 user 前（幂等），让联网搜索拿到当前日期/地点/语言。
+> - **模型静默回落可见**：Web banner + `done.model`，CLI 一行提示，`--json` 带 `model/fellBackFrom`。
+> - **结构基线同步**：2220 / 1707 / 986 / 673 写进 `ALLOWED_LONG_FUNCTIONS`（把 v0.11.0 取得的下降锁死）。
+> - **CI 硬化**：`permissions: contents:read`、`concurrency`、job 90min / 变异步 60min、4 个 action 按 SHA 钉；
+>   3 个 v0.11.0 新套件 + `app-mode-roundtrip` 补进 CI；**变异盲区阈值 13 → 8**（实测值，只许降）。
+> - **安装供应链**：`install.sh` 的 nvm 钉 `v0.40.1` + 内置官方 SHA-256，**先校验后执行**；镜像源显式 opt-in，不再 `master` 直装。
+> - **文档**：两份 README 补 `mingdao app`；npm `files` 补文档修死链；6 处未发布版本引用 `v0.9.2` → 实际版本。
+>
+> **上版遗留 P2**
+> - 事件读放大：末条事件 >64KB 时不再全量同步读（反向尾窗 + 只补读前缀；追平轮询只 stat）；
+> - `repair` 边界：裁尾可修 / 中间坏行拒修不裁有效数据 / 空文件与无换行幂等；
+> - `sync-server` 引导码：0700 专用目录 + `wx` 独占 + 属主/符号链接校验，EPERM fail-closed；
+> - `schedule` 越界：hour∈[0,23]、minute∈[0,59]，`--at` 缺值/越界非零退出且不落盘。
+>
+> **覆盖率闸门恢复（审计 H-2）**：重生成基线（srcFiles 94→101），三次同树实测 76.5/76.5/76.5%（极差 **0.02pp** ≤ 0.2pp 门槛），
+> CI 恢复 `COVERAGE_GATE=1`；反证：基线人为 +0.5pp → exit 1、缺一半覆盖数据 → exit 1。
+> **门禁**：typecheck 0 / strict 0 / preflight ✓ / smoke ✓ / `run-all` **68 套全绿** / 变异 **953 条 4 片全中** / doc-lint ✓ / coverage 76.5%。
+> **边界**：Windows 行为（引号/空格路径/4 套件）只能靠 CI windows 腿验证；覆盖率基线是 macOS+Node24 实测，
+> CI 为 Linux+Node20——首跑若因平台差异点红，按 `DEVELOPER §7.4` 用 CI 实测值重建基线（不是回退闸门）。
+> `agent.js`/`app.js` 架构拆分按方案留 v0.12.0（先拆主循环四阶段，再拆前端模块群）。
+
 ## v0.11.0（2026-12-03）— 全量代码审计修复（P0×4 + P1×18 + 门禁硬化 13）
 
 > **patch，纯修复**：不新增能力。依据 `docs/AUDIT-v0.10.1.md`（6 域并行审计 5.2 万行，PoC 复现）。
