@@ -24,8 +24,8 @@ M.mutate({
 M.mutate({
   name: '② 恢复 .rail-btn 窄条按钮样式',
   file: 'src/web/index.html',
-  from: 'body.side-drawer.side-drawer-open #sideNavRailBtn{border-color:var(--accent2);color:var(--accent2)}',
-  to: 'body.side-drawer.side-drawer-open #sideNavRailBtn{border-color:var(--accent2);color:var(--accent2)}\n.rail-btn{width:34px;height:34px;border-radius:10px}',
+  from: 'body.side-drawer.side-drawer-open #sideNavRailBtn{border-color:var(--border);color:var(--fg-2)}',
+  to: 'body.side-drawer.side-drawer-open #sideNavRailBtn{border-color:var(--border);color:var(--fg-2)}\n.rail-btn{width:34px;height:34px;border-radius:var(--r-control)}',
   expect: ['空窄条 CSS（#trajRail / body.narrow-side #trajRail / .rail-btn / .rail-badge）必须一并删除'],
   run: SEC,
 });
@@ -44,8 +44,8 @@ M.mutate({
 M.mutate({
   name: '④ 右栏 z-index 反超 header（36 → 80）',
   file: 'src/web/index.html',
-  from: '#runPanel{position:fixed;right:0;top:var(--hdr-h,56px);bottom:0;width:300px;background:var(--bg2);border-left:1px solid var(--border);z-index:36;',
-  to: '#runPanel{position:fixed;right:0;top:var(--hdr-h,56px);bottom:0;width:300px;background:var(--bg2);border-left:1px solid var(--border);z-index:80;',
+  from: '#runPanel{position:fixed;right:0;top:var(--hdr-h,56px);bottom:0;width:300px;background:var(--bg-1);border-left:1px solid var(--border);z-index:36;',
+  to: '#runPanel{position:fixed;right:0;top:var(--hdr-h,56px);bottom:0;width:300px;background:var(--bg-1);border-left:1px solid var(--border);z-index:80;',
   expect: ['必须大于所有固定面板'],
   run: SEC,
 });

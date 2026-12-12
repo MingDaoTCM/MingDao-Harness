@@ -17457,14 +17457,14 @@ return { traceRoundView, toolStepView, traceSummaryText, traceRoundData, mergeSu
       assert.ok(m, `（前置）token ${name} 必须存在`);
       return String(m[1]).trim();
     };
-    const darkFaint = token155(dark155, '--faint');
-    const darkDim = token155(dark155, '--dim');
-    const lightFaint = token155(light155, '--faint');
-    const lightDim = token155(light155, '--dim');
-    assert.equal(darkFaint, '#81858C', '--faint 本身不得改动（暗色设计稿取值 #81858C）');
-    assert.equal(darkDim, '#ADB2B8', '--dim 本身不得改动（暗色设计稿取值 #ADB2B8）');
-    assert.equal(lightFaint, '#71717A', '--faint 本身不得改动（亮色设计稿取值 #71717A）');
-    assert.equal(lightDim, '#52525B', '--dim 本身不得改动（亮色设计稿取值 #52525B）');
+    const darkFaint = token155(dark155, '--fg-3');
+    const darkDim = token155(dark155, '--fg-2');
+    const lightFaint = token155(light155, '--fg-3');
+    const lightDim = token155(light155, '--fg-2');
+    assert.equal(darkFaint, '#6E7782', '暗色 --fg-3 必须照抄 DESIGN-UI-v2.md §2.3（#6E7782）');
+    assert.equal(darkDim, '#A8B0BA', '暗色 --fg-2 必须照抄 DESIGN-UI-v2.md §2.3（#A8B0BA）');
+    assert.equal(lightFaint, '#71717A', '亮色 --fg-3 必须照抄 DESIGN-UI-v2.md §2.3（#71717A）');
+    assert.equal(lightDim, '#52525B', '亮色 --fg-2 必须照抄 DESIGN-UI-v2.md §2.3（#52525B）');
 
     /** @param {string} hex @returns {number} sRGB 相对亮度（WCAG 2.x） */
     const srgbLum155 = (hex) => {
@@ -17482,19 +17482,19 @@ return { traceRoundView, toolStepView, traceSummaryText, traceRoundData, mergeSu
       const hi = Math.max(la, lb), lo = Math.min(la, lb);
       return (hi + 0.05) / (lo + 0.05);
     };
-    const darkBgs = ['--bg', '--bg2', '--panel', '--bg3'].map((k) => token155(dark155, k));
-    const lightBgs = ['--bg', '--bg2', '--panel', '--bg3'].map((k) => token155(light155, k));
+    const darkBgs = ['--bg-0', '--bg-1', '--bg-2', '--bg-3'].map((k) => token155(dark155, k));
+    const lightBgs = ['--bg-0', '--bg-1', '--bg-2', '--bg-3'].map((k) => token155(light155, k));
     for (const bg of darkBgs) {
-      assert.ok(contrast155(darkDim, bg) >= 4.5, `暗色 --dim 对 ${bg} 必须达到 WCAG AA（≥4.5:1），实际 ${contrast155(darkDim, bg).toFixed(2)}:1`);
+      assert.ok(contrast155(darkDim, bg) >= 4.5, `暗色 --fg-2 对 ${bg} 必须达到 WCAG AA（≥4.5:1），实际 ${contrast155(darkDim, bg).toFixed(2)}:1`);
     }
     for (const bg of lightBgs) {
-      assert.ok(contrast155(lightDim, bg) >= 4.5, `亮色 --dim 对 ${bg} 必须达到 WCAG AA（≥4.5:1），实际 ${contrast155(lightDim, bg).toFixed(2)}:1`);
+      assert.ok(contrast155(lightDim, bg) >= 4.5, `亮色 --fg-2 对 ${bg} 必须达到 WCAG AA（≥4.5:1），实际 ${contrast155(lightDim, bg).toFixed(2)}:1`);
     }
     // 改前证据：--faint 在 panel/bg3 上连 AA 都不到（3.76/3.26），这正是要修的问题。
-    assert.ok(contrast155(darkFaint, token155(dark155, '--panel')) < 4.5,
-      '（前置）改前 --faint 在 panel 上应低于 AA——否则这条对比度修复没有对象');
-    assert.ok(contrast155(darkDim, token155(dark155, '--panel')) >= 6.0,
-      '改后 --dim 在 panel 上必须达到 6:1 以上');
+    assert.ok(contrast155(darkFaint, token155(dark155, '--bg-2')) < 4.5,
+      '（前置）--fg-3 在卡片面上应低于 AA——否则「次要信息用 --fg-2」这条约束没有对象');
+    assert.ok(contrast155(darkDim, token155(dark155, '--bg-2')) >= 6.0,
+      '--fg-2 在卡片面上必须达到 6:1 以上');
 
     const iGroup = htmlSrc155.indexOf('.msg-meta,\n.usage,');
     assert.ok(iGroup >= 0, '§3.83 对比度分组规则必须存在（.msg-meta/.usage 起头）');
@@ -17507,10 +17507,10 @@ return { traceRoundView, toolStepView, traceSummaryText, traceRoundData, mergeSu
     ]) {
       assert.ok(group155.includes(sel), `承载信息的次要文本必须点名 ${sel}`);
     }
-    assert.ok(/color:\s*var\(--dim\)\s*\}/.test(group155), '点名选择器的 color 必须解析为 --dim（不是 --faint）');
+    assert.ok(/color:\s*var\(--fg-2\)\s*\}/.test(group155), '点名选择器的 color 必须解析为 --fg-2（不是 --fg-3）');
     assert.ok(/\.banner-warn\{[^}]*color:var\(--warn\)/.test(htmlSrc155),
       '.banner:not(.banner-warn) 必须只改普通提示条，警告条仍保留 --warn 颜色');
-    assert.ok(!/\.banner\{[^}]*color:var\(--dim\)/.test(htmlSrc155),
+    assert.ok(!/\.banner\{[^}]*color:var\(--fg-2\)/.test(htmlSrc155),
       '不得用裸 .banner 选择器覆盖 .banner-warn 的警告色');
   }
 
@@ -17544,7 +17544,7 @@ return { traceRoundView, toolStepView, traceSummaryText, traceRoundData, mergeSu
     assert.ok(/#sessions\{[^}]*max-width:110px/.test(narrow155), '≤1100px 历史会话必须收到 110px（含文本与箭头）');
     const crumbCss = rule155('#crumb');
     assert.ok(/max-width:120px/.test(crumbCss), '#crumb 必须限宽 120px（否则会话名一长，历史会话又会被挤出 1000px 视口）');
-    assert.ok(/header\{gap:6px;padding:8px\}/.test(narrow155), '≤1100px 顶栏间距必须收紧到 gap:6px/padding:8px');
+    assert.ok(/header\{gap:6px;padding:var\(--sp-2\)\}/.test(narrow155), '≤1100px 顶栏间距必须收紧到 gap:6px / padding 8px（--sp-2）');
     assert.ok(!/id="sessions"/.test(header155.slice(0, iRight)), '历史会话不得再留在 .hdr-right 之外（否则不参与横向滚动）');
   }
 
@@ -17559,15 +17559,15 @@ return { traceRoundView, toolStepView, traceSummaryText, traceRoundData, mergeSu
       assert.ok(new RegExp(`<button id="${id}"[^>]*class="seg(?: on)?"`).test(tabs155), `标签 #${id} 必须带 seg 类`);
     }
     const tabsCss = rule155('.rp-tabs');
-    for (const decl of ['padding:3px', 'margin:0 12px 8px', 'background:var(--bg3)', 'border:1px solid var(--border)', 'border-radius:9px']) {
+    for (const decl of ['padding:3px', 'margin:0 var(--sp-3) var(--sp-2)', 'background:var(--bg-3)', 'border:1px solid var(--border)', 'border-radius:var(--r-control)']) {
       assert.ok(tabsCss.includes(decl), `.rp-tabs 必须包含 ${decl}（分段控件外框）`);
     }
     const segCss = rule155('.rp-tabs .seg');
-    for (const decl of ['height:26px', 'border:0', 'border-radius:6px', 'background:transparent', 'color:var(--dim)', 'font-size:12px']) {
+    for (const decl of ['height:26px', 'border:0', 'border-radius:var(--r-control)', 'background:transparent', 'color:var(--fg-2)', 'font-size:var(--fs-caption)']) {
       assert.ok(segCss.includes(decl), `.rp-tabs .seg 必须包含 ${decl}（统一高度/内边距/圆角）`);
     }
     const onCss = rule155('.rp-tabs .seg.on');
-    for (const decl of ['background:var(--panel)', 'color:var(--text)', 'font-weight:600']) {
+    for (const decl of ['background:var(--ctl-selected-bg)', 'color:var(--ctl-selected-fg)', 'font-weight:600']) {
       assert.ok(onCss.includes(decl), `.rp-tabs .seg.on 必须包含 ${decl}（选中态底色与文字对比）`);
     }
     assert.ok(!/\.rp-tabs button\{/.test(htmlSrc155), '旧 .rp-tabs button 规则必须退场（统一走 .rp-tabs .seg）');
@@ -17579,32 +17579,32 @@ return { traceRoundView, toolStepView, traceSummaryText, traceRoundData, mergeSu
   {
     const sheetCss = rule155('#sessSheet');
     assert.ok(/width:min\(400px/.test(sheetCss), '#sessSheet 宽度必须对齐设计稿 400px');
-    assert.ok(/border-radius:14px/.test(sheetCss), '#sessSheet 圆角必须保持设计稿 14px');
+    assert.ok(/border-radius:var\(--r-panel\)/.test(sheetCss), '#sessSheet 圆角必须用面板档 --r-panel（16px）');
     const headCss = rule155('.ss-head');
-    assert.ok(headCss.includes('gap:8px') && headCss.includes('padding:11px 13px'),
+    assert.ok(headCss.includes('gap:var(--sp-2)') && headCss.includes('padding:11px 13px'),
       '.ss-head 间距必须对齐设计稿（gap:8px / padding:11px 13px）');
-    assert.ok(headCss.includes('font-size:13px'), '.ss-head 分组标题字号必须保持设计稿 13px');
+    assert.ok(headCss.includes('font-size:var(--fs-body-s)'), '.ss-head 分组标题字号必须保持设计稿 13px（= --fs-body-s）');
     const bodyCss = rule155('.ss-body');
     assert.ok(bodyCss.includes('padding:11px 13px'), '.ss-body 内边距必须对齐设计稿 11px 13px');
     const labelCss = rule155('.ss-field>label');
-    assert.ok(labelCss.includes('font-size:12px'), '.ss-field>label 分组标题字号必须保持设计稿 12px');
+    assert.ok(labelCss.includes('font-size:var(--fs-caption)'), '.ss-field>label 分组标题字号必须保持设计稿 12px（= --fs-caption）');
     assert.ok(labelCss.includes('margin-bottom:5px'), '.ss-field>label 与控件间距必须对齐设计稿 5px');
     const effCss = rule155('.ss-effective');
-    assert.ok(effCss.includes('margin:0 13px 11px') && effCss.includes('padding:8px 10px'),
+    assert.ok(effCss.includes('margin:0 13px 11px') && effCss.includes('padding:var(--sp-2) 10px'),
       '.ss-effective 间距必须对齐设计稿（margin:0 13px 11px / padding:8px 10px）');
-    assert.ok(effCss.includes('border-radius:8px'), '.ss-effective 圆角必须保持设计稿 8px');
+    assert.ok(effCss.includes('border-radius:var(--r-card)'), '.ss-effective 圆角用卡片档 --r-card（12px）');
     const footCss = rule155('.ss-foot');
-    assert.ok(footCss.includes('gap:8px') && footCss.includes('padding:9px 13px'),
+    assert.ok(footCss.includes('gap:var(--sp-2)') && footCss.includes('padding:9px 13px'),
       '.ss-foot 间距必须对齐设计稿（gap:8px / padding:9px 13px）');
     const segCss = rule155('.ss-seg');
-    assert.ok(segCss.includes('border-radius:9px') && segCss.includes('padding:3px'),
+    assert.ok(segCss.includes('border-radius:var(--r-control)') && segCss.includes('padding:3px'),
       '权限分段控件外框必须保持 9px 圆角 / 3px 内边距（与设计稿 .seg 同源）');
     const segBtnCss = rule155('.ss-seg button');
-    assert.ok(segBtnCss.includes('height:26px') && segBtnCss.includes('border-radius:6px'),
+    assert.ok(segBtnCss.includes('height:26px') && segBtnCss.includes('border-radius:var(--r-chip)'),
       '权限分段控件按钮必须保持 26px 高 / 6px 圆角');
   }
 
-  ok('v0.6.21 §3.83 视觉细节：承载信息的次要文本 --faint→--dim（token 未动，WCAG 暗/亮均达 AA，panel 3.76→6.53）+ 顶栏 .hdr-right 可滚动容器（overflow-x:auto/min-width:0，1000px 含费用/搜索/历史会话，≤1100 让位 #envBadge）+ 右栏四标签统一 seg 类与 .seg 分段控件观感 + 会话设置弹层 padding/gap/圆角/标题字号对齐设计稿（400px 宽 / 11px 13px / 5px / 13px / 12px）');
+  ok('v0.6.21 §3.83 → v2 M1 视觉细节：承载信息的次要文本 --fg-3→--fg-2（令牌按 DESIGN-UI-v2 §2.3 取值，WCAG 暗/亮均达 AA，卡片面 ≥6:1）+ 顶栏 .hdr-right 可滚动容器（overflow-x:auto/min-width:0，1000px 含费用/搜索/历史会话，≤1100 让位 #envBadge）+ 右栏四标签统一 seg 类与 .seg 分段控件观感 + 会话设置弹层 padding/gap/圆角/标题字号对齐设计稿（400px 宽 / 11px 13px / 5px / 13px / 12px）');
 }
 
 // ---------- 156. v0.6.23 §3.86：Windows 上锁/重命名遇 EACCES/EPERM 视为争用并重试 ----------
@@ -18022,7 +18022,7 @@ return { traceRoundView, toolStepView, traceSummaryText, traceRoundData, mergeSu
     assert.ok(!/<link[^>]+design-platform|@import[^;]*design-platform/i.test(html158), '不得引入 design-platform.css / 设计稿整段样式');
 
     const navCss158 = html158.slice(html158.indexOf('#sideNav{'), html158.indexOf('}', html158.indexOf('#sideNav{')) + 1);
-    for (const decl of ['position:fixed', 'left:0', 'top:var(--hdr-h,56px)', 'width:240px', 'background:var(--bg2)', 'border-right:1px solid var(--border)']) {
+    for (const decl of ['position:fixed', 'left:0', 'top:var(--hdr-h,56px)', 'width:240px', 'background:var(--bg-1)', 'border-right:1px solid var(--border)']) {
       assert.ok(navCss158.includes(decl), `#sideNav 必须 ${decl}（240px 固定左栏，复用既有 --bg2/--border）`);
     }
     assert.equal(vm158.sideNavLayout(1440, false).width, 240, '≥1180 左栏展开宽度必须是 240px');

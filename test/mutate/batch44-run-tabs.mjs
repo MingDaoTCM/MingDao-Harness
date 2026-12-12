@@ -39,7 +39,7 @@ M.mutate({
   from: `    <section id="tabTasks" class="rp-tab rp-tab-flush" role="tabpanel" aria-labelledby="rtTasks" data-tab="tasks" style="display:none">
       <!-- 任务面板：原 <aside id="tasksPanel"> 整体搬入（#tpList/#tpCount 不动），宽度改为跟随右栏。 -->
       <aside id="tasksPanel" style="display:none">
-        <div class="tp-head">任务面板 <span id="tpCount"></span><button id="tpClose" style="float:right">✕</button></div>
+        <div class="tp-head">任务面板 <span id="tpCount"></span><button id="tpClose" class="u-float-right">✕</button></div>
         <div id="tpList"></div>
       </aside>
     </section>

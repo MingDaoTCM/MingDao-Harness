@@ -96,8 +96,8 @@ M.mutate({
 M.mutate({
   name: '⑨ body 恢复 overflow-x:auto（允许横向滚动）',
   file: 'src/web/index.html',
-  from: 'display:flex;flex-direction:column;overflow-x:hidden;transition:padding .16s ease}',
-  to: 'display:flex;flex-direction:column;overflow-x:auto;transition:padding .16s ease}',
+  from: 'display:flex;flex-direction:column;overflow-x:hidden;transition:padding var(--dur-4) var(--ease)}',
+  to: 'display:flex;flex-direction:column;overflow-x:auto;transition:padding var(--dur-4) var(--ease)}',
   expect: ['body 必须禁止横向滚动（overflow-x:hidden）'],
   run: SEC,
 });

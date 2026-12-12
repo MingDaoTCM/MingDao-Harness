@@ -18,9 +18,9 @@ const SEC = () => M.section('155');
 M.mutate({
   name: '① 次要文本颜色改回 --faint（对比度修复整体失效）',
   file: 'src/web/index.html',
-  from: '.empty-step .es-state{color:var(--dim)}',
-  to: '  .empty-step .es-state{color:var(--faint)}',
-  expect: ['点名选择器的 color 必须解析为 --dim'],
+  from: '.empty-step .es-state{color:var(--fg-2)}',
+  to: '  .empty-step .es-state{color:var(--fg-3)}',
+  expect: ['点名选择器的 color 必须解析为 --fg-2'],
   run: SEC,
 });
 
@@ -38,9 +38,9 @@ M.mutate({
 M.mutate({
   name: '③ 改 --dim token 本身（把 --dim 改成 --faint 取值）',
   file: 'src/web/index.html',
-  from: '  --text:#F9FAFB; --dim:#ADB2B8; --faint:#81858C;',
-  to: '  --text:#F9FAFB; --dim:#81858C; --faint:#81858C;',
-  expect: ['--dim 本身不得改动'],
+  from: '  --fg-1:#F2F4F7; --fg-2:#A8B0BA; --fg-3:#6E7782;',
+  to: '  --fg-1:#F2F4F7; --fg-2:#6E7782; --fg-3:#6E7782;',
+  expect: ['暗色 --fg-2 必须照抄'],
   run: SEC,
 });
 
@@ -48,8 +48,8 @@ M.mutate({
 M.mutate({
   name: '④ .hdr-right 不再 overflow-x:auto',
   file: 'src/web/index.html',
-  from: 'header .hdr-right{display:flex;align-items:center;gap:8px;flex:1 1 auto;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;scrollbar-color:var(--border) transparent}',
-  to: 'header .hdr-right{display:flex;align-items:center;gap:8px;flex:1 1 auto;min-width:0;overflow-x:visible;overflow-y:hidden;scrollbar-width:thin;scrollbar-color:var(--border) transparent}',
+  from: 'header .hdr-right{display:flex;align-items:center;gap:var(--sp-2);flex:1 1 auto;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;scrollbar-color:var(--border) transparent}',
+  to: 'header .hdr-right{display:flex;align-items:center;gap:var(--sp-2);flex:1 1 auto;min-width:0;overflow-x:visible;overflow-y:hidden;scrollbar-width:thin;scrollbar-color:var(--border) transparent}',
   expect: ['.hdr-right 必须 overflow-x:auto'],
   run: SEC,
 });
@@ -109,8 +109,8 @@ M.mutate({
 M.mutate({
   name: '⑨ .rp-tabs 分段控件外框回退成旧的一排按钮',
   file: 'src/web/index.html',
-  from: '.rp-tabs{display:flex;gap:4px;padding:3px;margin:0 12px 8px;flex:none;background:var(--bg3);border:1px solid var(--border);border-radius:9px}',
-  to: '.rp-tabs{display:flex;gap:4px;padding:0 12px 8px;flex:none}',
+  from: '.rp-tabs{display:flex;gap:var(--sp-1);padding:3px;margin:0 var(--sp-3) var(--sp-2);flex:none;background:var(--bg-3);border:1px solid var(--border);border-radius:var(--r-control)}',
+  to: '.rp-tabs{display:flex;gap:var(--sp-1);padding:0 var(--sp-3) var(--sp-2);flex:none}',
   expect: ['.rp-tabs 必须包含 padding:3px'],
   run: SEC,
 });
@@ -119,9 +119,9 @@ M.mutate({
 M.mutate({
   name: '⑩ .rp-tabs .seg.on 选中态回退（底色与文字对比丢失）',
   file: 'src/web/index.html',
-  from: '.rp-tabs .seg.on{background:var(--panel);color:var(--text);font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.18)}',
-  to: '.rp-tabs .seg.on{background:var(--bg3);color:var(--dim);font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.18)}',
-  expect: ['.rp-tabs .seg.on 必须包含 background:var(--panel)'],
+  from: '.rp-tabs .seg.on{background:var(--ctl-selected-bg);color:var(--ctl-selected-fg);font-weight:600;box-shadow:var(--shadow-sm)}',
+  to: '.rp-tabs .seg.on{background:var(--bg-3);color:var(--fg-2);font-weight:600;box-shadow:var(--shadow-sm)}',
+  expect: ['.rp-tabs .seg.on 必须包含 background:var(--ctl-selected-bg)'],
   run: SEC,
 });
 
@@ -139,8 +139,8 @@ M.mutate({
 M.mutate({
   name: '⑫ 会话设置 .ss-effective 间距回退',
   file: 'src/web/index.html',
-  from: '.ss-effective{margin:0 13px 11px;padding:8px 10px;border:1px dashed var(--border);border-radius:8px;font-size:11.5px;color:var(--dim);line-height:1.65}',
-  to: '.ss-effective{margin:0 12px 8px;padding:7px 9px;border:1px dashed var(--border);border-radius:8px;font-size:11.5px;color:var(--dim);line-height:1.65}',
+  from: '.ss-effective{margin:0 13px 11px;padding:var(--sp-2) 10px;border:1px dashed var(--border-weak);border-radius:var(--r-card);font-size:var(--fs-micro);color:var(--fg-2);line-height:1.65}',
+  to: '.ss-effective{margin:0 12px 8px;padding:7px 9px;border:1px dashed var(--border-weak);border-radius:var(--r-card);font-size:var(--fs-micro);color:var(--fg-2);line-height:1.65}',
   expect: ['.ss-effective 间距必须对齐设计稿'],
   run: SEC,
 });
