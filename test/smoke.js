@@ -8289,7 +8289,11 @@ const isPosix111 = process.platform !== 'win32';
       assert.ok(/输入写入失败/.test(String(r.reason)), `原因应点明是输入写入失败，实际：${r.reason}`);
       // 对照 A（防**过度**阻断）：hook 把载荷读完、但没有意见（空输出）→ 必须仍按「放行」。
       // 这是上一条的对偶：只加「没写完就阻断」而不确认「写完就放行」，会把所有无意见的策略脚本误伤。
-      const readAllCmd = `${process.execPath} -e "let n=0;process.stdin.on('data',d=>{n+=d.length});process.stdin.on('end',()=>process.exit(0))"`;
+      // v0.11.1（审计 H-8）：exe 路径必须加引号——Windows 的 node 常装在含空格的
+      // `C:\Program Files\nodejs\node.exe`，不加引号会被 cmd.exe 按空格拆词 → hook 非 0 退出
+      // 且无输出 → hooks.js fail-closed 判 block（测试期望 approve，Windows 腿必红）。
+      // 与 test/tools-hardening.js 的同类写法一致（JSON.stringify 同时处理引号与转义）。
+      const readAllCmd = `${JSON.stringify(process.execPath)} -e "let n=0;process.stdin.on('data',d=>{n+=d.length});process.stdin.on('end',()=>process.exit(0))"`;
       const hooksRead = HK.createHooks({ PreToolUse: [{ matcher: 'write', cmd: readAllCmd }] }, homeH, {});
       const rRead = await hooksRead.pre('write', { path: 'a.txt', content: big });
       assert.equal(rRead.decision, 'approve', `hook 读完全部载荷但没给判定时必须放行，实际 ${JSON.stringify(rRead)}`);
@@ -10970,9 +10974,17 @@ if (typeof tmp !== 'undefined') safeRmSync(tmp, { recursive: true, force: true }
 // （原跨行文本匹配 /catch[\s\S]{0,300}进程启动失败/ 实测抓不到"catch 里重新抛出"这个真实回归）。
 {
   const runAll125 = fs.readFileSync(path.join(srcDir, '..', 'test', 'run-all.mjs'), 'utf8');
+  // v0.11.1（审计 H-8 附带发现）：旧实现用 `shell: process.platform === 'win32'` + 参数数组绕过
+  // EINVAL，但 Node 会报 **DEP0190**（「参数未转义、仅拼接」= 注入形态）。现在改成显式
+  // `cmd.exe /d /s /c` 包装 + `windowsVerbatimArguments: true`（命令行已按 cmd 形态拼好，
+  // Node 不再二次转义）且 `shell: false`；两条要求同时钉住：
+  //   · 退回「无 shell 直接 spawn npm.cmd」→ Node ≥18.20.2 仍会同步 EINVAL（下面的注入测试会红）；
+  //   · 退回 `shell: true` → 弃用告警复活（本断言红）。
   assert.ok(
-    /shell:\s*process\.platform === 'win32'/.test(runAll125),
-    'run-all 必须给 Windows 的 spawn 开 shell：Node ≥18.20/20.12 起 spawn .cmd/.bat 无 shell 会**同步**抛 EINVAL'
+    /spawn\(process\.env\.ComSpec \|\| 'cmd\.exe'/.test(runAll125) &&
+      /windowsVerbatimArguments:\s*true/.test(runAll125) &&
+      !/shell:\s*process\.platform === 'win32'/.test(runAll125),
+    'run-all 必须在 Windows 用显式 cmd.exe /d /s /c + windowsVerbatimArguments + shell:false 启动套件：既避免 .cmd 无 shell 的同步 EINVAL，也避免 DEP0190（参数未转义仅拼接）'
   );
   {
     const tmp125 = fs.mkdtempSync(path.join(os.tmpdir(), 'mingdao-p125-'));
@@ -11022,7 +11034,7 @@ if (typeof tmp !== 'undefined') safeRmSync(tmp, { recursive: true, force: true }
     !/await wait\(Math\.min\(Math\.max\(\(cur\.nextRunAt \|\| now\) - now, 1000\), 60000\)\)/.test(schedule125),
     '不得回退成"一整段最长 60s 且期间不查租约"的等待'
   );
-  ok('v0.6.6 Windows 测试门禁守卫：run-all 开 shell（源码级）+ spawn 同步抛错不崩汇总器且退非 0（行为级）+ 软链用例统一走能力探测 + 调度等待切片化');
+  ok('v0.6.6 Windows 测试门禁守卫：run-all 显式 cmd.exe 包装（源码级，v0.11.1 消除 DEP0190）+ spawn 同步抛错不崩汇总器且退非 0（行为级）+ 软链用例统一走能力探测 + 调度等待切片化');
 }
 
 // ---------- 126. v0.6.7 批十二：出网单一口径（SSRF 判定/钉扎 + 闸门覆盖 + Request 语义 + 跨源头白名单） ----------

@@ -60,7 +60,14 @@ ok('四类崩溃（exit3/127/stderr+exit1/语法错）全部 block 且理由说�
 
 // ── ③ 对照：正常 approve（exit 0 有输出）→ 放行 ─────────────────────────────
 {
-  const r = await pre(`echo '{"decision":"approve"}'`);
+  // v0.11.1（审计 H-8）：**不能用 `echo '{"decision":"approve"}'`**——POSIX 单引号在
+  // cmd.exe 里是普通字符，输出会带字面单引号（`'{"decision":"approve"}'`），JSON.parse
+  // 必失败 → hooks.js fail-closed 判 block。测试本身不可移植，Windows 腿由此必红。
+  // 改为直接跑 node：`process.stdout.write(JSON.stringify({decision:'approve'}))`。
+  // 引号处理：exe 路径用 JSON.stringify 整体加引号（含空格的安装路径必须），
+  // `-e` 的脚本用双引号包住、对象键用单引号——cmd.exe 与 POSIX shell 都会原样保留它们。
+  const approveCmd = `${JSON.stringify(process.execPath)} -e "process.stdout.write(JSON.stringify({decision:'approve'}))"`;
+  const r = await pre(approveCmd);
   assert.equal(r.decision, 'approve', `正常 approve 必须放行，实际 ${r.decision} ${r.reason || ''}`);
   ok('exit 0 + approve 输出 → 放行');
 }

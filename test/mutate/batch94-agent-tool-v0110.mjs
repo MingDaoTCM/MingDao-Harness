@@ -168,7 +168,10 @@ const mutateUnlessWindows = (m) => {
 mutateUnlessWindows({
   name: '⑨ bash 超时 close 出口退回 ok:true',
   file: BASH,
-  from: '        ok: !timedOut, // 同上：超时（SIGKILL 后 close 才到）必须 ok:false',
+  // v0.11.1（道2）：锚点随 H-7 修复更新——close 出口现在是
+  // `ok: !timedOut && code !== null && (code ?? 0) === 0`（非零退出码/code=null 也判失败）。
+  // 本条仍只验**超时**维度（改回恒成功），非零退出维度由 batch100 ② 单独覆盖。
+  from: '        ok: !timedOut && code !== null && (code ?? 0) === 0,',
   to: '        ok: true, // 变异：超时仍报成功',
   expect: ['超时强杀必须 ok:false'],
   run: TOOLS_SUITE,

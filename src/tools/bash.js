@@ -301,13 +301,40 @@ export function runBash(/** @type {any} */ args, /** @type {any} */ ctx) {
   const withDisclosure = (text) => (disclosure ? `${disclosure}\n${text}` : text);
 
   return new Promise((resolve) => {
-    const child = spawn(spawnCmd, spawnArgs, {
+    // v0.11.1（审计 C-2，P0）：Windows 上**不能**用参数数组调用 `cmd.exe`。
+    //
+    // 根因：Node 在 win32 上会对「可执行 + 参数数组」形态的每个参数做 Windows 参数转义，
+    // 命令里的 `"` 被改成 `\"`，而 cmd.exe 不认 `\"`（`\"` 是两个普通字符）：
+    //   · `echo "hello world"` → stdout 被污染成 `\"hello world\"`（与 node 安装路径无关，必现）；
+    //   · `node -e "..."` → `'D:\Program' 不是内部或外部命令`；
+    //   · 含空格的 exe 路径（`D:\Program Files\nodejs\node.exe`）→ 整条失败。
+    // PoC：`0.11.0审计/verify-runbash-quotes.mjs`。
+    //
+    // 采用**方案 A**（审计报告的首选）：win32 把**整条命令字符串**交给 `shell: true`，不传参数
+    // 数组——Node 会以 `cmd.exe /d /s /c "<command>"` 启动，`/s` 让 cmd 只剥**最外层**引号，
+    // 命令内部的 `"` 原样保留，绕过「数组元素被转义」这一层。
+    // 不选方案 B（`windowsVerbatimArguments: true` + 数组）：那只是把转义责任推给调用方，
+    // 我们仍要自己保证 `/d /s /c` 三段与命令串的拼接形态，等于在 Node 之上再实现一遍 cmd 引号规则，
+    // 出错面更大；且该选项名本身表示"参数逐字传递"，`/s /c` 的引号裁剪语义仍要自己兜。
+    //
+    // **POSIX 路径一行未改**：仍是 `/bin/bash -lc <command>`（Linux 沙箱分支仍是 bwrap 参数数组）。
+    /** @type {import('node:child_process').SpawnOptions} */
+    const childBaseOpts = {
       cwd: ctx.cwd,
       env: buildChildEnv(ctx, ctx?.cfg?.bashEnvFilter !== false), // 默认过滤敏感变量（评估 P2-3，与沙箱档位解耦）
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true, // POSIX：自成进程组，超时/结束可整组清理，孙进程不成孤儿
-      ...spawnOpts({ piped: true }), // Windows：不 detach + 隐藏控制台（否则每次命令弹一个终端）
-    });
+    };
+    // 类型注记：两参数形态（整条命令 + 选项）的重载把 stdout/stderr 标成可空，三参数形态不是；
+    // 两条分支合流后 TS 取并集，直接 `.on()` 会报「possibly null」。这里按基类型 `ChildProcess`
+    // 收口（运行时我们显式传了 `stdio: ['ignore','pipe','pipe']`，两个流一定存在），下面用
+    // 可选链访问——类型诚实、运行时不会静默跳过监听。
+    // 选项必须**在这一行内**走 spawnOpts（smoke 有结构守卫：全仓 spawn 都要带它，
+    // Windows 上靠它 windowsHide 不弹控制台、管道场景不 detach）。
+    /** @type {import('node:child_process').ChildProcess} */
+    const child = process.platform === 'win32'
+      ? spawn(command, { ...childBaseOpts, ...spawnOpts({ piped: true }), shell: true })
+      : spawn(spawnCmd, spawnArgs, { ...childBaseOpts, ...spawnOpts({ piped: true }) });
     // v0.6.3（桌面版 bash 输出乱码，两处根因）：
     //   ① **不能逐块 `toString()`**：中文 3 字节，被管道切成两半时两半各自解出 U+FFFD（乱码）。
     //      改为按 **Buffer** 累积、结束时**一次**解码。
@@ -342,8 +369,12 @@ export function runBash(/** @type {any} */ args, /** @type {any} */ ctx) {
       resolve({
         // v0.11.0 patch（审计 Agent/工具域 P2，PoC 已复现）：超时强杀仍是 **失败**。
         // 旧值恒为 ok:true（与 tools/index.js / schema 声明的 `ok: timedOut ? false : true` 相反），
-        // 模型会把被强杀的命令当成执行成功。管道未释放（未超时）仍算成功。
-        ok: !timedOut,
+        // 模型会把被强杀的命令当成执行成功。
+        //
+        // v0.11.1（审计 H-7）：本出口**没有** `code`——close 还没到，进程组是被我们强杀的，
+        // 退出码**不可知**。按「`code` 为 null 即失败」的口径，这里恒为失败：
+        // 被兜底强杀的命令（超时或输出管道未释放）不能报成功，否则模型会把"没跑完"当"跑完了"。
+        ok: false,
         exitCode: timedOut ? 124 : 0,
         timedOut,
         sandbox,
@@ -353,8 +384,8 @@ export function runBash(/** @type {any} */ args, /** @type {any} */ ctx) {
       });
     }, timeoutSec * 1000 + 3000);
 
-    child.stdout.on('data', (d) => outCap.push(d));
-    child.stderr.on('data', (d) => errCap.push(d));
+    child.stdout?.on('data', (d) => outCap.push(d));
+    child.stderr?.on('data', (d) => errCap.push(d));
     child.on('error', (e) => {
       if (done) return;
       done = true;
@@ -368,7 +399,11 @@ export function runBash(/** @type {any} */ args, /** @type {any} */ ctx) {
       clearTimeout(timer);
       clearTimeout(forceTimer);
       resolve({
-        ok: !timedOut, // 同上：超时（SIGKILL 后 close 才到）必须 ok:false
+        // v0.11.1（审计 H-7）：与 tools/index.js:396 同口径——**非零退出码即失败**，
+        // 旧值只看超时（`ok: !timedOut`），于是 `exitCode: 1` 仍报成功，模型把失败命令当成功。
+        // `code === null`（被信号杀死 / 退出码不可知）也按失败处理——`(code ?? 0) === 0` 会把
+        // 未知洗成成功，这里用 `code !== null` 先把它挡掉。
+        ok: !timedOut && code !== null && (code ?? 0) === 0,
         exitCode: code,
         timedOut,
         sandbox,

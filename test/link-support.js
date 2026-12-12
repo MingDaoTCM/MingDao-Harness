@@ -105,9 +105,17 @@ const ok = (name) => {
 }
 
 // ---------------------------------------------------------------------------
-// ④ createLinkSupport：支持时 makeLink 真正建链（真 tmp 目录）；失败不重复探测
+// ④ createLinkSupport：探测结论与 makeLink **同判据**（真 tmp 目录 + 真实探测）；失败不重复探测
+//
+// v0.11.1（审计 H-8）：旧版本这里注入 `probe: () => true`，然后断言"makeLink 必须真的建出符号
+// 链接"——在**建不出链接的机器**（非管理员 Windows）上，探测被桩强制成 true、真实建链却失败，
+// 断言必红：套件判的不是产品行为，而是"本机有没有建链特权"。
+// 现在改成以**真实探测**（`probeSymlinkSupport()`：建一条真链接再删，与 makeLink 用同一个
+// `makeRealSymlink` 判据）为门：探测说能建，makeLink 就必须真能建；探测说不能，两者一致 false，
+// 并打印统一跳过文案（不静默）。这样"探测过宽/过窄"仍会被抓住，平台特权差异不再让套件红。
 // ---------------------------------------------------------------------------
 {
+  const realSupported = probeSymlinkSupport();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mingdao-link-unit-'));
   try {
     const target = path.join(dir, 'target.txt');
@@ -116,17 +124,22 @@ const ok = (name) => {
     const links = createLinkSupport({
       probe: () => {
         probes += 1;
-        return true;
+        return realSupported;
       },
     });
-    assert.equal(links.supported(), true, 'probe 返回 true 时必须判支持');
+    assert.equal(links.supported(), realSupported, 'supported() 必须原样采纳探测结论');
     const link = path.join(dir, 'link.txt');
-    assert.equal(links.makeLink(target, link, 'file'), true, '支持时 makeLink 必须真的建出符号链接');
-    assert.equal(fs.lstatSync(link).isSymbolicLink(), true, 'makeLink 成功后产物必须是符号链接');
+    const made = links.makeLink(target, link, 'file');
+    assert.equal(made, realSupported, `makeLink 必须与探测同判据（探测=${realSupported}，makeLink=${made}）——否则探测过宽/过窄`);
+    if (realSupported) {
+      assert.equal(fs.lstatSync(link).isSymbolicLink(), true, '探测说能建时 makeLink 必须真的建出符号链接');
+    } else {
+      console.log(`  ⚠ ${LINK_UNSUPPORTED_NOTE} —— ④ 真实建链（本环境建不出符号链接；探测与 makeLink 已一致判 false）`);
+    }
     // 具体某条链接建不出来（父目录不存在）→ false，但不能把本机能力改判为不支持、也不重复探测。
     assert.equal(links.makeLink(target, path.join(dir, 'no-such-dir', 'l'), 'file'), false, '建链失败必须返回 false 而不是抛错');
     assert.equal(probes, 1, '单条建链失败不得触发重新探测能力');
-    ok('④ 支持时真的建链；单条失败不重复探测');
+    ok('④ 探测与 makeLink 同判据：能建链必须真建出；建不出时两者都 false 并打印跳过文案；单条失败不重复探测');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
