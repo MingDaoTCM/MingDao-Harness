@@ -20,17 +20,17 @@ M.mutate({
   file: 'src/web/index.html',
   from: '    <select id="sessions" title="历史会话" hidden><option value="">历史会话</option></select>\n',
   to: '',
-  expect: ['顶栏必须保留历史会话入口 #sessions'],
+  expect: ['顶栏必须保留历史会话（hidden 兼容）入口 #sessions'],
   run: SEC,
 });
 
-// ② 顶栏任务入口被删（任务面板没有入口——v0.6.19「按钮失灵」的同类）
+// ② 任务入口被删（顶栏 #tasksBtn 在 v2 M2 移入右栏标签后，唯一入口也随之丢掉——「按钮失灵」的同类）
 M.mutate({
-  name: '② 顶栏删掉任务入口 #tasksBtn',
+  name: '② 删掉右栏任务标签 #rtTasks（任务面板没有入口）',
   file: 'src/web/index.html',
-  from: '  <button id="tasksBtn" title="任务面板">任务</button>',
+  from: '    <button id="rtTasks" type="button" role="tab" data-tab="tasks" aria-selected="false" aria-controls="tabTasks" class="seg">任务</button>\n',
   to: '',
-  expect: ['顶栏必须保留任务面板入口 #tasksBtn'],
+  expect: ['「任务」入口必须是右栏标签 #rtTasks'],
   run: SEC,
 });
 

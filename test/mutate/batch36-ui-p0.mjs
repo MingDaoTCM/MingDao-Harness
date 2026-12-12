@@ -8,13 +8,13 @@ import { makeMutator } from './lib.mjs';
 const M = makeMutator();
 const SEC = () => M.section('148');
 
-// ① 状态条少一个字段（六项口径退回"缺首帧"——用户又得去消息气泡里找 TTFT）
+// ① 运行条少一个信息位（v2 M2 §4.4 的五项口径退回"缺已用时长"）
 M.mutate({
-  name: '① 状态条删掉 TTFT 字段（六项变五项）',
+  name: '① 运行条删掉「已用时长」位（五信息位变四）',
   file: 'src/web/index.html',
-  from: '    <span class="rs-field" data-k="ttft">首帧 <b id="rsTtft">—</b></span>\n',
+  from: '      <span class="rs-field" data-k="elapsed"><span class="rs-sep" aria-hidden="true">·</span>已用 <b class="rs-num" id="rsElapsed">—</b></span>\n',
   to: '',
-  expect: ['常驻状态条必须且只能有六个字段'],
+  expect: ['运行条必须且只能有五个信息位'],
   run: SEC,
 });
 
@@ -33,7 +33,7 @@ M.mutate({
 M.mutate({
   name: '③ 恢复 renderLiveBar 死代码（查不存在的 #liveBar）',
   file: 'src/web/app.js',
-  from: '// —— 状态条渲染（**唯一**刷新出口',
+  from: '// —— 运行条渲染（**唯一**刷新出口',
   to: "function renderLiveBar(){ const el=$('#liveBar'); if(!el) return; el.style.display='flex'; }\n// —— 状态条渲染（**唯一**刷新出口",
   expect: ['#liveBar 在 index.html 里根本不存在'],
   run: SEC,

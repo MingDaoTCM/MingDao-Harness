@@ -8,13 +8,13 @@ import { makeMutator } from './lib.mjs';
 const M = makeMutator();
 const SEC = () => M.section('158');
 
-// ① 顶栏「任务」入口被删（只增不删的核心回归）
+// ① 顶栏「更新」入口被删（只增不删的核心回归；M2 瘦身后顶栏既有入口集合变了，断言同步）
 M.mutate({
-  name: '① 删掉顶栏 #tasksBtn',
+  name: '① 删掉顶栏 #updateBtn',
   file: 'src/web/index.html',
-  from: '<button id="tasksBtn" title="任务面板">任务</button>',
+  from: '<button id="updateBtn" class="hdr-icon" title="检查更新（当前版本与升级方式）" aria-label="检查更新">⤓</button>',
   to: '',
-  expect: ['顶栏入口 #tasksBtn 必须仍在'],
+  expect: ['顶栏入口 #updateBtn 必须仍在'],
   run: SEC,
 });
 

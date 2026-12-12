@@ -1,6 +1,6 @@
 import { $, esc, highlight, renderMarkdown, scrollBottom, expandableBody, resultText, truncText, textBody, fmtDur, fmtTok, fmtT } from './util.js';
 import { MAX_ATTACHMENTS, MAX_IMAGE_BYTES, MAX_TEXT_BYTES } from './constants.js';
-import { sideNavBreakpoint, sideNavLayout, errCardParts, runStripView, permissionSourceLabel, toolStepView, toolTimelineSummary, toolTimelineVisibility, traceRoundView, cacheHitView, CACHE_HIT_TITLE } from './viewmodel.js';
+import { sideNavBreakpoint, sideNavLayout, errCardParts, runStripView, runStatusLabel, fmtRunElapsed, runCtxPercent, permissionSourceLabel, toolStepView, toolTimelineSummary, toolTimelineVisibility, traceRoundView, cacheHitView, CACHE_HIT_TITLE } from './viewmodel.js';
 import { enqueueMessage, dequeueMessage, shouldDrainQueue, queueView, QUEUE_MAX, enqueueSteer, steerView, STEER_MAX, pickExamples } from './viewmodel.js';
 // v0.6.41（§1.1 B1）：SSE 序号跳号 → 整窗重取（resync），不逐帧续接
 import { seqContinuity, resyncPlan, seqBanner } from './viewmodel.js';
@@ -163,16 +163,16 @@ function openDirPickerWeb(startDir, cb){
       loadDirList();
     }).catch(() => { pickerDir = '/'; loadDirList(); });
   }
-  $('#dirModal').style.display = 'flex';
+  $('#dirModal').hidden = false;
 }
 $('#dirPickHome').onclick = () => {
   fetch('/api/workspaces', { cache: 'no-store' }).then((r) => r.json()).then((j) => {
     if (j && j.home) { pickerDir = j.home; loadDirList(); }
   }).catch(() => {});
 };
-$('#dirPickOk').onclick = () => { const cb = pickerCb; pickerCb = null; $('#dirModal').style.display = 'none'; if (cb) cb(pickerDir); };
-$('#dirPickNone').onclick = () => { const cb = pickerCb; pickerCb = null; $('#dirModal').style.display = 'none'; if (cb) cb(null); };
-$('#dirPickCancel').onclick = () => { pickerCb = null; $('#dirModal').style.display = 'none'; };
+$('#dirPickOk').onclick = () => { const cb = pickerCb; pickerCb = null; $('#dirModal').hidden = true; if (cb) cb(pickerDir); };
+$('#dirPickNone').onclick = () => { const cb = pickerCb; pickerCb = null; $('#dirModal').hidden = true; if (cb) cb(null); };
+$('#dirPickCancel').onclick = () => { pickerCb = null; $('#dirModal').hidden = true; };
 const chatEl = $('#chat'), input = $('#input'), sendBtn = $('#sendBtn');
 let presetData = []; // v0.4.0 Agent Preset：预设列表缓存（含 description/tools/permission，供下拉提示与选中反馈）
 let activeAiMsg=null, bgRunning=0, curSteps=0, curWorkT0=0, curTools=0, curTasks=0; // 本轮进度（状态条/轨迹共用）
@@ -202,11 +202,15 @@ const runState = {
   modelLabel: '',
   turnModel: '',
   presetName: '无预设',
+  // v2 M2 §4.4：运行条的「已用时长」——turnStartMs 是本轮开始（生成中实时走秒），
+  // lastTurnMs 是本轮 done.durationMs 的最终值（完成后静态保留，直到下一轮开始归零）。
+  turnStartMs: 0,
+  lastTurnMs: null,
 };
 let ctxLimit = 128000; // /api/state.contextBudget（上下文上限）
 let lastBudgetUsed = 0; // 上一回合 done.budget.used：生成中用"上一轮 used + 本轮字符估算"（诚实标 ≈）
 // 状态条的悬浮详情：最近一次工具 / 子 Agent / 本地队列 / 权限来源（不占常驻行）
-if ($('#runStrip')) attachTip($('#runStrip'), () => runState.detail || '运行状态：阶段 · 首帧 · 吞吐 · 上下文 · 工具步数 · 本轮费用');
+if ($('#runStrip')) attachTip($('#runStrip'), () => runState.detail || '运行条：状态 · 阶段 · 已用时长 · 本轮费用 · 上下文；首帧/吞吐/工具步数在右栏「本轮运行」');
 const sessionSubs=[]; // 本会话全部子代理（task 工具）条目：{seq, question, result, msg, round, toolCalls, modelRounds, lastProgressAgoMs, status}
 let turnSeq=0; // 本会话的轮次序号（对话流一行摘要 / 右栏轨迹分组的同一键）
 let pendingSubagent=null; // 正在运行的 task 子代理快照（progress.subagent 刷新；任务完成后固化进 sessionSubs）
@@ -216,7 +220,7 @@ let pendingSubagent=null; // 正在运行的 task 子代理快照（progress.sub
   const btn = $('#scrollBottomBtn');
   if (scroller && btn) {
     const farFromBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight > 300;
-    scroller.addEventListener('scroll', () => { btn.style.display = farFromBottom() ? 'flex' : 'none'; });
+    scroller.addEventListener('scroll', () => { btn.hidden = !farFromBottom(); });
     btn.onclick = () => { scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' }); };
   }
 })();
@@ -725,8 +729,8 @@ $('#fileInput').addEventListener('change', async e=>{
 });
 function renderAttachments(){
   const list=$('#attachList'); list.innerHTML='';
-  if(!attachments.length){ list.style.display='none'; return; }
-  list.style.display='flex';
+  if(!attachments.length){ list.hidden=true; return; }
+  list.hidden=false;
   for(let i=0;i<attachments.length;i++){
     const a=attachments[i];
     const chip=document.createElement('span'); chip.className='atchip';
@@ -747,8 +751,8 @@ let queueSeq=0;
 function renderQueue(){
   const strip=$('#queueStrip'); if(!strip) return;
   const items=queueView(queued);
-  if(!items.length){ strip.style.display='none'; strip.innerHTML=''; return; }
-  strip.style.display='flex';
+  if(!items.length){ strip.hidden=true; strip.innerHTML=''; return; }
+  strip.hidden=false;
   strip.innerHTML='';
   const cap=document.createElement('span'); cap.className='qcap';
   cap.textContent='排队中 '+items.length+' 条（本轮结束后自动发送）';
@@ -802,8 +806,8 @@ let steerSeq=0;
 function renderSteer(){
   const strip=$('#steerStrip'); if(!strip) return;
   const items=steerView(steering);
-  if(!items.length){ strip.style.display='none'; strip.innerHTML=''; return; }
-  strip.style.display='flex';
+  if(!items.length){ strip.hidden=true; strip.innerHTML=''; return; }
+  strip.hidden=false;
   strip.innerHTML='';
   const cap=document.createElement('span'); cap.className='scap';
   cap.textContent='⚡ 插话中 '+items.length+' 条（下一步注入本轮，不结束当前任务；上限 '+STEER_MAX+' 条）';
@@ -854,8 +858,7 @@ async function steerInput(){
     steering=en.steer;
     if(en.ok) renderSteer();
     input.value=''; input.style.height='44px';
-    const ht=$('#hintText');
-    if(ht) ht.textContent='⚡ 插话已入队（共 '+(j.queued||steering.length)+' 条）：模型下一步会收到，当前任务不会因此结束 · 普通 Enter 仍为「排队到下一轮」';
+    // v2 M2：原 #hintText 文案已删除——可见反馈由插话 chip（#steerStrip，renderSteer 渲染）承担。
   }catch(err){
     fallbackSteer(text,(err&&err.message)||'网络错误');
   }
@@ -888,9 +891,7 @@ async function send(){
     // 队列条在输入框上方：点文本回填编辑、点 ✕ 删除；用户中止时不排空（见 drainQueue/aborted）。
     if(enqueueInput(text)){
       input.value=''; input.style.height='44px';
-      const secs=curWorkT0?Math.round((Date.now()-curWorkT0)/1000):0;
-      const ht=$('#hintText');
-      if(ht) ht.textContent='已加入队列（共 '+queued.length+' 条），本轮结束后自动发送 · 当前第 '+curSteps+' 步 · 已 '+Math.floor(secs/60)+' 分 '+Math.round(secs%60)+' 秒 · 要立即中断请点「■ 停止」';
+      // v2 M2：原 #hintText 文案已删除——可见反馈由排队 chip（#queueStrip，renderQueue 渲染）承担。
     }
     return;
   }
@@ -947,6 +948,7 @@ async function send(){
   activeAiMsg=msg; msg._traj=[]; msg._steps=0; msg._round=++turnSeq; msg._startedAt=Date.now(); msg._endedAt=null; pendingSubagent=null; curSteps=0; curWorkT0=Date.now();
   // P0-1：本轮开始 → 运行状态条归零（上一轮的费用/首帧/工具数不许泄漏到本轮；上下文基数保留）
   runState.rawPhase='发请求（等首帧）'; runState.phase='等首帧'; runState.aborted=false;
+  runState.turnStartMs=Date.now();
   runState.ttftMs=null; runState.tokensPerSec=null; runState.toolCalls=0; runState.contentChars=0;
   runState.contextApprox=true; runState.contextUsed=lastBudgetUsed; runState.contextTotal=ctxLimit;
   runState.cost=''; runState.detail=''; runState.turnModel='';
@@ -958,12 +960,13 @@ async function send(){
   const think=document.createElement('div'); think.className='think'; think.textContent='💭 正在思考…'; msg.appendChild(think);
   const showThink=()=>{ if(!think.parentNode) msg.appendChild(think); };
   // 工作指示：提示栏实时显示已工作时长与执行步数，让用户时刻感受到智能体在干活
-  // 审计（第二问根因）：文本只写 #hintText，绝不 textContent 覆盖 #hint——那会把其中的
-  // #journalChk 复选框从 DOM 抹掉，第二问读 .checked 抛异常 → 按钮卡红 → 全部发送静默
+  // v2 M2：原 #hint / #hintText 一行提示已删除（快捷键提示移入输入框 placeholder 与 ⌘/ 快捷键表）；
+  // 这里只剩本轮计时器（驱动运行条「已用时长」）。#journalChk 仍在输入区，读 .checked 的语义不变。
   let stepsCount=0; const workT0=Date.now();
-  const hintEl=$('#hint'); const hintTextEl=$('#hintText'); const defaultHint=hintTextEl?hintTextEl.textContent:'';
-  hintEl.classList.add('working');
-  const hintTimer=setInterval(()=>{ if(hintTextEl) hintTextEl.textContent='⏳ 正在工作 '+Math.round((Date.now()-workT0)/1000)+'s · 已执行 '+stepsCount+' 步 — 可点「■ 停止」中断'; renderWorkStatus(); },1000);
+  // v2 M2 §4.4：原来这 1s 的定时器只喂 #hint 文案（已删）。现在同一个定时器只驱动运行条的
+  // 「已用时长」走秒 + 右栏用时，不新增任何网络轮询（renderWorkStatus 只读 runState）。
+  runState.turnStartMs=workT0; runState.lastTurnMs=null;
+  const hintTimer=setInterval(()=>{ renderWorkStatus(); },1000);
   generating=true; setBtn(); // 本地在途状态（前置 DOM 段完成后才置位，异常不影响按钮）
   const scroller=document.querySelector('main');
   const nearBottom=()=> scroller? (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 90) : true;
@@ -1172,13 +1175,13 @@ async function send(){
         const endStatus=ev.stalled?(ev.stallCause==='inherited'?'stalled(父回合整轮无进展)':'stalled(长时间无进展)'):ev.aborted?'aborted':(ev.truncated?'capped':'done');
         console.log('[MingDao] done 事件：session=' + ev.session + ' status=' + endStatus + ' durationMs=' + (ev.durationMs||0));
         onActivity();
-        if(ev.budget){ const b=ev.budget; lastBudgetUsed=Number(b.used)||0; runState.contextUsed=Math.max(0,Number(b.used)||0); runState.contextTotal=Number(b.total)||runState.contextTotal; runState.contextApprox=false; if(hintTextEl) hintTextEl.textContent='预算 '+Math.round(b.used/1000)+'K/'+Math.round(b.total/1000)+'K（'+Math.round(b.used/b.total*100)+'%）· 本轮完成 · 提示栏右侧为今日费用与命中率'; }
+        if(ev.budget){ const b=ev.budget; lastBudgetUsed=Number(b.used)||0; runState.contextUsed=Math.max(0,Number(b.used)||0); runState.contextTotal=Number(b.total)||runState.contextTotal; runState.contextApprox=false; }
         // P0-1：结局写进状态条——stalled/aborted 必须显示「已中止」，不得回落成「空闲」冒充正常完成
         runState.aborted=Boolean(ev.stalled||ev.aborted);
         runState.rawPhase=runState.aborted?'已中止':'空闲';
         runState.phase=runState.aborted?'已中止':'空闲';
+        if(ev.durationMs!=null) runState.lastTurnMs=Math.max(0,Number(ev.durationMs)||0);
         renderWorkStatus();
-        refreshStatusBar();
         if(ev.stats&&ev.stats.deliverables&&ev.stats.deliverables.length){ const card=document.createElement('div'); card.className='deliver'; card.innerHTML='<div class="t">📦 交付物（'+ev.stats.deliverables.length+' 个文件）</div>'+ev.stats.deliverables.map(f=>'<div class="i">'+esc(f)+(f.toLowerCase().endsWith('.html')?' <span class="u-emphasis">— 浏览器打开即可运行</span>':'')+'</div>').join(''); msg.appendChild(card); }
         // v0.6.13（问题 4）：stalled 必须**用户可见**，而且与 capped/aborted 区分开（复用既有 done.note 渲染）。
         // 内核已发了一条同文案的告警 banner（服务端 `if (r.stalled) send({type:'banner'…})`），
@@ -1200,7 +1203,7 @@ async function send(){
     // 具体错误形态已进日志（fetch failed 等不再绕开续跑提示）。
     d.textContent=(e&&e.name==='AbortError')?(killedByWatchdog?'响应超时已中断（120 秒无任何响应），请重试':'已中断'):('连接中断，本轮未完成。已执行的工作已保存检查点——直接发送「继续」即可从断点续跑（' + Math.round((Date.now() - workT0) / 1000) + 's · ' + stepsCount + ' 步）。');
     msg.appendChild(d); scroll(); }
-  finally{ clearInterval(hintTimer); disarm(); clearTimeout(stopFallbackTimer); stopFallbackTimer=null; stopping=false; turnAbortCtrl=null; generating=false; setBtn(); curTaskId=null; curPhase='模型推理中'; console.log('[MingDao] 回合收尾：generating=false，按钮恢复发送'); hintEl.classList.remove('working'); if(hintTextEl) hintTextEl.textContent=defaultHint; pending=false; msg._endedAt=Date.now(); finalizePendingSubagent(msg); content.innerHTML=renderMarkdown(raw); renderAppCitations(msg, citations, scroll); attachTrajMeta(msg); renderTracePanels(); activeAiMsg=null; curWorkT0=0; if(!runState.aborted){ runState.rawPhase='空闲'; runState.phase='空闲'; } else { runState.rawPhase='已中止'; runState.phase='已中止'; } renderWorkStatus(); scroll(); updateTasksPanel(); settleSteering(); drainQueue(); }
+  finally{ clearInterval(hintTimer); disarm(); clearTimeout(stopFallbackTimer); stopFallbackTimer=null; stopping=false; turnAbortCtrl=null; generating=false; setBtn(); curTaskId=null; curPhase='模型推理中'; console.log('[MingDao] 回合收尾：generating=false，按钮恢复发送'); if(runState.lastTurnMs==null) runState.lastTurnMs=Math.max(0, Date.now()-workT0); pending=false; msg._endedAt=Date.now(); finalizePendingSubagent(msg); content.innerHTML=renderMarkdown(raw); renderAppCitations(msg, citations, scroll); attachTrajMeta(msg); renderTracePanels(); activeAiMsg=null; curWorkT0=0; if(!runState.aborted){ runState.rawPhase='空闲'; runState.phase='空闲'; } else { runState.rawPhase='已中止'; runState.phase='已中止'; } renderWorkStatus(); scroll(); updateTasksPanel(); settleSteering(); drainQueue(); }
 }
 
 let curTaskId=null; // 本轮 SSE 任务 id（质检 L1：主停止按钮只断本任务，不再误伤其他 tab）
@@ -1265,37 +1268,55 @@ async function stopTurnFromButton(){
 // （发请求（等首帧）/ 解码中（收到增量）/ 执行工具 bash / 排队等待本地端点…），这里收敛成用户能一眼读懂的五档。
 // runStripView / applyRunProgress / permissionSourceLabel 及六个 fmtRun* 全部在 viewmodel.js。
 
-// —— 状态条渲染（**唯一**刷新出口；合并原 #workStatus / 顶部活动条 / 消息内气泡三处） ——
+// —— 运行条渲染（**唯一**刷新出口；原 #workStatus / #statusBar / 顶部活动条三处已收口到这里） ——
+// v2 M2 §4.4：对话列顶部 sticky 单行「● 状态 · 阶段 · 已用时长 · 本轮费用 · 上下文 62% · [停止]」。
+// 数据来源不变：同一份 runState（SSE progress/usage/done）+ 同一份 runStripView；右栏 renderRunPanel()
+// 与它同帧刷新（runPanelView → runStripView），没有第二套计算。没有新增轮询。
+function runElapsedMs(){
+  if (runState.turnStartMs && generating) return Math.max(0, Date.now() - runState.turnStartMs);
+  return runState.lastTurnMs;
+}
 function renderWorkStatus(){
   const el=$('#runStrip'); if(!el) return;
   const view=runStripView(runState, generating);
   const set=(id,text)=>{ const n=$(id); if(n) n.textContent=text; };
+  // ① 状态（粗档）+ ② 阶段（细档，空闲时不重复显示「空闲」）
+  const state=runStatusLabel(runState, generating, stopping);
+  set('#rsState', state);
   set('#rsPhase', view.phase);
-  set('#rsTtft', view.ttft);
-  set('#rsTps', view.tps);
-  set('#rsCtx', view.ctx);
-  set('#rsTools', view.tools);
+  const phaseField=el.querySelector('[data-k="phase"]');
+  if(phaseField) phaseField.hidden = !generating && state==='空闲';
+  // ③ 已用时长 ④ 本轮费用 ⑤ 上下文百分比（精确 token 数留在 title 与右栏）
+  set('#rsElapsed', fmtRunElapsed(runElapsedMs()));
   set('#rsCost', view.cost);
-  el.classList.toggle('rs-busy', generating && view.phase!=='已中止');
-  el.classList.toggle('rs-acting', view.phase==='执行工具');
-  el.classList.toggle('rs-aborted', view.phase==='已中止');
+  const pct=runCtxPercent(runState);
+  set('#rsCtxPct', pct==null ? '—' : pct+'%');
+  const ctxField=el.querySelector('[data-k="ctx"]');
+  if(ctxField) ctxField.title = '上下文占用 '+view.ctx;
+  const bar=$('#rsCtxBar'); if(bar) bar.style.width=(pct==null?0:pct)+'%';
+  el.classList.toggle('rs-busy', generating && !stopping && view.phase!=='已中止');
+  el.classList.toggle('rs-aborted', state==='已中止');
   const detail=[];
   if(runState.detail) detail.push(runState.detail);
   if(runState.permissionMode) detail.push('权限 '+runState.permissionMode+'（来源：'+permissionSourceLabel(runState.permissionSource)+'）');
   const d=$('#rsDetail'); if(d) d.textContent=detail.join(' · ');
-  el.setAttribute('aria-label','运行状态：'+view.phase+' · 首帧 '+view.ttft+' · 吞吐 '+view.tps+' tok/s · 上下文 '+view.ctx+' · 工具 '+view.tools+' · 本轮费用 '+view.cost);
+  el.setAttribute('aria-label','运行状态：'+state+' · 阶段 '+view.phase+' · 已用 '+fmtRunElapsed(runElapsedMs())
+    +' · 本轮费用 '+view.cost+' · 上下文 '+(pct==null?'—':pct+'%'));
+  // 停止键：与右栏「■ 停止」同一个出口（stopTurnFromButton → POST /api/abort）
+  const stop=$('#rsStop');
+  if(stop){ stop.disabled=!generating||stopping; stop.textContent=stopping?'■ 停止中…':'■ 停止'; }
   // 后台任务 chip：保留原「🛠 N 个后台任务运行中 — 点击查看详情」语义，收进同一行（空闲时才显示）
   const bg=$('#rsBg');
   if(bg){
     if(bgRunning>0 && !generating){
       const running=bgTasks.filter((/** @type {any} */ t)=>t.status==='running');
       const latest=running.length?running[running.length-1]:null;
-      bg.style.display=''; bg.textContent='🛠 '+bgRunning+' 个后台任务运行中'+(latest?' · '+String(latest.message||'').slice(0,22):'')+' — 点击查看详情';
+      bg.hidden=false; bg.textContent='🛠 '+bgRunning+' 个后台任务运行中'+(latest?' · '+String(latest.message||'').slice(0,22):'')+' — 点击查看详情';
       bg.onclick=()=>{ activateRailTab('tasks'); }; // §3.82：后台任务 chip 打开右栏「任务」标签
-    } else { bg.style.display='none'; bg.onclick=null; }
+    } else { bg.hidden=true; bg.onclick=null; }
   }
-  // P1-4：右栏「本轮运行」与状态条**同源**——renderRunPanel() 内部只走 runPanelView()→runStripView()，
-  // 没有第二套计算/第二个数据源。状态条每次刷新（progress/usage/done）右栏随同一帧更新。
+  // P1-4：右栏「本轮运行」与运行条**同源**——renderRunPanel() 内部只走 runPanelView()→runStripView()，
+  // 没有第二套计算/第二个数据源。运行条每次刷新（progress/usage/done）右栏随同一帧更新。
   renderRunPanel();
 }
 
@@ -1545,7 +1566,7 @@ function setRailTab(tab) {
   const disp = railTabDisplay(activeRailTab);
   for (const key of RAIL_TABS) {
     const panel = $(RAIL_TAB_PANELS[key]);
-    if (panel) panel.style.display = disp[key];
+    if (panel) panel.hidden = disp[key] === 'none';
     const btn = $(RAIL_TAB_BUTTONS[key]);
     if (btn) {
       btn.classList.toggle('on', key === activeRailTab);
@@ -1553,8 +1574,8 @@ function setRailTab(tab) {
     }
   }
   // 搬进标签页的两个旧面板：display 继续跟着标签走（updateTasksPanel / refreshCostBadge 靠它判可见）。
-  const tp = $('#tasksPanel'); if (tp) tp.style.display = disp.tasks;
-  const dp = $('#dashPanel'); if (dp) dp.style.display = disp.dash;
+  const tp = $('#tasksPanel'); if (tp) tp.hidden = disp.tasks === 'none';
+  const dp = $('#dashPanel'); if (dp) dp.hidden = disp.dash === 'none';
   if (activeRailTab === 'tasks' && typeof updateTasksPanel === 'function') updateTasksPanel();
   if (activeRailTab === 'dash' && typeof refreshCostBadge === 'function') refreshCostBadge();
   return activeRailTab;
@@ -1622,7 +1643,6 @@ function syncRunPanel() {
   const el = $('#runPanel'); if (!el) return;
   // §3.82：四个面板都在右栏标签页内，右边缘只剩右栏一个抽屉（显隐由 syncPanelLayout 统一算）。
   syncPanelLayout();
-  const chip = $('#runChip'); if (chip) chip.setAttribute('aria-expanded', runPanelOpen ? 'true' : 'false');
   const col = $('#rpCollapse'); if (col) col.textContent = '收起';
 }
 function setRunPanel(open) { runPanelOpen = Boolean(open); syncRunPanel(); }
@@ -1667,7 +1687,8 @@ function initResponsive() {
   applyResponsiveLayout();
   watchHeaderHeight();
   window.addEventListener('resize', () => applyResponsiveLayout());
-  const chip = $('#runChip'); if (chip) chip.onclick = toggleRunPanel;
+  // v2 M2 §4.5：顶栏「运行」chip 已删除（运行条常驻，右栏入口走 ⌘K 的「收起/展开本轮运行面板」命令；
+  // <1100 的图标条留给 M3）。
   const col = $('#rpCollapse'); if (col) col.onclick = () => setRunPanel(false);
 }
 initResponsive();
@@ -1892,6 +1913,8 @@ function renderRunPanel() {
   if (foot) foot.textContent = compactAvailable ? '停止与压缩：与状态条同一条停止出口' : '停止：与状态条同一条停止出口（Web 端无 /compact）';
 }
 $('#rpStop').onclick = () => stopTurnFromButton();
+// v2 M2 §4.4：运行条上的「■ 停止」= 与右栏同一条停止出口（stopTurnFromButton → POST /api/abort 单源）。
+$('#rsStop').onclick = () => stopTurnFromButton();
 $('#rpCompact').onclick = () => renderBanner({ text: '⚠ Web 端没有 /compact 端点（只有 CLI 有），本入口未启用。', warn: true });
 
 // ============================================================================
@@ -2234,7 +2257,7 @@ function renderSessionSettings() {
   set('#chipPerm', permissionModeLabel(mode));
   const field = $('#ssReasoningField');
   const reas = $('#reasoningSel');
-  if (field && reas) field.hidden = reas.style.display === 'none';
+  if (field && reas) field.hidden = reas.hidden;
 }
 function openSessionSheet() {
   renderSessionSettings();
@@ -2505,9 +2528,9 @@ function openDiagnostics() {
     row.appendChild(kk); row.appendChild(vv); row.appendChild(cp);
     box.appendChild(row);
   }
-  $('#diagModal').style.display = 'flex';
+  $('#diagModal').hidden = false;
 }
-$('#diagClose').onclick = () => { $('#diagModal').style.display = 'none'; };
+$('#diagClose').onclick = () => { $('#diagModal').hidden = true; };
 
 // —— 全局键盘：⌘K / ⌘/ / Esc 分层 / ⌘Enter（输入法组合期一律忽略） ——
 document.addEventListener('keydown', (e) => {
@@ -2521,9 +2544,9 @@ document.addEventListener('keydown', (e) => {
     if (paletteOpen) { e.preventDefault(); closePalette(); return; }
     const sm = $('#shortcutMask'); if (sm && !sm.hidden) { e.preventDefault(); closeShortcutSheet(); return; }
     const ss = $('#sessSheet'); if (ss && !ss.hidden) { e.preventDefault(); closeSessionSheet(); return; }
-    if ($('#diagModal').style.display === 'flex') { e.preventDefault(); $('#diagModal').style.display = 'none'; return; }
-    if ($('#cfgModal').style.display === 'flex') { e.preventDefault(); $('#cfgModal').style.display = 'none'; return; }
-    if ($('#dirModal').style.display === 'flex') { e.preventDefault(); $('#dirModal').style.display = 'none'; return; }
+    if (!$('#diagModal').hidden) { e.preventDefault(); $('#diagModal').hidden = true; return; }
+    if (!$('#cfgModal').hidden) { e.preventDefault(); $('#cfgModal').hidden = true; return; }
+    if (!$('#dirModal').hidden) { e.preventDefault(); $('#dirModal').hidden = true; return; }
     if (document.body.classList.contains('run-drawer')) { e.preventDefault(); setRunPanel(false); return; }
     if (activeAsk) return; // 内联确认自己的 Esc 处理器负责（拒绝，不是停止）
     if (generating) { e.preventDefault(); stopTurnFromButton(); return; }
@@ -2589,7 +2612,7 @@ function renderSubPanel(){
   const count=sessionSubs.length;
   const badge=$('#subBadge'); if(badge){ badge.style.display=count>0?'':'none'; badge.textContent=count>99?'99+':String(count); }
   $('#sbCount').textContent=count>0?('（'+count+' 个）'):'';
-  if($('#subPanel').style.display!=='flex') return;
+  if($('#subPanel').hidden) return;
   const list=$('#sbList'); list.innerHTML='';
   for(const sub of [...sessionSubs].reverse()){
     const div=document.createElement('div'); div.className='sb-item';
@@ -2668,44 +2691,37 @@ async function refreshCostBadge(){
     if(bd.rate!=null) t+=' · 命中 '+(bd.rate*100).toFixed(0)+'%';
     if(gd&&gd.limit>0&&gd.cost!=null) t+=' · 护栏 '+(gd.cost/gd.limit*100).toFixed(0)+'%';
   }
-  $('#costBadge').textContent=t;
-  if($('#dashPanel').style.display==='flex') renderDashboard(j);
+  const badge=$('#rpCostBadge'); if(badge) badge.textContent=t;
+  if(!$('#dashPanel').hidden) renderDashboard(j);
 }
 refreshCostBadge(); setInterval(refreshCostBadge, 15000);
-// §3.82：顶栏费用徽标 = 打开右栏「仪表盘」标签（原有 📊 内容仍在 #dashPanel 里；关闭用 ✕/收起）。
-// v0.6.27 §3.94：旧的左侧窄条按钮已删除，不再在这里清它们的 on 态（否则空引用抛错、标签切不动）。
-$('#costBadge').onclick=()=>{
+// v2 M2 §4.5：费用徽标从顶栏移入右栏「本轮运行」卡片（#rpCostBadge）——点击仍打开「仪表盘」标签，
+// 功能保留（原有 📊 内容仍在 #dashPanel 里；关闭用 ✕/收起）。数据源未变：既有 15s /api/cache-stats。
+const rpCostBadgeEl=$('#rpCostBadge');
+if(rpCostBadgeEl) rpCostBadgeEl.onclick=()=>{
   activateRailTab('dash');
 };
 $('#dashClose').onclick=()=>{ setRunPanel(false); };
-// 底部状态栏：轮次/步数/LLM 与工具时长/首 token 平均/吞吐/缓存命中/输入输出 tokens
-// v0.10.0（缓存口径诚实化）：只显示百分比会让人拿小会话的 85% 去比别人的 99.5%——
-// 端点有一段固定的未缓存尾段（约 130~170 token），1~2K 的小 prompt 上它占百分之十几。
-// 所以这里补**绝对量**（命中/总 prompt），并把「什么会拉低它」写进该段的 tooltip。
-// 口径仍是 summary.rate = hit/(hit+miss)，不重算、也不伪造拿不到的"前缀复用率"。
-async function refreshStatusBar(){
-  const r=await fetch('/api/cache-stats',{cache:'no-store'}).catch(()=>null); if(!r) return;
-  const j=await r.json().catch(()=>null); if(!j) return;
-  const s=j.summary||{};
-  const ft = s.firstTokenAvgMs!=null ? (s.firstTokenAvgMs/1000).toFixed(0)+'s' : '—';
-  const tps = s.tokensPerSec!=null ? Math.round(s.tokensPerSec)+' tok/s' : '—';
-  const cache = cacheHitView(s);
-  $('#statusBar').innerHTML = s.turns+' 轮 · '+s.steps+' 步 | LLM '+fmtDur(s.llmMs)+' · 工具调用 '+fmtDur(s.toolMs)+' | 首 token 平均 '+ft+' · '+tps+' | <span id="cacheSeg" title="'+esc(CACHE_HIT_TITLE)+'">缓存命中 '+esc(cache.text)+'</span> | 输入 '+fmtTok(s.prompt)+' tok · 输出 '+fmtTok(s.completion)+' tok';
-}
-refreshStatusBar(); setInterval(refreshStatusBar, 15000);
-// §3.82：顶栏「任务」= 打开右栏「任务」标签（右栏收起时也会展开；关闭用 ✕/收起）。
-// v0.6.27 §3.94：同上，旧窄条按钮已删除，不再清其 on 态。
-$('#tasksBtn').onclick=()=>{
-  activateRailTab('tasks');
-};
+// v2 M2 §3.14「一个状态一个出口」：底部累计统计条 #statusBar 已删除（它的 6 个数字只在运行条摘要
+// + 右栏「本轮运行」/「仪表盘」出现）。缓存命中口径文案 CACHE_HIT_TITLE 仍由仪表盘那行小字消费。
+// v2 M2 §4.5：顶栏「任务」按钮已删除——右栏四标签「任务」（#rtTasks）是唯一入口（能力不丢）。
 $('#tpClose').onclick=()=>{ setRunPanel(false); };
 
+// v2 M2 §4.5：顶栏「路由 · 沙箱」徽标（#envBadge）移入右栏「本轮运行 › 概览 › 会话配置」一行。
+// 信息一个不丢，只是不再占用顶栏（顶栏不再承担运行/环境信息）。
+function setRouteSandbox(j){
+  const el=$('#rpEnv'); if(!el) return;
+  const x=j||{};
+  el.textContent='路由'+(x.routing?'开':'关')+' · 沙箱'+((x.sandbox&&x.sandbox!=='off')?(x.sandboxSupported?x.sandbox:'降级'):'off');
+}
 // v0.6.21（§3.81）：顶栏「我在哪」——工作空间 › 当前会话。数据只取既有 currentWorkspaceName /
 // sessionsCache / currentSession，不新增后端字段。会话列表或工作空间刷新后同步更新。
 function renderCrumb(){
   const w=$('#crumbWs'); if(w) w.textContent=currentWorkspaceName||'工作空间';
   const cur=sessionsCache.find((s)=>s&&s.file===currentSession);
   const c=$('#crumbSession'); if(c) c.textContent=cur?(cur.label||cur.file):(currentSession?String(currentSession).replace(/\.jsonl$/,''):'新对话');
+  const crumb=$('#crumb');
+  if(crumb) crumb.title='当前会话：'+((c&&c.textContent)||'新对话')+'（点击重命名）';
   syncSideNavActive();
 }
 async function refreshSessions(q){
@@ -2727,8 +2743,26 @@ async function refreshSessions(q){
   if(currentSession&&!q) sel.value=currentSession;
   renderCrumb();
 }
-let searchTimer=null;
-$('#sessionSearch').addEventListener('input',e=>{ clearTimeout(searchTimer); searchTimer=setTimeout(()=>refreshSessions(e.target.value.trim()),300); });
+// v2 M2 §4.5：顶栏搜索输入框已删除——搜索并入 ⌘K 面板（#paletteInput），
+// 面板命令表已包含「会话 / 工作空间 / 模型 / 预设 / 权限 / 设置项」全部分组（paletteFilter 过滤）。
+// v2 M2 §4.5：顶栏「会话标题」可点重命名——复用既有 POST /api/session {action:'rename'}（与左栏会话管理同一接口），
+// 不新增后端能力；重命名后 refreshSessions 会同步左栏与 #sessions/⌘K 的会话名。
+async function renameCurrentSession(){
+  if(!currentSession){ renderBanner({ text: '还没有会话可重命名——先发一条消息开始第一轮。' }); return; }
+  const cur=sessionsCache.find((s)=>s&&s.file===currentSession);
+  const t=await uiPrompt('重命名当前会话：', (cur&&(cur.label||cur.file))||String(currentSession).replace(/\.jsonl$/,''));
+  if(!t) return;
+  const rr=await fetch('/api/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'rename',file:currentSession,title:t})});
+  const jj=await rr.json().catch(()=>({error:'重命名请求失败'}));
+  if(jj.ok){ await refreshSessions(); renderBanner({ text: '✓ 会话已重命名为「'+t+'」' }); }
+  else renderBanner({ text: '⚠ 重命名失败：'+(jj.error||'未知原因'), warn: true });
+}
+$('#crumb').onclick=()=>{ renameCurrentSession(); };
+// v2 M2 §4.5 更新入口：Web 端**没有** /api/update 端点（不造"点了没反应"的按钮）——
+// 这里给出当前版本的升级方式；桌面版由外壳在启动时自动检查更新。
+$('#updateBtn').onclick=()=>{
+  uiAlert('检查更新：CLI / Web 端执行 npm i -g mingdao-harness@latest 后重启服务；桌面版在下次启动时自动检查更新。本页不联网检查版本（Web 服务端未提供 /api/update，不造点了没反应的入口）。');
+};
 // 思考模式 / 推理等级（v0.2.8）：与模型选择并列在输入区，按当前模型独立。
 // 仅 reasoning 模型显示该下拉（关/低/高/最高）；切换模型时随 /api/state 的 reasoning 字段刷新。
 // v0.8.1｜应用模式开关的可见性：由 /api/state 的 `appMode`（服务端 cfg.appApi.enabled）决定。
@@ -2742,7 +2776,7 @@ function applyReasoningUI(reasoning){
   const sel=$('#reasoningSel');
   if(!sel) return;
   const supported = Boolean(reasoning && reasoning.supported);
-  sel.style.display = supported ? '' : 'none';
+  sel.hidden = !supported;
   if(!supported) return;
   const effort = reasoning && reasoning.effort ? reasoning.effort : 'high';
   sel.value = ['off','low','high','max'].includes(effort) ? effort : 'high';
@@ -2816,8 +2850,7 @@ async function init(){
     $('#notifyChk').checked=j.notify!==false;
     applyReasoningUI(j.reasoning);
     applyAppModeUI(j.appMode);
-    const env = ('路由'+(j.routing?'开':'关')+' · 沙箱'+((j.sandbox&&j.sandbox!=='off')?(j.sandboxSupported?j.sandbox:'降级'):'off'));
-    $('#envBadge').textContent=env; $('#envBadge').style.display='';
+    setRouteSandbox(j);
     // 首次使用引导：无 API Key 时明确提示去设置（桌面版自动初始化后必走这里）
     if (j.keyReady === false) {
       renderBanner({ text: '🔑 欢迎使用 MingDao Harness！还没有配置 API Key：请点击右上角 ⚙ 设置 →「模型与 API Key」选择模型并填入密钥（DeepSeek 平台申请）后即可对话。' });
@@ -2864,11 +2897,11 @@ function showCfgPanel(name){
 document.querySelectorAll('.cfg-nav-btn').forEach(b=>{ b.onclick=()=>showCfgPanel(b.dataset.panel); });
 /** P1-2：命令面板「打开设置」与深链复用同一入口（可指定分组）。 */
 function openSettingsPanel(panel){
-  $('#cfgModal').style.display='flex';
+  $('#cfgModal').hidden=false;
   showCfgPanel(panel||cfgPanel);
 }
 $('#cfgBtn').onclick=()=>openSettingsPanel(cfgPanel);
-$('#cfgCancel').onclick=()=>{ $('#cfgModal').style.display='none'; };
+$('#cfgCancel').onclick=()=>{ $('#cfgModal').hidden=true; };
 // —— 工作空间头部下拉（⚙ 右侧：切换 / 新建 / 管理） ——
 async function refreshWsSel(){
   const r=await fetch('/api/workspaces',{cache:'no-store'}).catch(()=>null); if(!r) return;
@@ -2915,14 +2948,14 @@ $('#wsSel').addEventListener('change', async e=>{
     return;
   }
   if(v==='__manage__'){
-    $('#cfgModal').style.display='flex'; showCfgPanel('workspace'); refreshWorkspaces();
+    $('#cfgModal').hidden=false; showCfgPanel('workspace'); refreshWorkspaces();
     refreshWsSel();
     return;
   }
   if(v) await applyWorkspaceSwitch(v);
 });
 $('#cfgBtn').addEventListener('click', ()=>{ refreshModelsCfg(); refreshSyncUI(); refreshSyncShares(); refreshSyncConflicts(); refreshSchList(); refreshWorkspaces(); loadMemoryUI(); refreshMcpPresets(); refreshSkillLib(''); });
-$('#schWhen').onchange=e=>{ const v=e.target.value; $('#schAtRow').style.display=v==='at'?'':'none'; $('#schEveryRow').style.display=v==='every'?'':'none'; $('#schAfterRow').style.display=v==='after'?'':'none'; $('#schChainRow').style.display=v==='chain'?'':'none'; };
+$('#schWhen').onchange=e=>{ const v=e.target.value; $('#schAtRow').hidden=v!=='at'; $('#schEveryRow').hidden=v!=='every'; $('#schAfterRow').hidden=v!=='after'; $('#schChainRow').hidden=v!=='chain'; };
 async function refreshSchList(){
   const r=await fetch('/api/schedule',{cache:'no-store'}).catch(()=>null); if(!r) return;
   const j=await r.json(); const list=$('#schList'); list.innerHTML='';
@@ -3135,8 +3168,7 @@ async function reloadModels(){
     runState.modelName=String(j.model||runState.modelName||'');
     const curEntry=modelsCache.find((m)=>m&&(m.id||m.name)===runState.modelName);
     runState.modelLabel=curEntry?String(curEntry.label||curEntry.id||curEntry.name||''):runState.modelName;
-    const env=('路由'+(j.routing?'开':'关')+' · 沙箱'+((j.sandbox&&j.sandbox!=='off')?(j.sandboxSupported?j.sandbox:'降级'):'off'));
-    $('#envBadge').textContent=env; $('#envBadge').style.display='';
+    setRouteSandbox(j);
     if(j.contextBudget){ ctxLimit=Number(j.contextBudget)||ctxLimit; runState.contextTotal=ctxLimit; }
     runState.permissionMode=String(j.permission||'ask'); runState.permissionSource=String(j.permissionSource||'');
     applyReasoningUI(j.reasoning);
@@ -3284,7 +3316,7 @@ async function refreshSyncConflicts(){
     list.appendChild(div);
   }
 }
-$('#cfgSave').onclick=()=>{ const to={}; const ft=Number($('#toFirstToken').value), si=Number($('#toStreamIdle').value), tt=Number($('#toTotal').value); if(ft>0) to.firstTokenMs=Math.round(ft*1000); if(si>0) to.streamIdleMs=Math.round(si*1000); if(tt>0) to.totalMs=Math.round(tt*1000); const payload={sandbox:$('#sbxSel').value, routing:$('#routeChk').checked, contextBudget:Number($('#budgetInput').value), autostart:$('#autoStartChk').checked, notify:$('#notifyChk').checked}; if(Object.keys(to).length) payload.timeout=to; applyConfig(payload); $('#cfgModal').style.display='none'; };
+$('#cfgSave').onclick=()=>{ const to={}; const ft=Number($('#toFirstToken').value), si=Number($('#toStreamIdle').value), tt=Number($('#toTotal').value); if(ft>0) to.firstTokenMs=Math.round(ft*1000); if(si>0) to.streamIdleMs=Math.round(si*1000); if(tt>0) to.totalMs=Math.round(tt*1000); const payload={sandbox:$('#sbxSel').value, routing:$('#routeChk').checked, contextBudget:Number($('#budgetInput').value), autostart:$('#autoStartChk').checked, notify:$('#notifyChk').checked}; if(Object.keys(to).length) payload.timeout=to; applyConfig(payload); $('#cfgModal').hidden=true; };
 async function applyConfig(payload, revertTarget){
   const r=await fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
   const j=await r.json().catch(()=>({error:'请求失败'}));
@@ -3303,7 +3335,7 @@ async function applyConfig(payload, revertTarget){
       revertTarget.value=revertTarget.id==='modelSel'?sj.model:sj.permission;
     }
   }
-  m.style.display=''; setTimeout(()=>{m.style.display='none';},4000);
+  m.hidden=false; setTimeout(()=>{m.hidden=true;},4000);
 }
 $('#modelSel').addEventListener('change', e=>{ runState.modelName=e.target.value; runState.modelLabel=(modelsCache.find((m)=>m&&(m.id||m.name)===e.target.value)||{}).label||e.target.value; applyConfig({model:e.target.value}, e.target); renderSessionSettings(); renderRunPanel(); });
 $('#permSel').addEventListener('change', e=>{ runState.permissionMode=e.target.value; runState.permissionSource='explicit'; applyConfig({permission:e.target.value}, e.target); renderSessionSettings(); renderWorkStatus(); });
@@ -3336,9 +3368,9 @@ input.addEventListener('keydown',e=>{
 input.addEventListener('input',()=>{ input.style.height='44px'; input.style.height=Math.min(input.scrollHeight,200)+'px'; });
 $('#newChat').onclick=()=>{ finalizeCurrentSession(); currentSession=null; chatEl.innerHTML=''; resetTraceState(); renderEmptyState(); renderCrumb(); refreshSessions(); };
 $('#sessMgrBtn').onclick=openSessModal;
-$('#sessClose').onclick=()=>{ $('#sessModal').style.display='none'; };
+$('#sessClose').onclick=()=>{ $('#sessModal').hidden=true; };
 async function openSessModal(){
-  $('#sessModal').style.display='flex';
+  $('#sessModal').hidden=false;
   await refreshSessions(); // 复用同一次分组缓存：打开管理面板不再单独算一遍
   const list=$('#sessList'); list.innerHTML='';
   if(!sessionsCache.length){ list.innerHTML='<div class="u-empty">暂无会话</div>'; return; }

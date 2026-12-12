@@ -34,8 +34,8 @@ M.mutate({
 M.mutate({
   name: '③ 删除 header 的 z-index（面板盖顶栏）',
   file: 'src/web/index.html',
-  from: 'overflow-x:auto;position:relative;z-index:70}',
-  to: 'overflow-x:auto;position:relative}',
+  from: 'overflow:hidden;position:relative;z-index:70}',
+  to: 'overflow:hidden;position:relative}',
   expect: ['header 必须 z-index:70（硬性不变量）'],
   run: SEC,
 });

@@ -105,8 +105,8 @@ M.mutate({
 M.mutate({
   name: '⑩ 设置弹层 #cfgModal 的 id 丢失',
   file: 'src/web/index.html',
-  from: '<div id="cfgModal" class="modal-mask" style="display:none">',
-  to: '<div id="cfgModalOld" class="modal-mask" style="display:none">',
+  from: '<div id="cfgModal" class="modal-mask" hidden>',
+  to: '<div id="cfgModalOld" class="modal-mask" hidden>',
   expect: ['设置入口与 #cfgModal 必须保留'],
   run: SEC,
 });

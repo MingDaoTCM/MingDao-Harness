@@ -23,6 +23,9 @@ import {
   fmtRunCost,
   fmtRunCtx,
   runStripView,
+  runStatusLabel,
+  fmtRunElapsed,
+  runCtxPercent,
   cacheHitView,
   CACHE_HIT_TITLE,
   enqueueMessage,
@@ -408,6 +411,39 @@ function REF_traceRoundView(round) {
   // tooltip 文案是唯一来源：状态栏 title 与仪表盘小字都用它，措辞不得漂移
   eq(CACHE_HIT_TITLE, '命中/总 prompt。新会话首个请求、压缩后首轮、以及端点固定未缓存尾段（约 130~170 token）都会拉低它；16K 上下文实测 99.2%。', 'tooltip 原文逐字固定');
   ok(CACHE_HIT_TITLE.includes('130~170 token') && CACHE_HIT_TITLE.includes('99.2%'), 'tooltip 必须点明固定尾段量级与 16K 实测值');
+}
+
+// ===========================================================================
+// ③b v2 M2 §4.4 运行条：状态标签 / 已用时长 / 上下文百分比（新增纯函数，行为逐一钉死）
+// ===========================================================================
+{
+  // 状态标签：粗档（运行中/等待确认/停止中/已中止/空闲）——阶段细档仍由 runStripView().phase 给。
+  eq(runStatusLabel({ rawPhase: '解码中（收到增量）' }, true, false), '运行中', '生成中 → 运行中');
+  eq(runStatusLabel({ rawPhase: '等待权限确认' }, true, false), '等待确认', '等权限确认 → 等待确认（不是「运行中」）');
+  eq(runStatusLabel({ rawPhase: '执行工具' }, true, true), '停止中…', '停止请求已发出 → 停止中…');
+  eq(runStatusLabel({ rawPhase: '已中止', aborted: true }, false, false), '已中止', '中止后非生成 → 已中止');
+  eq(runStatusLabel({ rawPhase: '空闲', aborted: false }, false, false), '空闲', '正常收尾 → 空闲');
+  eq(runStatusLabel(null, false, false), '空闲', '缺参不抛错（空闲）');
+  eq(runStatusLabel({}, true, false), '运行中', '生成中缺 rawPhase → 运行中（不编造阶段）');
+
+  // 已用时长：<1s 一位小数、<60s 取整秒、≥60s 记 m分s秒；缺值 → —（不编造 0s）
+  eq(fmtRunElapsed(0), '0.0s', '0ms → 0.0s');
+  eq(fmtRunElapsed(960), '1.0s', '960ms → 1.0s');
+  eq(fmtRunElapsed(12000), '12s', '12s');
+  eq(fmtRunElapsed(72000), '1m12s', '72s → 1m12s');
+  eq(fmtRunElapsed(600000), '10m00s', '10min → 10m00s（秒位补零）');
+  eq(fmtRunElapsed(null), '—', 'null → —');
+  eq(fmtRunElapsed(undefined), '—', 'undefined → —');
+  eq(fmtRunElapsed('abc'), '—', '非法值 → —');
+  eq(fmtRunElapsed(-5), '—', '负数 → —');
+
+  // 上下文百分比：有上限才给整数 0–100；无上限 → null（运行条显示 —）
+  eq(runCtxPercent({ contextUsed: 79000, contextTotal: 128000 }), 62, '79K/128K → 62%');
+  eq(runCtxPercent({ contextUsed: 0, contextTotal: 128000 }), 0, '0 用量 → 0%');
+  eq(runCtxPercent({ contextUsed: 999999, contextTotal: 128000 }), 100, '超过上限夹到 100');
+  eq(runCtxPercent({ contextUsed: 500 }), null, '无上限 → null（不能算出假百分比）');
+  eq(runCtxPercent({}), null, '缺参 → null');
+  eq(runCtxPercent({ contextUsed: -10, contextTotal: 128000 }), 0, '负数用量按 0');
 }
 
 // ===========================================================================

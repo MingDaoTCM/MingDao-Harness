@@ -167,6 +167,54 @@ export function runStripView(st, isGenerating) {
 }
 
 /**
+ * 运行条的状态标签（v2 M2 §4.4）：● 状态 · 阶段 · 已用时长 · 本轮费用 · 上下文 62% · [停止]
+ *
+ * 「状态」是**粗档**（运行中 / 等待确认 / 停止中 / 已中止 / 空闲），阶段是 runStripView().phase 的细档。
+ * 单独成函数的原因：状态标签要能被行为测试钉死（纯计算，不读 DOM、不读时钟）。
+ *
+ * @param {{rawPhase?: unknown, aborted?: boolean}} [st] 同一份 runState（与状态条六字段同源）
+ * @param {boolean} [isGenerating] 本轮是否在途
+ * @param {boolean} [stopping] 停止请求已发出但流未收尾
+ * @returns {string}
+ */
+export function runStatusLabel(st, isGenerating, stopping) {
+  if (stopping) return '停止中…';
+  const s = st || {};
+  if (isGenerating) return String(s.rawPhase || '') === '等待权限确认' ? '等待确认' : '运行中';
+  return s.aborted ? '已中止' : '空闲';
+}
+
+/**
+ * 已用时长的显示文案（v2 M2 §4.4）：<1s 用 0.1s 精度，<1min 用秒，其余 m分s 秒。
+ *
+ * @param {unknown} ms 毫秒；非有限值/负数返回 —（不编造 0s）
+ * @returns {string}
+ */
+export function fmtRunElapsed(ms) {
+  if (ms == null || ms === '') return '—';
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n < 0) return '—';
+  if (n < 1000) return (n / 1000).toFixed(1) + 's';
+  const total = Math.round(n / 1000);
+  if (total < 60) return total + 's';
+  return Math.floor(total / 60) + 'm' + String(total % 60).padStart(2, '0') + 's';
+}
+
+/**
+ * 上下文占用百分比（运行条上的「上下文 62%」）：没有 total 时返回 null（显示 —）。
+ *
+ * @param {{contextUsed?: unknown, contextTotal?: unknown}} [st]
+ * @returns {number|null} 0–100 的整数
+ */
+export function runCtxPercent(st) {
+  const s = st || {};
+  const total = Number(s.contextTotal) || 0;
+  if (!total) return null;
+  const used = Math.max(0, Number(s.contextUsed) || 0);
+  return Math.max(0, Math.min(100, Math.round((used / total) * 100)));
+}
+
+/**
  * 缓存命中口径的**唯一**说明文案：底部状态栏该段的 tooltip 与省钱仪表盘那行小字共用它。
  *
  * 为什么要写这么长一句：命中率 = hit/(hit+miss)，分母是**总 prompt**——

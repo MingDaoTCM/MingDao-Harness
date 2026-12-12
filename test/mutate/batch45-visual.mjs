@@ -44,54 +44,53 @@ M.mutate({
   run: SEC,
 });
 
-// ④ 顶栏容器不能横向滚动：overflow-x:auto → visible（1000px 下整条顶栏溢出又回来）
+// ④ 顶栏图标组不再推到最右：justify-content 改 flex-start（右半区控件贴到标题后面，顶栏节奏塌掉）
 M.mutate({
-  name: '④ .hdr-right 不再 overflow-x:auto',
+  name: '④ .hdr-right 不再把图标组推到最右（justify-content:flex-start）',
   file: 'src/web/index.html',
-  from: 'header .hdr-right{display:flex;align-items:center;gap:var(--sp-2);flex:1 1 auto;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;scrollbar-color:var(--border) transparent}',
-  to: 'header .hdr-right{display:flex;align-items:center;gap:var(--sp-2);flex:1 1 auto;min-width:0;overflow-x:visible;overflow-y:hidden;scrollbar-width:thin;scrollbar-color:var(--border) transparent}',
-  expect: ['.hdr-right 必须 overflow-x:auto'],
+  from: ';justify-content:flex-end;overflow:hidden}',
+  to: ';justify-content:flex-start;overflow:hidden}',
+  expect: ['.hdr-right 必须把图标组推到最右'],
   run: SEC,
 });
 
-// ⑤ flex 子项不能收缩：min-width:0 → auto（容器拒绝小于内容宽度，仍把顶栏撑爆）
+// ⑤ flex 子项不能收缩：min-width:0 → auto（容器拒绝小于内容宽度，长会话名仍把顶栏撑爆）
 M.mutate({
   name: '⑤ .hdr-right 的 min-width:0 被改回 auto',
   file: 'src/web/index.html',
-  from: ';min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;scrollbar-color:var(--border) transparent}',
-  to: ';min-width:auto;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;scrollbar-color:var(--border) transparent}',
+  from: ';flex:1 1 auto;min-width:0;justify-content:flex-end;overflow:hidden}',
+  to: ';flex:1 1 auto;min-width:auto;justify-content:flex-end;overflow:hidden}',
   expect: ['.hdr-right 必须 min-width:0'],
   run: SEC,
 });
 
-// ⑥ 诊断徽标不让位：≤1100px 仍占 111px，历史会话又被挤出可视区
+// ⑥ 会话标题不收窄：≤1100px 仍按 340px 占位，右侧图标组被挤出视口
 M.mutate({
-  name: '⑥ ≤1100px 不再隐藏 #envBadge',
+  name: '⑥ ≤1100px 不再收窄会话标题（#crumb 去掉 220px 上限）',
   file: 'src/web/index.html',
-  from: '  #envBadge{display:none!important}\n  #wsSel{max-width:120px}',
-  to: '  #wsSel{max-width:120px}',
-  expect: ['≤1100px 必须隐藏低频诊断徽标 #envBadge'],
+  from: '  #crumb{max-width:220px}\n',
+  to: '',
+  expect: ['会话标题必须收到 220px'],
   run: SEC,
 });
 
-// ⑦ 历史会话移出可滚动容器：仍在顶栏，但不参与 .hdr-right 的横向滚动。
-//    v0.6.27 §3.94 起 #sessions 带 hidden（与左栏重复、计划下一轮移除），锚点同步。
+// ⑦ 历史会话移出 .hdr-right：顶栏右半区的 hidden 兼容节点集合不再齐全。
 M.mutate({
   name: '⑦ 历史会话 #sessions 被移出 .hdr-right',
   file: 'src/web/index.html',
-  from: '    <select id="sessions" title="历史会话" hidden><option value="">历史会话</option></select>\n    <button id="tasksBtn" title="任务面板">任务</button>',
-  to: '    <button id="tasksBtn" title="任务面板">任务</button>',
-  expect: ['#sessions 必须在 .hdr-right 容器内'],
+  from: '    <select id="sessions" title="历史会话" hidden><option value="">历史会话</option></select>\n',
+  to: '',
+  expect: ['#sessions 必须保留在 .hdr-right 内'],
   run: SEC,
 });
 
-// ⑦b crumb 不限宽：会话名一长，右半区被挤回 1000px 视口外
+// ⑦b crumb 不限宽：会话名一长，右侧图标组被挤回视口外
 M.mutate({
-  name: '⑦b #crumb 不再限宽 120px（长会话名把历史会话挤出视口）',
+  name: '⑦b #crumb 不再限宽 340px（长会话名把右侧图标组挤出视口）',
   file: 'src/web/index.html',
-  from: '#crumb{max-width:120px}',
-  to: '#crumb{max-width:180px}',
-  expect: ['#crumb 必须限宽 120px'],
+  from: '#crumb{display:inline-flex;align-items:center;gap:var(--sp-1);min-width:0;max-width:340px;',
+  to: '#crumb{display:inline-flex;align-items:center;gap:var(--sp-1);min-width:0;max-width:640px;',
+  expect: ['#crumb 必须限宽 340px'],
   run: SEC,
 });
 

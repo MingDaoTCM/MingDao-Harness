@@ -13792,7 +13792,7 @@ process.exit(0);
       $('#wsAdd').onclick();
       await tick();
       assert.equal(calls.native, 0, '没有桌面桥时不得调用原生选择器');
-      assert.equal($('#dirModal').style.display, 'flex', '无桌面桥必须回退到内置目录弹窗（#dirModal 可见）');
+      assert.equal($('#dirModal').hidden, false, '无桌面桥必须回退到内置目录弹窗（#dirModal 可见，v2 M2 起用 hidden 属性而不是行内 display）');
       $('#dirPickNone').onclick(); // 「不指定（当前目录）」
       await tick();
       assert.equal(calls.posts.length, 1, '「不指定（当前目录）」仍必须完成登记（语义不能丢）');
@@ -16180,14 +16180,28 @@ process.exit(0);
 
   // —— ① 状态条六字段：桩 progress 事件下阶段/首帧/吞吐/上下文/工具数（含 0 次显式文案）/费用 ——
   {
+    // v2 M2 §4.4：运行条 = 「● 状态 · 阶段 · 已用时长 · 本轮费用 · 上下文 62% · [停止]」五个信息位。
+    // 首帧/吞吐/工具步数从底栏移入右栏「本轮运行」（data-rk 六项由 §151/§162 继续钉住）。
     const D = [...htmlSrc148.matchAll(/data-k="([a-z]+)"/g)].map((m) => m[1]);
     assert.deepEqual(
       D.sort(),
-      ['cost', 'ctx', 'phase', 'tools', 'tps', 'ttft'].sort(),
-      `常驻状态条必须且只能有六个字段（phase/ttft/tps/ctx/tools/cost），实际：${D.join(',') || '(无)'}`
+      ['cost', 'ctx', 'elapsed', 'phase', 'state'].sort(),
+      `运行条必须且只能有五个信息位（state/phase/elapsed/cost/ctx），实际：${D.join(',') || '(无)'}`
     );
     assert.ok(/id="runStrip"/.test(htmlSrc148) && /role="status"/.test(htmlSrc148) && /aria-live="polite"/.test(htmlSrc148),
-      '状态条必须是常驻的 role=status / aria-live=polite 容器（#runStrip）');
+      '运行条必须是 role=status / aria-live=polite 容器（#runStrip）');
+    // 运行条在对话列顶部（<main> 内、#chat 之前）且 sticky：这是「唯一状态出口」的位置约束。
+    const iMain148 = htmlSrc148.indexOf('<main>');
+    const iStrip148 = htmlSrc148.indexOf('id="runStrip"');
+    const iChat148 = htmlSrc148.indexOf('<div id="chat"></div>');
+    assert.ok(iMain148 >= 0 && iStrip148 > iMain148 && iChat148 > iStrip148,
+      '运行条必须在 <main> 内、#chat 之前（对话列顶部 sticky 单行）');
+    assert.ok(/#runStrip\{position:sticky;top:0;/.test(htmlSrc148), '运行条必须 position:sticky;top:0（滚动时常驻）');
+    assert.ok(/id="rsStop"/.test(htmlSrc148) && /class="rs-stop"/.test(htmlSrc148), '运行条必须带「■ 停止」（唯一状态出口的止损位）');
+    // 旧的底栏 6 指标与 hint 文案必须真的删掉（不是藏起来）
+    assert.ok(!/id="statusBar"/.test(htmlSrc148), '底部累计状态条 #statusBar 必须已删除（一个状态一个出口：运行条 + 右栏）');
+    assert.ok(!/id="hint"/.test(htmlSrc148) && !/id="hintText"/.test(htmlSrc148), '输入区第三行 #hint 文案必须已删除（快捷键提示移到 placeholder 与 ⌘/ 面板）');
+    assert.ok(!/\$\('#statusBar'\)|\$\('#hintText'\)/.test(appSrc148), 'app.js 不得再引用已删除的 #statusBar / #hintText');
     assert.ok(!/\$\('#workStatus'\)/.test(appSrc148), '旧的 #workStatus 挂载点必须已收口到 #runStrip（不得两处各渲染一份）');
     const run = vm148;
     const st = { rawPhase: '发请求（等首帧）', aborted: false, ttftMs: null, tokensPerSec: null, toolCalls: 0, contentChars: 0, contextUsed: 0, contextTotal: 128000, contextApprox: true, cost: '' };
@@ -17027,8 +17041,9 @@ return { traceRoundView, toolStepView, traceSummaryText, traceRoundData, mergeSu
 
   // —— ⑥ 不回归：P0 状态条六项 / 错误折叠卡 / 内联权限确认 / ⌘K / 快捷键 / 会话设置 / 空态 / 主题 / 断点 ——
   {
+    // v2 M2 §4.4：运行条五个信息位（state/phase/elapsed/cost/ctx）；六项明细在右栏 #runPanel（data-rk 由本节④钉住）。
     const keys = [...htmlSrc151.matchAll(/data-k="([a-z]+)"/g)].map((m) => m[1]).sort();
-    assert.deepEqual(keys, ['cost', 'ctx', 'phase', 'tools', 'tps', 'ttft'], 'P0 运行状态条六字段不得被轨迹收纳挤掉');
+    assert.deepEqual(keys, ['cost', 'ctx', 'elapsed', 'phase', 'state'], 'P0 运行条五信息位不得被轨迹收纳挤掉');
     const rks = [...htmlSrc151.matchAll(/data-rk="([a-z]+)"/g)].map((m) => m[1]).sort();
     assert.deepEqual(rks, ['cost', 'ctx', 'phase', 'tools', 'tps', 'ttft'], '右栏本轮数据六项不得被新增两块挤掉');
     {
@@ -17081,21 +17096,32 @@ return { traceRoundView, toolStepView, traceSummaryText, traceRoundData, mergeSu
   })();
   const line153 = (needle) => appSrc153.split('\n').find((l) => l.startsWith(needle));
 
-  // —— ① 顶栏：既有入口一个不许少（每个都要有真实处理器，不能只剩 id） ——
+  // —— ① 顶栏：v2 M2 §4.5 瘦身后只剩 6 组入口，每个都要有真实处理器（不能只剩 id） ——
+  // 可见：Logo / 工作空间 / 会话标题 / ⌘K / 设置 / 主题·更新；历史会话·会话管理·新对话降级为 hidden 兼容节点。
   {
     const entries = [
       ['wsSel', '工作空间', /\$\('#wsSel'\)\.addEventListener\('change'/],
-      ['sessions', '历史会话', /\$\('#sessions'\)\.onchange=/],
-      ['sessMgrBtn', '会话管理', /\$\('#sessMgrBtn'\)\.onclick=openSessModal/],
-      ['tasksBtn', '任务面板', /\$\('#tasksBtn'\)\.onclick=/],
-      ['newChat', '新对话', /\$\('#newChat'\)\.onclick=/],
+      ['sessions', '历史会话（hidden 兼容）', /\$\('#sessions'\)\.onchange=/],
+      ['sessMgrBtn', '会话管理（hidden 兼容）', /\$\('#sessMgrBtn'\)\.onclick=openSessModal/],
+      ['newChat', '新对话（hidden 兼容）', /\$\('#newChat'\)\.onclick=/],
       ['themeBtn', '明暗主题', /const btn = \$\('#themeBtn'\);[\s\S]{0,80}if \(btn\) btn\.onclick =/],
-      ['costBadge', '费用仪表盘', /\$\('#costBadge'\)\.onclick=/],
+      ['paletteBtn', '⌘K 命令面板', /\$\('#paletteBtn'\)\.onclick = \(\) => openPalette\(\);/],
+      ['cfgBtn', '设置', /\$\('#cfgBtn'\)\.onclick=\(\)=>openSettingsPanel\(/],
+      ['updateBtn', '更新', /\$\('#updateBtn'\)\.onclick=/],
+      ['crumb', '会话标题（可点重命名）', /\$\('#crumb'\)\.onclick=\(\)=>\{ renameCurrentSession\(\); \}/],
     ];
     for (const [id, label, re] of entries) {
       assert.ok(new RegExp(`id="${id}"`).test(header153), `顶栏必须保留${label}入口 #${id}（不得重演 v0.6.19 的按钮失灵）`);
       assert.ok(re.test(appSrc153), `顶栏${label}入口 #${id} 必须仍绑定处理器（不能只剩一个点不动的 id）`);
     }
+    // 瘦身删掉的可见入口：费用/任务/搜索框/运行 chip/路由沙箱徽标必须有替代出口（能力不丢）
+    for (const id of ['costBadge', 'tasksBtn', 'sessionSearch', 'runChip', 'envBadge']) {
+      assert.ok(!new RegExp(`id="${id}"`).test(header153), `顶栏可见入口 #${id} 必须已移出/删除（v2 M2 §4.5 瘦身）`);
+    }
+    assert.ok(/id="rpCostBadge"/.test(htmlSrc153), '费用入口必须迁到右栏「本轮运行」卡片（#rpCostBadge）');
+    assert.ok(/id="rpEnv"/.test(htmlSrc153), '路由/沙箱信息必须迁到右栏「本轮运行 › 概览 › 会话配置」（#rpEnv）');
+    assert.ok(/id="rtTasks"[^>]*role="tab"/.test(htmlSrc153), '「任务」入口必须是右栏标签 #rtTasks');
+    assert.ok(/placeholder="搜索会话、工作空间、模型、预设、权限、设置项…"/.test(htmlSrc153), '会话搜索并入 ⌘K 面板（#paletteInput 的 placeholder 覆盖会话/工作空间/模型/预设/权限/设置）');
     for (const id of ['modelSel', 'presetSel', 'permSel']) {
       assert.ok(!new RegExp(`id="${id}"`).test(header153), `顶栏不得再出现 #${id}——模型/预设/权限只在 #sessSheet 里改`);
     }
@@ -17176,7 +17202,13 @@ return { traceRoundView, toolStepView, traceSummaryText, traceRoundData, mergeSu
     assert.equal(n2['#crumbSession'].textContent, '新对话', '没有当前会话时 crumb 必须回退「新对话」');
     assert.equal(crumbSync153, 2, 'renderCrumb 每次都必须同步左栏当前会话高亮（syncSideNavActive）');
     assert.ok(/id="crumbWs"/.test(header153) && /id="crumbSession"/.test(header153), 'crumb 必须真的在顶栏里');
-    const rsSrc = appSrc153.slice(appSrc153.indexOf('async function refreshSessions(q){'), appSrc153.indexOf('let searchTimer=null;'));
+    // v2 M2：顶栏搜索框删除后 `let searchTimer=null;` 这个旧锚点不复存在（旧切片会落到 -1 →
+    // slice 到文件末尾，守卫变成「全文件里找得到 renderCrumb()」的假绿）；改用稳定锚点 + 切片非空前置。
+    const iRefresh = appSrc153.indexOf('async function refreshSessions(q){');
+    const iRefreshEnd = appSrc153.indexOf('\n}\n', iRefresh);
+    assert.ok(iRefresh >= 0 && iRefreshEnd > iRefresh, '（前置）refreshSessions 必须可完整切出');
+    const rsSrc = appSrc153.slice(iRefresh, iRefreshEnd);
+    assert.ok(rsSrc.length > 100 && !/think mode/i.test(rsSrc), '（前置）refreshSessions 切片必须只含该函数体');
     assert.ok(/renderCrumb\(\);/.test(rsSrc), 'refreshSessions 后必须刷新 crumb（切会话/新对话/删除后同步）');
     const rwSrc = appSrc153.slice(appSrc153.indexOf('async function refreshWsSel(){'), appSrc153.indexOf('/** 命令面板与顶栏下拉共用的工作空间切换'));
     assert.ok(/renderCrumb\(\);/.test(rwSrc), 'refreshWsSel 后必须刷新 crumb（切工作空间后同步）');
@@ -17247,8 +17279,8 @@ return { traceRoundView, toolStepView, traceSummaryText, traceRoundData, mergeSu
   {
     const tabSrc154 = slice154("const RAIL_TABS = ['trace', 'sub', 'tasks', 'dash'];", 'let responsiveInitialized = false;');
     const bindSrc154 = slice154('for (const key of RAIL_TABS) {\n  const btn = $(RAIL_TAB_BUTTONS[key]);', "setRailTab('trace');");
-    const tasksBtnSrc154 = slice154("$('#tasksBtn').onclick=", "$('#tpClose').onclick=");
-    const costBtnSrc154 = slice154("$('#costBadge').onclick=", "$('#dashClose').onclick=");
+    // v2 M2 §4.5：顶栏「任务」按钮已删除（入口 = 右栏 #rtTasks 标签）；费用徽标迁到右栏 #rpCostBadge。
+    const costBtnSrc154 = slice154("const rpCostBadgeEl=$('#rpCostBadge');", "$('#dashClose').onclick=()=>{ setRunPanel(false); };");
     assert.ok(!/innerHTML|replaceChildren|removeChild|appendChild/.test(tabSrc154),
       '标签切换不得销毁/重建节点（只能改 display 与 aria/class）');
 
@@ -17268,12 +17300,12 @@ return { traceRoundView, toolStepView, traceSummaryText, traceRoundData, mergeSu
       return node;
     }
     const els154 = {};
-    for (const id of ['#tabTrace', '#tabSub', '#tabTasks', '#tabDash', '#rtTrace', '#rtSub', '#rtTasks', '#rtDash', '#tasksPanel', '#dashPanel', '#tasksBtn', '#costBadge', '#trajRailBtn', '#subRailBtn']) {
+    for (const id of ['#tabTrace', '#tabSub', '#tabTasks', '#tabDash', '#rtTrace', '#rtSub', '#rtTasks', '#rtDash', '#tasksPanel', '#dashPanel', '#rpCostBadge', '#dashClose', '#trajRailBtn', '#subRailBtn']) {
       els154[id] = mkNode154(id);
     }
     const openCalls = [];
     let tasksRefresh = 0, dashRefresh = 0;
-    const wrapper154 = 'let runPanelOpen = false;\n' + tabSrc154 + '\n' + bindSrc154 + '\n' + tasksBtnSrc154 + '\n' + costBtnSrc154 + '\n' +
+    const wrapper154 = 'let runPanelOpen = false;\n' + tabSrc154 + '\n' + bindSrc154 + '\n' + costBtnSrc154 + '\n' +
       'return { railTabDisplay, setRailTab, activateRailTab, getActive: () => activeRailTab, setOpen: (v) => { runPanelOpen = Boolean(v); } };';
     const W154 = new Function('$', 'setRunPanel', 'updateTasksPanel', 'refreshCostBadge', wrapper154)(
       (sel) => els154[sel] || null,
@@ -17291,44 +17323,39 @@ return { traceRoundView, toolStepView, traceSummaryText, traceRoundData, mergeSu
 
     W154.setRailTab('trace');
     assert.equal(W154.getActive(), 'trace', '默认标签必须是轨迹');
-    assert.equal(els154['#tabTrace'].style.display, 'flex', '默认标签页必须可见');
+    // v2 M2（M1 遗留）：显隐统一切 hidden 属性（不再写行内 style.display），CSS 用 [hidden] 收口。
+    assert.equal(els154['#tabTrace'].hidden, false, '默认标签页必须可见（hidden=false）');
     for (const id of ['#tabSub', '#tabTasks', '#tabDash']) {
-      assert.equal(els154[id].style.display, 'none', `未选中的 ${id} 必须隐藏（只切 display，不销毁节点）`);
+      assert.equal(els154[id].hidden, true, `未选中的 ${id} 必须 hidden（只切 hidden，不销毁节点）`);
     }
 
     // 点「任务」标签：对应 panel 可见、其余隐藏；任务列表仍由既有 updateTasksPanel 刷新
+    openCalls.length = 0;
     els154['#rtTasks'].onclick();
     assert.equal(W154.getActive(), 'tasks', '点「任务」标签必须把 activeTab 切成任务');
-    assert.equal(els154['#tabTasks'].style.display, 'flex', '点「任务」标签后任务标签页必须可见');
-    assert.equal(els154['#tasksPanel'].style.display, 'flex', '任务标签页里的 #tasksPanel 必须显示');
-    assert.equal(els154['#tabTrace'].style.display, 'none', '切到任务后轨迹标签页必须隐藏');
-    assert.equal(els154['#dashPanel'].style.display, 'none', '切到任务后仪表盘必须隐藏');
+    assert.deepEqual(openCalls, [true], '点右栏「任务」标签必须同时展开右栏');
+    assert.equal(els154['#tabTasks'].hidden, false, '点「任务」标签后任务标签页必须可见');
+    assert.equal(els154['#tasksPanel'].hidden, false, '任务标签页里的 #tasksPanel 必须显示');
+    assert.equal(els154['#tabTrace'].hidden, true, '切到任务后轨迹标签页必须隐藏');
+    assert.equal(els154['#dashPanel'].hidden, true, '切到任务后仪表盘必须隐藏');
     assert.equal(els154['#rtTasks'].attrs['aria-selected'], 'true', '选中的标签必须 aria-selected=true');
     assert.equal(els154['#rtTrace'].attrs['aria-selected'], 'false', '未选中的标签必须 aria-selected=false');
     assert.ok(tasksRefresh > 0, '任务标签必须仍调用既有 updateTasksPanel()');
 
     // 点「仪表盘」标签：KPI 容器显示；仍由既有 refreshCostBadge → renderDashboard 刷新
     els154['#rtDash'].onclick();
-    assert.equal(els154['#tabDash'].style.display, 'flex', '点「仪表盘」标签后仪表盘标签页必须可见');
-    assert.equal(els154['#dashPanel'].style.display, 'flex', '仪表盘标签页里的 #dashPanel 必须显示');
-    assert.equal(els154['#tabTasks'].style.display, 'none', '切到仪表盘后任务标签页必须隐藏');
+    assert.equal(els154['#tabDash'].hidden, false, '点「仪表盘」标签后仪表盘标签页必须可见');
+    assert.equal(els154['#dashPanel'].hidden, false, '仪表盘标签页里的 #dashPanel 必须显示');
+    assert.equal(els154['#tabTasks'].hidden, true, '切到仪表盘后任务标签页必须隐藏');
     assert.ok(dashRefresh > 0, '仪表盘标签必须仍调用既有 refreshCostBadge()');
 
-    // ③ 顶栏「任务」：宽屏右栏开着、当前在轨迹 → 切到任务并保持显示
-    W154.setRailTab('trace');
-    openCalls.length = 0;
-    W154.setOpen(true);
-    els154['#tasksBtn'].onclick();
-    assert.equal(W154.getActive(), 'tasks', '点顶栏「任务」必须切到任务标签（不能只是开一个空面板）');
-    assert.deepEqual(openCalls, [true], '点顶栏「任务」必须显示右栏');
-
-    // ④ 右栏收起时点任务按钮 → 右栏打开（且仍切到任务）
+    // ③ 费用入口（右栏卡片 #rpCostBadge）：切到「仪表盘」并展开右栏（顶栏费用徽标删除后能力不丢）
     W154.setRailTab('trace');
     W154.setOpen(false);
     openCalls.length = 0;
-    els154['#tasksBtn'].onclick();
-    assert.deepEqual(openCalls, [true], '右栏收起时点任务按钮必须展开右栏');
-    assert.equal(W154.getActive(), 'tasks', '右栏收起时点任务按钮必须同时切到任务标签');
+    els154['#rpCostBadge'].onclick();
+    assert.equal(W154.getActive(), 'dash', '右栏费用卡必须切到仪表盘标签');
+    assert.deepEqual(openCalls, [true], '右栏收起时点费用卡必须展开右栏');
   }
 
   // —— ② 四个面板与关键子节点仍在 DOM、id 不变，且确实搬进了 #runPanel 对应标签页 ——
@@ -17376,10 +17403,10 @@ return { traceRoundView, toolStepView, traceSummaryText, traceRoundData, mergeSu
     const rks154 = [...runPanel154.matchAll(/data-rk="([a-z]+)"/g)].map((m) => m[1]).sort();
     assert.deepEqual(rks154, ['cost', 'ctx', 'phase', 'tools', 'tps', 'ttft'],
       '右栏顶部状态条六项（阶段/首帧/吞吐/工具数/上下文/费用）必须仍在，不得被标签挤掉');
-    assert.ok(/id="tabTrace"[^>]*>/.test(runPanel154) && !/id="tabTrace"[^>]*style="display:none"/.test(runPanel154),
-      '默认标签页（轨迹）不得默认 display:none');
+    assert.ok(/id="tabTrace"[^>]*>/.test(runPanel154) && !/id="tabTrace"[^>]*\shidden/.test(runPanel154),
+      '默认标签页（轨迹）不得默认 hidden');
     for (const id of ['tabSub', 'tabTasks', 'tabDash']) {
-      assert.ok(new RegExp(`id="${id}"[^>]*style="display:none"`).test(runPanel154), `${id} 默认必须隐藏（默认标签是轨迹）`);
+      assert.ok(new RegExp(`id="${id}"[^>]*\\shidden(?=[\\s>])`).test(runPanel154), `${id} 默认必须 hidden（默认标签是轨迹；M2 起用 hidden 属性而不是行内 display）`);
     }
     assert.ok(/let activeRailTab = 'trace';/.test(appSrc154), 'activeRailTab 默认值必须是轨迹');
     assert.ok(!/body\.classList\.toggle\('tasks-open'/.test(appSrc154) && !/body\.classList\.toggle\('dash-open'/.test(appSrc154),
@@ -17388,10 +17415,8 @@ return { traceRoundView, toolStepView, traceSummaryText, traceRoundData, mergeSu
 
   // —— ③/④ 已由上面的桩 DOM 覆盖；这里守住源码接线：两个入口都走 activateRailTab ——
   {
-    assert.ok(/\$\('#tasksBtn'\)\.onclick=\(\)=>\{[\s\S]{0,240}activateRailTab\('tasks'\);/.test(appSrc154),
-      '顶栏「任务」必须走 activateRailTab(tasks)（切标签 + 开右栏）');
-    assert.ok(/\$\('#costBadge'\)\.onclick=\(\)=>\{[\s\S]{0,240}activateRailTab\('dash'\);/.test(appSrc154),
-      '顶栏费用徽标必须走 activateRailTab(dash)（切标签 + 开右栏）');
+    assert.ok(/if\(rpCostBadgeEl\) rpCostBadgeEl\.onclick=\(\)=>\{[\s\S]{0,160}activateRailTab\('dash'\);/.test(appSrc154),
+      '右栏费用卡 #rpCostBadge 必须走 activateRailTab(dash)（切标签 + 开右栏；顶栏徽标已删除，能力不丢）');
     assert.ok(/function activateRailTab\(tab\) \{\n  setRunPanel\(true\);\n  return setRailTab\(tab\);\n\}/.test(appSrc154),
       'activateRailTab 必须先 setRunPanel(true) 再 setRailTab（右栏收起时也能打开）');
   }
@@ -17410,8 +17435,8 @@ return { traceRoundView, toolStepView, traceSummaryText, traceRoundData, mergeSu
     for (const id of ['kpiToday', 'kpiRate', 'kpiSaved', 'kpiTurns', 'trendChart', 'dashModels', 'dashTools', 'dashRecent']) {
       assert.ok(new RegExp(`\\$\\('#${id}'\\)`).test(rd154), `renderDashboard 必须仍写 #${id}`);
     }
-    assert.ok(/if\(\$\('#dashPanel'\)\.style\.display==='flex'\) renderDashboard\(j\);/.test(appSrc154),
-      '省钱仪表盘仍必须调用既有 renderDashboard(j)（不得只搬 DOM 不接数据）');
+    assert.ok(/if\(!\$\('#dashPanel'\)\.hidden\) renderDashboard\(j\);/.test(appSrc154),
+      '省钱仪表盘仍必须调用既有 renderDashboard(j)（不得只搬 DOM 不接数据；M2 起可见性判据是 hidden 属性）');
     assert.ok(/if \(activeRailTab === 'dash' && typeof refreshCostBadge === 'function'\) refreshCostBadge\(\);/.test(appSrc154),
       '仪表盘标签必须仍调用既有 refreshCostBadge()');
 
@@ -17502,7 +17527,8 @@ return { traceRoundView, toolStepView, traceSummaryText, traceRoundData, mergeSu
     for (const sel of [
       '.rp-foot .grow', '.ss-src', '.ss-field .ss-scope', '.tp-item .tp-meta', '.sb-item .sb-meta',
       '.tr-sub-meta', '.tr-sub-stats', '.tr-round-no', '.tl-row .tl-dur', '.tl-out-meta',
-      '.empty-step .es-main span', '#emptyState .es-lead', '.tr-empty', '#statusBar', '#hint',
+      '.empty-step .es-main span', '#emptyState .es-lead', '.tr-empty',
+      // v2 M2：#statusBar / #hint 已删除，对比度分组不再点名它们（点名的选择器必须真存在）。
       '.rp-kv .rp-src', '.banner:not(.banner-warn)',
     ]) {
       assert.ok(group155.includes(sel), `承载信息的次要文本必须点名 ${sel}`);
@@ -17514,7 +17540,7 @@ return { traceRoundView, toolStepView, traceSummaryText, traceRoundData, mergeSu
       '不得用裸 .banner 选择器覆盖 .banner-warn 的警告色');
   }
 
-  // —— ② 顶栏 1000px：右半区收进 .hdr-right（可横向滚动 + min-width:0），并含历史会话/搜索/费用 ——
+  // —— ② 顶栏 1000px：v2 M2 瘦身后右半区只剩 ⌘K / 设置 / 主题 / 更新；历史会话等降级为 hidden 兼容节点 ——
   {
     const hStart = htmlSrc155.indexOf('<header>');
     const hEnd = htmlSrc155.indexOf('</header>', hStart);
@@ -17525,27 +17551,34 @@ return { traceRoundView, toolStepView, traceSummaryText, traceRoundData, mergeSu
     const rightEnd = header155.lastIndexOf('</div>');
     assert.ok(rightEnd > iRight, '（前置）.hdr-right 必须闭合');
     const right155 = header155.slice(iRight, rightEnd);
-    for (const id of ['sessionSearch', 'sessions', 'costBadge', 'tasksBtn', 'sessMgrBtn', 'newChat']) {
-      assert.ok(new RegExp(`id="${id}"`).test(right155), `#${id} 必须在 .hdr-right 容器内（否则 1000px 仍会被整条顶栏裁掉）`);
+    for (const id of ['paletteBtn', 'cfgBtn', 'themeBtn', 'updateBtn']) {
+      assert.ok(new RegExp(`id="${id}"`).test(right155), `#${id} 必须在 .hdr-right 容器内（右侧图标组对齐设计稿）`);
+    }
+    // 历史会话/会话管理/新对话：仍是 hidden 兼容节点（DOM 在、处理器在），just 不再可见。
+    for (const id of ['sessions', 'sessMgrBtn', 'newChat']) {
+      assert.ok(new RegExp(`id="${id}"`).test(right155), `#${id} 必须保留在 .hdr-right 内（hidden 兼容节点，能力不丢）`);
     }
     assert.ok(/<select id="sessions"[^>]*>[\s\S]{0,120}历史会话/.test(right155), '「历史会话」文本必须在 .hdr-right 的 #sessions 里');
-    assert.ok(/header\{[^}]*overflow-x:auto/.test(htmlSrc155), 'header 自身仍保留 overflow-x:auto（兜底）');
+    // 搜索框移入 ⌘K 面板：顶栏不得再有输入框（否则 1000px 仍会被挤）
+    assert.ok(!/id="sessionSearch"/.test(header155), '顶栏搜索输入框必须已删除（搜索并入 ⌘K 面板）');
+    assert.ok(!/id="costBadge"/.test(header155) && !/id="tasksBtn"/.test(header155) && !/id="envBadge"/.test(header155),
+      '顶栏不得再有费用徽标 / 任务按钮 / 路由沙箱徽标（移入右栏）');
 
     const rightCss = rule155('header .hdr-right');
-    assert.ok(/overflow-x:\s*auto/.test(rightCss), '.hdr-right 必须 overflow-x:auto（可横向滚动触达其余控件）');
     assert.ok(/min-width:\s*0/.test(rightCss), '.hdr-right 必须 min-width:0（flex 子项才能收缩到小于内容宽度）');
     assert.ok(/flex:\s*1 1 auto/.test(rightCss), '.hdr-right 必须是可伸缩的 flex 子项');
+    assert.ok(/justify-content:\s*flex-end/.test(rightCss), '.hdr-right 必须把图标组推到最右（justify-content:flex-end）');
+    // ≥1100 不再需要横向滚动容器：可见项只剩 7 个控件（= §12 的 6 组）
+    assert.ok(/header\{[^}]*overflow-x:auto/.test(htmlSrc155) === false, 'header 不再需要 overflow-x:auto（顶栏控件已收敛，溢出应视为缺陷）');
     const narrowStart = htmlSrc155.indexOf('@media (max-width:1100px){');
     assert.ok(narrowStart >= 0, '必须有 ≤1100px 的顶栏收窄断点');
     const narrowEnd = htmlSrc155.indexOf('\n}', narrowStart);
     const narrow155 = htmlSrc155.slice(narrowStart, narrowEnd);
-    assert.ok(/#envBadge\{display:none!important\}/.test(narrow155), '≤1100px 必须隐藏低频诊断徽标 #envBadge，给历史会话让位');
-    assert.ok(/#sessionSearch\{[^}]*min-width:70px/.test(narrow155), '≤1100px 搜索框最小宽度必须仍是 70px');
-    assert.ok(/#sessions\{[^}]*max-width:110px/.test(narrow155), '≤1100px 历史会话必须收到 110px（含文本与箭头）');
+    assert.ok(/#wsSel\{max-width:120px\}/.test(narrow155), '≤1100px 工作空间下拉必须收到 120px');
+    assert.ok(/#crumb\{max-width:220px\}/.test(narrow155), '≤1100px 会话标题必须收到 220px（长标题省略而不是撑破顶栏）');
     const crumbCss = rule155('#crumb');
-    assert.ok(/max-width:120px/.test(crumbCss), '#crumb 必须限宽 120px（否则会话名一长，历史会话又会被挤出 1000px 视口）');
+    assert.ok(/max-width:340px/.test(crumbCss), '#crumb 必须限宽 340px（会话名再长也只省略标题，不推走右侧图标组）');
     assert.ok(/header\{gap:6px;padding:var\(--sp-2\)\}/.test(narrow155), '≤1100px 顶栏间距必须收紧到 gap:6px / padding 8px（--sp-2）');
-    assert.ok(!/id="sessions"/.test(header155.slice(0, iRight)), '历史会话不得再留在 .hdr-right 之外（否则不参与横向滚动）');
   }
 
   // —— ③ 右栏四标签：四个按钮同带 seg 类；CSS 是设计稿 .seg 的分段控件观感（只改样式） ——
@@ -18042,7 +18075,8 @@ return { traceRoundView, toolStepView, traceSummaryText, traceRoundData, mergeSu
     const hEnd158 = html158.indexOf('</header>', hStart158);
     assert.ok(hStart158 >= 0 && hEnd158 > hStart158, '（前置）必须能切出 <header>');
     const header158 = html158.slice(hStart158, hEnd158);
-    const must158 = ['wsSel', 'sessions', 'sessMgrBtn', 'tasksBtn', 'newChat', 'themeBtn', 'costBadge', 'paletteBtn', 'cfgBtn'];
+    // v2 M2 §4.5：顶栏只剩 6 组可见入口 + 三个 hidden 兼容节点（#sessions/#sessMgrBtn/#newChat，语义未删）。
+    const must158 = ['wsSel', 'sessions', 'sessMgrBtn', 'newChat', 'themeBtn', 'paletteBtn', 'cfgBtn', 'updateBtn', 'crumb'];
     for (const id of must158) {
       assert.ok(new RegExp(`id="${id}"`).test(header158), `顶栏入口 #${id} 必须仍在 <header> 内（本次只增不删）`);
       assert.equal((html158.match(new RegExp(`id="${id}"`, 'g')) || []).length, 1, `#${id} 必须唯一（不允许搬到左栏时重复 id）`);
@@ -18052,7 +18086,8 @@ return { traceRoundView, toolStepView, traceSummaryText, traceRoundData, mergeSu
     assert.ok(/id="sessions"[^>]*>[\s\S]{0,80}历史会话/.test(header158), '顶栏「历史会话」下拉必须保留');
     assert.ok(/id="themeBtn"/.test(header158) && /切换明暗主题/.test(header158), '顶栏主题切换入口必须保留');
     assert.ok(/id="cfgBtn"[^>]*title="设置"/.test(header158), '顶栏设置入口必须保留');
-    assert.ok(/<span class="badge badge-btn" id="costBadge"/.test(header158), '顶栏费用入口必须保留');
+    assert.ok(/id="rpCostBadge"/.test(html158), '费用入口必须迁到右栏「本轮运行」卡片（#rpCostBadge，能力不丢）');
+    assert.ok(!/id="costBadge"/.test(header158) && !/id="tasksBtn"/.test(header158), '顶栏不得再有 #costBadge / #tasksBtn（M2 瘦身）');
   }
 
   // —— ③ 会话列表：复用 sessionsGroupedCache 的四组渲染；当前会话高亮；点击写回 #sessions 并派发 change ——
@@ -18224,11 +18259,11 @@ return { traceRoundView, toolStepView, traceSummaryText, traceRoundData, mergeSu
     for (const id of ['rtTrace', 'rtSub', 'rtTasks', 'rtDash', 'tabTrace', 'tabSub', 'tabTasks', 'tabDash']) {
       assert.ok(new RegExp(`id="${id}"`).test(html159), `右栏标签 ${id} 必须仍在（删除窄条入口不能连右栏一起丢）`);
     }
-    // 顶栏「任务」/费用徽标入口行为不变
-    assert.ok(/\$\('#tasksBtn'\)\.onclick=\(\)=>\{[\s\S]{0,240}activateRailTab\('tasks'\);/.test(app159),
-      '顶栏「任务」必须仍走 activateRailTab(tasks)');
-    assert.ok(/\$\('#costBadge'\)\.onclick=\(\)=>\{[\s\S]{0,240}activateRailTab\('dash'\);/.test(app159),
-      '顶栏费用徽标必须仍走 activateRailTab(dash)');
+    // v2 M2 §4.5：任务入口 = 右栏「任务」标签；费用入口 = 右栏费用卡（都仍走 activateRailTab，能力不变）
+    assert.ok(/if \(btn\) btn\.onclick = \(\) => activateRailTab\(key\);/.test(app159),
+      '右栏四标签必须仍走 activateRailTab（任务/轨迹/子Agent/仪表盘唯一入口）');
+    assert.ok(/if\(rpCostBadgeEl\) rpCostBadgeEl\.onclick=\(\)=>\{[\s\S]{0,160}activateRailTab\('dash'\);/.test(app159),
+      '右栏费用卡 #rpCostBadge 必须仍走 activateRailTab(dash)（费用仪表盘入口不丢）');
   }
 
   // —— ② 可见的新建入口只有左侧一个；#newChatCompat 已删除，#newChat 仅直接以 hidden 保留 ——
@@ -18257,7 +18292,7 @@ return { traceRoundView, toolStepView, traceSummaryText, traceRoundData, mergeSu
     assert.ok(/\$\('#newChat'\)\.onclick=/.test(app159), '#newChat 处理器必须仍在（顶栏入口只是隐藏，语义不丢）');
     assert.ok(/const newBtn = \$\('#sideNavNew'\);[\s\S]{0,160}\$\('#newChat'\);[\s\S]{0,80}\.click\(\)/.test(app159),
       '#sideNavNew 必须复用 #newChat handler（点它等效）');
-    for (const id of ['paletteBtn', 'cfgBtn', 'tasksBtn', 'costBadge', 'runChip', 'sideNavRailBtn']) {
+    for (const id of ['paletteBtn', 'cfgBtn', 'updateBtn', 'crumb', 'sideNavRailBtn']) {
       assert.ok(new RegExp(`id="${id}"`).test(html159), `删除顶栏新对话不得连带删掉 #${id}`);
     }
   }
@@ -18414,7 +18449,7 @@ return { traceRoundView, toolStepView, traceSummaryText, traceRoundData, mergeSu
       '设置入口与 #cfgModal 必须保留');
     const strip159 = html159.slice(html159.indexOf('id="runStrip"'), html159.indexOf('</div>', html159.indexOf('id="runStrip"')));
     assert.deepEqual([...strip159.matchAll(/data-k="([a-z]+)"/g)].map((m) => m[1]).sort(),
-      ['cost', 'ctx', 'phase', 'tools', 'tps', 'ttft'], '底部状态条六项必须齐全');
+      ['cost', 'ctx', 'elapsed', 'phase', 'state'], '运行条五项必须齐全（v2 M2 §4.4）');
     assert.ok(/function errCardHtml\(/.test(app159) && /d\.className='err-card'/.test(app159) && /\.err-card\{/.test(html159),
       '错误卡（折叠卡）渲染与样式必须保留');
     assert.ok(/function askCardHtml\(/.test(app159) && /perm-acts/.test(app159) && /data-stop="1"/.test(app159)
@@ -18752,22 +18787,24 @@ return { traceRoundView, toolStepView, traceSummaryText, traceRoundData, mergeSu
       assert.ok(tag, `顶栏 #${id} 必须仍是 hidden 兼容节点（节点在、不可见；下一轮连断言一起删）`);
       assert.ok(/(?:^|\s)hidden(?=\s|>|=)/.test(tag), `顶栏 #${id} 必须是 hidden（清理后不可见）`);
     }
-    // 可交互入口（按钮 / 下拉 / 输入 / 可点徽标）：清理前 10 个（含 #sessions / #sessMgrBtn），清理后 8 个。
+    // v2 M2 §4.5：顶栏可交互入口 8 → 6（⌘K / 设置 / 主题 / 更新 / 工作空间 / 会话标题），
+    // 再加 1 个品牌 logo = 7 个可见控件（= §12 拍板的 6 组：Logo / 工作空间 / 会话标题 / ⌘K / 设置 / 主题·更新）。
     const interactive162 = [
-      ['⌘K', 'paletteBtn'], ['设置', 'cfgBtn'], ['运行', 'runChip'], ['主题', 'themeBtn'],
-      ['工作空间', 'wsSel'], ['会话搜索', 'sessionSearch'], ['任务', 'tasksBtn'], ['费用', 'costBadge'],
+      ['⌘K', 'paletteBtn'], ['设置', 'cfgBtn'], ['主题', 'themeBtn'], ['更新', 'updateBtn'],
+      ['工作空间', 'wsSel'], ['会话标题（可点重命名）', 'crumb'],
     ];
     for (const [label, id] of interactive162) {
       const tag = tagOf162(header, id);
       assert.ok(tag, `顶栏可交互入口「${label}」#${id} 必须仍在`);
       assert.ok(!/(?:^|\s)hidden(?=\s|>|=)/.test(tag), `顶栏可交互入口「${label}」#${id} 必须可见`);
     }
-    assert.equal(interactive162.length, 8, '顶栏可交互入口必须从 10 个减到 8 个');
-    // 全部可见项（含非可交互的品牌 / crumb / 路由沙箱徽标）：清理前 13 个，清理后 11 个。
-    for (const [label, re] of [['品牌 logo', /<div class="logo">/], ['当前会话 crumb', /id="crumb"/], ['路由/沙箱', /id="envBadge"/]]) {
-      assert.ok(re.test(header), `顶栏可见项「${label}」必须仍在`);
+    assert.equal(interactive162.length, 6, '顶栏可交互入口必须是 6 个（M2 瘦身目标）');
+    for (const gone of ['sessionSearch', 'costBadge', 'tasksBtn', 'runChip', 'envBadge']) {
+      assert.ok(!new RegExp(`id="${gone}"`).test(header), `顶栏不得再有 #${gone}（M2 移入 ⌘K / 右栏）`);
     }
-    assert.equal(interactive162.length + 3, 11, '顶栏全部可见项必须从 13 个减到 11 个');
+    // 全部可见项：6 个可交互 + 品牌 logo = 7 个控件（= 设计稿 §12 的 6 组）。
+    assert.ok(/<div class="logo">/.test(header), '顶栏可见项「品牌 logo」必须仍在');
+    assert.equal(interactive162.length + 1, 7, '顶栏全部可见控件必须是 7 个（= §12 的 6 组入口）');
     assert.ok(/<div class="spacer"><\/div>/.test(header), '顶栏 .spacer 必须仍在（右半区仍靠右）');
   }
 
@@ -18782,10 +18819,11 @@ return { traceRoundView, toolStepView, traceSummaryText, traceRoundData, mergeSu
       assert.ok(new RegExp(`id="${id}"`).test(html162), `右栏四标签节点 ${id} 必须仍在`);
     }
     const iStrip = html162.indexOf('id="runStrip"');
-    assert.ok(iStrip >= 0, '（前置）底部状态条 #runStrip 必须仍在');
+    assert.ok(iStrip >= 0, '（前置）运行条 #runStrip 必须仍在');
+    // v2 M2 §4.4：运行条五个信息位（state/phase/elapsed/cost/ctx）；六项明细在右栏 #runPanel。
     const strip162 = html162.slice(iStrip, html162.indexOf('</div>', iStrip));
     assert.deepEqual([...strip162.matchAll(/data-k="([a-z]+)"/g)].map((m) => m[1]).sort(),
-      ['cost', 'ctx', 'phase', 'tools', 'tps', 'ttft'], '底部状态条六项必须齐全');
+      ['cost', 'ctx', 'elapsed', 'phase', 'state'], '运行条五项必须齐全');
     assert.ok(/function errCardHtml\(/.test(app162) && /d\.className='err-card'/.test(app162) && /\.err-card\{/.test(html162),
       '错误卡（折叠卡）渲染与样式必须保留');
     assert.ok(/function askCardHtml\(/.test(app162) && /perm-acts/.test(app162) && /data-stop="1"/.test(app162)
@@ -18993,10 +19031,10 @@ return { traceRoundView, toolStepView, traceSummaryText, traceRoundData, mergeSu
     const settingCmds163 = buildPalette163({}, {}).filter((c) => c.group === '设置');
     assert.equal(settingCmds163.length, 4, '设置入口（⌘K 的 4 个设置分组）必须仍可构建');
     const iStrip163 = html163.indexOf('id="runStrip"');
-    assert.ok(iStrip163 >= 0, '（前置）底部状态条 #runStrip 必须仍在');
+    assert.ok(iStrip163 >= 0, '（前置）运行条 #runStrip 必须仍在');
     const strip163 = html163.slice(iStrip163, html163.indexOf('</div>', iStrip163));
     assert.deepEqual([...strip163.matchAll(/data-k="([a-z]+)"/g)].map((m) => m[1]).sort(),
-      ['cost', 'ctx', 'phase', 'tools', 'tps', 'ttft'], '状态条六项必须齐全');
+      ['cost', 'ctx', 'elapsed', 'phase', 'state'], '运行条五项必须齐全（v2 M2 §4.4）');
     const errHtml163 = new Function('esc', 'errCardParts', fn163('errCardHtml') + '\nreturn errCardHtml;')(esc163, vm163.errCardParts);
     assert.ok(/class="err-raw" hidden/.test(errHtml163('⚠ 上游错误\n💡 建议')), '错误卡必须保留默认折叠与三段式渲染');
     const askHtml163 = new Function('esc', fn163('askCardHtml') + '\nreturn askCardHtml;')(esc163);

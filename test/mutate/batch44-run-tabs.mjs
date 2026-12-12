@@ -36,15 +36,15 @@ M.mutate({
 M.mutate({
   name: '③ 任务面板被搬出 #runPanel（#tabTasks 里没有 #tasksPanel）',
   file: 'src/web/index.html',
-  from: `    <section id="tabTasks" class="rp-tab rp-tab-flush" role="tabpanel" aria-labelledby="rtTasks" data-tab="tasks" style="display:none">
+  from: `    <section id="tabTasks" class="rp-tab rp-tab-flush" role="tabpanel" aria-labelledby="rtTasks" data-tab="tasks" hidden>
       <!-- 任务面板：原 <aside id="tasksPanel"> 整体搬入（#tpList/#tpCount 不动），宽度改为跟随右栏。 -->
-      <aside id="tasksPanel" style="display:none">
+      <aside id="tasksPanel" hidden>
         <div class="tp-head">任务面板 <span id="tpCount"></span><button id="tpClose" class="u-float-right">✕</button></div>
         <div id="tpList"></div>
       </aside>
     </section>
 `,
-  to: `    <section id="tabTasks" class="rp-tab rp-tab-flush" role="tabpanel" aria-labelledby="rtTasks" data-tab="tasks" style="display:none">
+  to: `    <section id="tabTasks" class="rp-tab rp-tab-flush" role="tabpanel" aria-labelledby="rtTasks" data-tab="tasks" hidden>
     </section>
 `,
   expect: ['#tasksPanel 必须仍在 #runPanel 内'],
@@ -61,18 +61,14 @@ M.mutate({
   run: SEC,
 });
 
-// ⑤ 任务按钮不切页：入口还开右栏，但永远停在轨迹（用户点「任务」看不到任务）。
-//    v0.6.27 §3.94 删掉旧窄条 #trajRailBtn/#subRailBtn 后，handler 里不再有清 on 态的两行，锚点同步。
+// ⑤ 任务标签不切页：入口还开右栏，但按下去永远停在轨迹（用户点「任务」看不到任务）。
+//    v2 M2 §4.5 顶栏 #tasksBtn 移入右栏 #rtTasks 标签（四标签统一绑定），锚点同步到绑定处。
 M.mutate({
-  name: '⑤ 顶栏「任务」只开右栏、不切到任务标签',
+  name: '⑤ 右栏「任务」标签只开右栏、不切到任务',
   file: 'src/web/app.js',
-  from: `$('#tasksBtn').onclick=()=>{
-  activateRailTab('tasks');
-};`,
-  to: `$('#tasksBtn').onclick=()=>{
-  activateRailTab('trace');
-};`,
-  expect: ['点顶栏「任务」必须切到任务标签'],
+  from: '  if (btn) btn.onclick = () => activateRailTab(key);',
+  to: "  if (btn) btn.onclick = () => activateRailTab('trace');",
+  expect: ['点「任务」标签必须把 activeTab 切成任务'],
   run: SEC,
 });
 
@@ -87,7 +83,7 @@ M.mutate({
   to: `function activateRailTab(tab) {
   return setRailTab(tab);
 }`,
-  expect: ['点顶栏「任务」必须显示右栏'],
+  expect: ['点右栏「任务」标签必须同时展开右栏'],
   run: SEC,
 });
 
@@ -105,7 +101,7 @@ M.mutate({
 M.mutate({
   name: '⑧ 仪表盘不再调用 renderDashboard(j)',
   file: 'src/web/app.js',
-  from: "  if($('#dashPanel').style.display==='flex') renderDashboard(j);",
+  from: "  if(!$('#dashPanel').hidden) renderDashboard(j);",
   to: '  if(false) renderDashboard(j);',
   expect: ['省钱仪表盘仍必须调用既有 renderDashboard'],
   run: SEC,
