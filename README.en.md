@@ -1,7 +1,7 @@
 # MingDao Harness — English README
 
 > **Language policy.** The canonical documentation of this project is **Chinese**.
-> The Chinese [`README.md`](README.md) and everything under [`docs/`](docs/) are the reference.
+> The Chinese [`README.md`](README.md) and everything under [`docs/`](https://github.com/MingDaoTCM/MingDao-Harness/tree/main/docs) are the reference.
 > This English README covers only the minimum needed to **evaluate and deploy** the project.
 > Where this file and the Chinese docs disagree, **the Chinese docs and the code win**.
 > (中文：规范文档为中文，本英文 README 只覆盖评估与部署所需的最低限度内容；两者不一致时以中文文档与代码为准。)
@@ -112,6 +112,7 @@ Commands are grouped here for evaluation; `mingdao --help` and `src/help.js` are
 | `mingdao run "<task>"` | Start a background task (managed via `mingdao tasks`). |
 | `mingdao tasks [watch\|kill <id>]` | List / live-refresh / stop background tasks. |
 | `mingdao web [port]` | Start the WebUI (default `http://127.0.0.1:3820`); `--auth-token` (or `--auth-token=-` from stdin). |
+| `mingdao app "<question>" [--search] [--think] [--file <path>]` | DeepSeek **app mode**: server-side web search / thinking / page reading / file input in one request (fewer round-trips than the tool loop). Requires `appApi` in `config.json` — **off by default**; see `docs/DEEPSEEK-APP-API.md`. |
 | `mingdao diagnose` | Build one redacted diagnostic bundle (logs / audit / config) for bug reports. |
 | `mingdao audit [n]` | Show the tool-call audit log (default last 20 entries). |
 | `mingdao ledger list\|show\|export\|verify\|replay` | Execution ledger: inspect, export, verify the hash chain and source signature, or replay against current rules. `ledger --sign-key [--generate\|--force]` shows or rotates the ed25519 signing key. |
@@ -144,9 +145,9 @@ The full reference is **Chinese**; these are the entry points worth knowing:
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — module map and data flow.
 - [`docs/DEVELOPER.md`](docs/DEVELOPER.md) — stable export surface and embedding the harness as a library.
 - [`docs/CODE-SIGNING.md`](docs/CODE-SIGNING.md) — desktop code-signing / notarization status and the steps to sign.
-- [`docs/internal/AUDIT-v0.6.1-第三方报告登记.md`](docs/internal/AUDIT-v0.6.1-第三方报告登记.md) — third-party audit register, including the sections that list **what is still unclosed**. (`docs/internal/` holds internal process records and is not shipped in the npm package.)
+- [`docs/internal/AUDIT-v0.6.1-第三方报告登记.md`](https://github.com/MingDaoTCM/MingDao-Harness/blob/main/docs/internal/AUDIT-v0.6.1-第三方报告登记.md) — third-party audit register, including the sections that list **what is still unclosed**. (`docs/internal/` holds internal process records and is not shipped in the npm package.)
 - [`SECURITY.md`](SECURITY.md) — how to report a vulnerability, scope, hardening checklist, known boundaries.
-- [`docs/internal/`](docs/internal/) — plan/strategy/release/audit records (Chinese, not shipped in the npm package).
+- [`docs/internal/`](https://github.com/MingDaoTCM/MingDao-Harness/tree/main/docs/internal) — plan/strategy/release/audit records (Chinese, not shipped in the npm package).
 
 **Language policy (restated).** Canonical docs are Chinese; this English README covers the minimum
 needed to evaluate and deploy; **when they disagree, the Chinese docs and the code win.**

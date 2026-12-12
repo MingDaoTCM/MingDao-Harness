@@ -76,7 +76,7 @@ git tag vX.Y.Z → desktop.yml 三平台构建
 
 ---
 
-## 1.5 线路选择：香港 / 深圳（v0.9.2）
+## 1.5 线路选择：香港 / 深圳（v0.10.0）
 
 背景：v0.9.1 及以前，deb feed、deb 安装包、`.sig`、electron-updater 的 feed **固定**走香港
 `https://harness.mingdao.ai`——"会按位置自动选深圳还是香港"当时**并没有实现**（对华南用户就是跨海链路）。

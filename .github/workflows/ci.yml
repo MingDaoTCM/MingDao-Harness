@@ -8,6 +8,18 @@ on:
     tags: ['v*']
   pull_request:
 
+# v0.11.1（审计 H-3）：最小权限。ci.yml 只需读仓库，不写 Release/不动 issue；
+# 工作流级 permissions 一收紧，GITHUB_TOKEN 即使被某一步的注入读到也只有 contents:read。
+permissions:
+  contents: read
+
+# v0.11.1（审计 H-3）：同一 ref 只保留最新一次运行。
+# 此前连推几个 commit 会各自占满 5 条矩阵腿（含 20+ 分钟的变异全量），旧的那几次即使
+# 结果早已无关也在烧 runner；cancel-in-progress 让新推的立即取代旧的。
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     strategy:
@@ -25,9 +37,15 @@ jobs:
           - os: macos-latest
             node: 20
     runs-on: ${{ matrix.os }}
+    # v0.11.1（审计 H-3）：job 级超时。整条腿的顺序是「全量测试套件 + 变异全量 + tsc」，
+    # 其中变异全量本身自述 20+ 分钟（test/mutate/run.mjs:37），本机实测全腿约 40 分钟量级；
+    # 留 2 倍余量取 90 分钟。没有超时的话，挂死的套件会一直占着 runner 直到平台上限（6 小时）。
+    timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      # v0.11.1（审计 H-3）：Action 按 **commit SHA** 钉版本，不用可变的 v4 大版本 tag。
+      # tag 可被上游重指（供应链漂移），SHA 不可变。行尾注释标出对应版本便于升级检索。
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: ${{ matrix.node }}
       # 审计修复（v0.4.6）：npm ci 必须排在 strict 棘轮之前——此前它排在最后，而棘轮用
@@ -441,12 +459,17 @@ jobs:
             echo "::error title=workspace-fence 失败（${{ runner.os }} / node ${{ matrix.node }})::$msg"
           fi
           exit $code
-      - name: 变异盲区 ratchet（>150 行且 0 条变异的模块，当前基线 13）
+      - name: 变异盲区 ratchet（>150 行且 0 条变异的模块，当前基线 8，只许降）
         # v0.7.0 §1.2：分数高只说明"改过的都测了"。这里卡住"新增盲区"：不允许比基线多。
         # 抬基线必须与"给该模块补批次"的改动同一次提交（与覆盖率的规矩一致）。
+        # v0.11.1（审计 H-5）：13 → **8** = 本机实测盲区数（`node scripts/mutation-coverage.mjs`
+        # 输出「盲区模块：8 个」；明细 ui.js 600 / mcp.js 303 / tokenizer.js 302 / update.js 244 /
+        # commands/skill.js 220 / commands/update.js 189 / skill-registry.js 171 / compact.js 154 行）。
+        # 口径**只许降**：新增一个 >150 行且 0 变异的模块 → CI 红；补批次让盲区变少时，
+        # 必须同步把这里的数字改小。旧值 13 比实测多 5 个余量，等于新盲区可以免检。
         if: runner.os == 'Linux'
         shell: bash
-        run: node scripts/mutation-coverage.mjs --fail-over 13
+        run: node scripts/mutation-coverage.mjs --fail-over 8
       - name: 前端 viewmodel（v0.7.0 §1.2：4 个纯函数 + 与原实现对拍）
         # 只挂 Linux 腿：纯函数，不依赖浏览器。
         if: runner.os == 'Linux'
@@ -931,6 +954,66 @@ jobs:
             echo "::error title=session-sidecars 失败（${{ runner.os }} / node ${{ matrix.node }})::$msg"
           fi
           exit $code
+      # ── v0.11.1（审计 C-02）：补齐 run-all 里此前不在任何 workflow 的 3 个套件 ──
+      # 为什么：v0.11.0 新增的 tools-hardening / hooks-hardening / provider-cli-hardening
+      # 只进了 `test/run-all.mjs`（本地/发版口径），CI 完全不跑 → 门禁对它们零约束力。
+      # 其中 hooks-hardening 是 v0.11.0 安全审计 #4 的回归、tools-hardening 覆盖 bash 结局语义，
+      # 恰是"最该被 CI 守住"的两套。三套全部挂**非 macOS 腿**（Windows 也跑：C-02 的两个
+      # Windows 红点已由 v0.11.1 的 bash 修复收口，这里正是它们的回归网），失败用注解暴露断言原文。
+      - name: 工具结局（v0.11.1 C-02：bash 超时/非零退出 ok:false + glob 截断可见）
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          set +e
+          node test/tools-hardening.js > /tmp/t.out 2>&1; code=$?
+          cat /tmp/t.out
+          if [ $code -ne 0 ]; then
+            msg=$(grep -A6 -m1 -E 'AssertionError|Error:|✗' /tmp/t.out | tr '\n' ' ' | tr -s ' ' | cut -c1-700)
+            [ -n "$msg" ] || msg=$(tail -c 500 /tmp/t.out | tr '\n' ' ')
+            echo "::error title=tools-hardening 失败（${{ runner.os }} / node ${{ matrix.node }})::$msg"
+          fi
+          exit $code
+      - name: Hooks 失败闭合（v0.11.1 C-02：崩溃/不存在/非 0 退出且无输出必须 block）
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          set +e
+          node test/hooks-hardening.js > /tmp/t.out 2>&1; code=$?
+          cat /tmp/t.out
+          if [ $code -ne 0 ]; then
+            msg=$(grep -A6 -m1 -E 'AssertionError|Error:|✗' /tmp/t.out | tr '\n' ' ' | tr -s ' ' | cut -c1-700)
+            [ -n "$msg" ] || msg=$(tail -c 500 /tmp/t.out | tr '\n' ' ')
+            echo "::error title=hooks-hardening 失败（${{ runner.os }} / node ${{ matrix.node }})::$msg"
+          fi
+          exit $code
+      - name: Provider/CLI 加固（v0.11.1 C-02：usage 合并 / badFrames / apiRoot 单一来源 / 退出码 / jsonMode 静默）
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          set +e
+          node test/provider-cli-hardening.js > /tmp/t.out 2>&1; code=$?
+          cat /tmp/t.out
+          if [ $code -ne 0 ]; then
+            msg=$(grep -A6 -m1 -E 'AssertionError|Error:|✗' /tmp/t.out | tr '\n' ' ' | tr -s ' ' | cut -c1-700)
+            [ -n "$msg" ] || msg=$(tail -c 500 /tmp/t.out | tr '\n' ' ')
+            echo "::error title=provider-cli-hardening 失败（${{ runner.os }} / node ${{ matrix.node }})::$msg"
+          fi
+          exit $code
+      - name: 安装脚本供应链自测（v0.11.1 审计 H-6：nvm 钉版本 + SHA-256 校验，校验失败非零退出）
+        # 纯静态 + 函数级行为测试（bash -n / 无 master 直装 / 校验先于执行 / 截取 verify_sha256
+        # 用真文件跑「对得上→0、对不上→非 0」），零网络、零 root，非 macOS 腿可跑。
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          set +e
+          node test/install-sh-supply-chain.js > /tmp/t.out 2>&1; code=$?
+          cat /tmp/t.out
+          if [ $code -ne 0 ]; then
+            msg=$(grep -A6 -m1 -E 'AssertionError|Error:|✗' /tmp/t.out | tr '\n' ' ' | tr -s ' ' | cut -c1-700)
+            [ -n "$msg" ] || msg=$(tail -c 500 /tmp/t.out | tr '\n' ' ')
+            echo "::error title=install-sh-supply-chain 失败（${{ runner.os }} / node ${{ matrix.node }})::$msg"
+          fi
+          exit $code
       - name: 文档守卫（链接 / 命令表 / kind / 模型 id / 架构覆盖 / API 表 / 变异总数）
         # v0.6.8（文档审计 §7.7）：把"文档与代码不一致"变成 CI 红——此前全靠人肉复查，
         # 结果 ARCHITECTURE 停在 v0.1.x、PACK-API 列了未实现的 kind、README 的 CI 矩阵与模型 id 过时。
@@ -938,6 +1021,12 @@ jobs:
       - name: 变异验证（自审闸门是否真的能抓到改坏）
         # v0.6.8（报告一 M-6/K-10）：报告点名的欠账——「发布说明写 28/28，但 CI 从不跑它」。
         # 每一批的 mutate 脚本都必须在这里跑：断言抓不到变异 = 断言没意义。
+        # v0.11.1（审计 H-3）：这是全 job 最慢的一步（test/mutate/run.mjs:37 自述 20+ 分钟），
+        # 单独给它 60 分钟上限——挂死时在变异这一步就断，不必等整个 job 的 90 分钟。
+        timeout-minutes: 60
         run: node test/mutate/run.mjs
       - name: 类型门禁（tsc --checkJs 全量严格，与 strict 棘轮同一 tsconfig.full.json）
-        run: npx tsc -p tsconfig.full.json
+        # v0.11.1（审计 H-3）：不用 `npx tsc`——npx 在本地解析不到 typescript 时会去 registry
+        # 拉已废弃的 `tsc` 存根（退出 1、无 error 行），门禁会以「0 条错误」假绿。
+        # 直接跑 npm ci 装好的本地编译器，路径固定、无 registry 访问。
+        run: node ./node_modules/typescript/bin/tsc -p tsconfig.full.json

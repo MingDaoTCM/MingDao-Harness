@@ -492,7 +492,7 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
   const count = makeTokenCounter(modelName);
   // MCP 工具集（每次取，服务器晚就绪也能在后续轮次出现）
   const mcpSchemas = () => (mcp ? mcp.toolSchemas() : []);
-  // 前缀缓存（v0.9.2 实测修复）：DeepSeek 的 wire format 把 `## Tools` 拼在 system 之后、**所有消息
+  // 前缀缓存（v0.10.0 实测修复）：DeepSeek 的 wire format 把 `## Tools` 拼在 system 之后、**所有消息
   // 之前**（见 api-docs「Context Caching」与工具调用格式）——工具 schema 字节一变，整段历史立刻按
   // 未命中价重计（约 10 倍差价）。所以「按需挂载 / 已用工具剥描述」这两项省 token 的优化默认**关闭**：
   // 默认值只取决于 cfg/preset/MCP（会话内恒定）→ 同一会话内 system + tools 字节恒定。
@@ -505,7 +505,7 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
   // 只读档工具集：单一来源见模块顶部导出的 READONLY_TIER_SET
   // 中英双语写意图（CodeArts 报告：纯中文正则让英文会话整回合只读死锁）
 
-  // A1（前缀稳定，v0.9.2 修正）：剥描述集合**从消息历史派生**，不再用「回合冻结快照」——
+  // A1（前缀稳定，v0.10.0 修正）：剥描述集合**从消息历史派生**，不再用「回合冻结快照」——
   // 快照是进程内的，而 WebUI 每个用户回合都 createAgent()，进程内集合每回合清零，于是同一会话在
   // 回合边界上把 schema 从剥描述态翻回全量描述态，整段历史前缀失配。历史是跨回合/跨实例的真源
   // （`usedToolNamesFromMessages`），同一份历史永远派生同一个集合。
@@ -892,7 +892,7 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
     const packCtx0 = getActivePackContext();
     const packActive = Array.isArray(packCtx0?.mounted) && packCtx0.mounted.length > 0;
     let readOnlyPhase = startsInReadOnlyPhase(cfg, String(lastUser?.content ?? ''), packActive);
-    // A1（v0.9.2）：剥描述集合从**消息历史**派生（同一份历史永远同一个集合）且在回合内冻结——
+    // A1（v0.10.0）：剥描述集合从**消息历史**派生（同一份历史永远同一个集合）且在回合内冻结——
     // 跨回合、跨 agent 实例字节一致；默认关闭时为恒空集（工具集只取决于 cfg/preset/MCP）。
     const turnStrippedSet = toolTierEnabled
       ? new Set(usedToolNamesFromMessages(messages))
@@ -1252,7 +1252,7 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
       // reasoning 回填防护（Kimi P0 修正）：带 tool_calls 的 assistant 消息必须「完整」回传
       // reasoning_content（DeepSeek thinking_mode 官方要求：后续请求含 tools 时缺/截断即 400，
       // 多轮工具会话必崩）；仅纯文本回复的 reasoning 可裁剪（不回传也不影响）。
-      // v0.9.2：规则抽到 context.js 的 sanitizeReasoningContent()（纯函数）——同一输入同一字节，
+      // v0.10.0：规则抽到 context.js 的 sanitizeReasoningContent()（纯函数）——同一输入同一字节，
       // 位置/轮次无关，可被 test/cache-stability.js 逐条断言（埋在内核里的投影只能端到端烧钱验证）。
       const sanitized = sanitizeReasoningContent(trimmed);
 

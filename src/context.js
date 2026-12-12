@@ -316,7 +316,7 @@ export function clampText(/** @type {any} */ text, maxChars = TOOL_RESULT_LIMIT)
   return safeHead(s, maxChars) + `\n…[输出过长已截断，原文共 ${s.length} 字符]`;
 }
 
-// ---------- 请求前缀的两个纯函数（v0.9.2 缓存可测化） ----------
+// ---------- 请求前缀的两个纯函数（v0.10.0 缓存可测化） ----------
 //
 // 两者都只做**投影**：不改入参、同一输入永远同一输出（字节级）。把它们抽出来是为了让
 // 「同一会话内 system + tools + 历史前缀恒定」变成可断言的测试（test/cache-stability.js）——

@@ -113,10 +113,68 @@ need_node() {
     min="$(printf '%s' "$cur" | cut -d. -f2)"
     maj="${maj:-0}"; min="${min:-0}"
     if [ "$maj" -gt 18 ] || { [ "$maj" -eq 18 ] && [ "$min" -ge 17 ]; }; then return 0; fi
-    warn "检测到 Node.js $cur，需要 >= 18.17"
+    warn "检测到 Node.js ${cur}，需要 >= 18.17"
     return 1
   fi
   return 1
+}
+
+# ---------- 1b. 供应链常量与校验（v0.11.1 审计 H-6） ----------
+# 背景：nvm 的 install.sh 是「下载 → 直接 bash 执行」的代码，等于安装期的远程代码执行点。
+# 旧实现有两处降级：① 官方源虽钉了 v0.40.1，但 Gitee 镜像取的是**可变的 master 分支**；
+# ② 下载后不校验摘要就执行，且把输出/失败全吞掉（`>/dev/null 2>&1 || true`）。
+# 现在的口径：
+#   · 版本钉死（NVM_VERSION），官方与镜像都走 tagged 路径，全脚本不再出现 master/latest；
+#   · 内置官方 v0.40.1 install.sh 的 SHA-256（NVM_INSTALL_SHA256），下载后先校验；
+#     校验不通过、或机器上没有 sha256sum/shasum/openssl（无法校验）→ **非零退出**，绝不执行；
+#   · 镜像（Gitee）必须显式 MINGDAO_INSTALL_NVM_MIRROR=1 才启用（换的是信任根，不能静默发生），
+#     且同样按**官方摘要**校验——镜像内容与官方不一致就校验失败、安装中止；
+#   · Node 二进制镜像（npmmirror）是第二道显式开关 MINGDAO_INSTALL_NODE_MIRROR=1：
+#     nvm 用同一 mirror 取 SHASUMS256.txt，等于换了校验根，不能顺带开启。
+# 摘要如何复核（发新版 nvm 时改这里 + 更新常量）：
+#   curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/vX.Y.Z/install.sh | sha256sum
+#   （macOS 无 sha256sum 时用 `shasum -a 256`；两者在 verify_sha256 里都支持）
+NVM_VERSION="v0.40.1"
+NVM_INSTALL_SHA256="abdb525ee9f5b48b34d8ed9fc67c6013fb0f659712e401ecd88ab989b3af8f53"
+
+# 计算文件 SHA-256：sha256sum（Linux）→ shasum（macOS 自带）→ openssl（兜底）。
+# 一个都不可用时返回非零（调用方按「无法校验」处理，即拒绝执行）。
+sha256_of() {
+  local f="$1" out
+  if command -v sha256sum >/dev/null 2>&1; then
+    out="$(sha256sum "$f" 2>/dev/null)" || return 1
+    printf '%s\n' "${out%% *}" | tr 'A-F' 'a-f'
+  elif command -v shasum >/dev/null 2>&1; then
+    out="$(shasum -a 256 "$f" 2>/dev/null)" || return 1
+    printf '%s\n' "${out%% *}" | tr 'A-F' 'a-f'
+  elif command -v openssl >/dev/null 2>&1; then
+    out="$(openssl dgst -sha256 "$f" 2>/dev/null)" || return 1
+    printf '%s\n' "${out##* }" | tr 'A-F' 'a-f'
+  else
+    return 1
+  fi
+}
+
+# 校验一个下载文件的 SHA-256；任何不确定情况都 **fail-closed**（die = exit 1）。
+verify_sha256() {
+  local file="$1" expected="$2" label="$3" actual lower
+  if [ ! -f "$file" ]; then
+    die "校验失败：${label} 的下载文件不存在（${file}）——拒绝继续"
+  fi
+  if [ "${#expected}" -ne 64 ]; then
+    die "校验失败：${label} 的预期 SHA-256 未配置或长度非法（需要 64 位十六进制）——拒绝在未校验的情况下执行"
+  fi
+  case "$expected" in
+    *[!0-9a-fA-F]*) die "校验失败：${label} 的预期 SHA-256 含非十六进制字符——拒绝继续" ;;
+  esac
+  if ! actual="$(sha256_of "$file")"; then
+    die "校验失败：本机没有 sha256sum / shasum / openssl，无法校验 ${label}——拒绝在未校验的情况下执行"
+  fi
+  lower="$(printf '%s' "$expected" | tr 'A-F' 'a-f')"
+  if [ "$actual" != "$lower" ]; then
+    die "SHA-256 校验失败：${label}（期望 ${lower}，实际 ${actual}）——已中止安装，未执行下载内容"
+  fi
+  info "$label SHA-256 校验通过"
 }
 
 install_node() {
@@ -125,18 +183,40 @@ install_node() {
     die "缺少 curl，无法自动安装。请手动安装 Node.js 18+（https://nodejs.org）后重新运行本脚本。"
   fi
   export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
-  # nvm 安装源：官方 raw.githubusercontent → 失败回落 Gitee 镜像（国内可用）
-  local official=1
-  local NVM_TMP
-  NVM_TMP="$(mktemp 2>/dev/null || echo /tmp/mingdao-nvm.$$)"
-  if ! curl -fsSL -m 60 https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh -o "$NVM_TMP" 2>/dev/null; then
-    official=0
-    warn "nvm 官方源不可达，改用 Gitee 镜像 + npmmirror 的 Node 下载源（国内网络）…"
-    curl -fsSL -m 60 https://gitee.com/mirrors/nvm/raw/master/install.sh -o "$NVM_TMP" || die "nvm 下载失败（官方与镜像均不可达），请手动安装 Node.js 18+"
-    export NVM_NODEJS_ORG_MIRROR="${NVM_NODEJS_ORG_MIRROR:-https://npmmirror.com/mirrors/node}"
+  local nvm_tmp nvm_url nvm_source mirror=0
+  [ "${MINGDAO_INSTALL_NVM_MIRROR:-0}" = "1" ] && mirror=1
+  if [ "$mirror" = "1" ]; then
+    nvm_url="https://gitee.com/mirrors/nvm/raw/${NVM_VERSION}/install.sh"
+    nvm_source="Gitee 镜像（显式 MINGDAO_INSTALL_NVM_MIRROR=1）"
+    warn "使用 nvm 镜像源（版本钉 ${NVM_VERSION}，同样按官方 SHA-256 校验）…"
+  else
+    nvm_url="https://raw.githubusercontent.com/nvm-sh/nvm/${NVM_VERSION}/install.sh"
+    nvm_source="官方源"
   fi
-  bash "$NVM_TMP" >/dev/null 2>&1 || true
-  rm -f "$NVM_TMP"
+  nvm_tmp="$(mktemp 2>/dev/null || echo /tmp/mingdao-nvm.$$)"
+  if ! curl -fsSL -m 60 "$nvm_url" -o "$nvm_tmp" 2>/dev/null; then
+    rm -f "$nvm_tmp"
+    if [ "$mirror" = "1" ]; then
+      die "nvm 下载失败（${nvm_source}）。请检查网络，或手动安装 Node.js 18+：https://nodejs.org"
+    fi
+    die "nvm 官方源不可达（${NVM_VERSION}）。若确需国内镜像，请**显式**设置 MINGDAO_INSTALL_NVM_MIRROR=1 后重跑（镜像同样钉 ${NVM_VERSION}、同样按官方 SHA-256 校验）；或手动安装 Node.js 18+：https://nodejs.org"
+  fi
+  # v0.11.1（审计 H-6）：下载后**先校验再执行**。校验不通过 / 无法计算摘要 → die（非零退出），
+  # 绝不把未校验的下载内容交给 bash。
+  verify_sha256 "$nvm_tmp" "$NVM_INSTALL_SHA256" "nvm ${NVM_VERSION} install.sh（${nvm_source}）"
+  # Node 二进制镜像会连 SHASUMS256.txt 一起换源（nvm 用同一 mirror 取校验和），等于换校验根；
+  # 因此它是**第二道显式开关**，不能由 nvm 镜像顺带开启。
+  if [ "$mirror" = "1" ] && [ "${MINGDAO_INSTALL_NODE_MIRROR:-0}" = "1" ]; then
+    export NVM_NODEJS_ORG_MIRROR="${NVM_NODEJS_ORG_MIRROR:-https://npmmirror.com/mirrors/node}"
+    warn "Node 二进制也走镜像（npmmirror）：nvm 的 SHASUMS256 与 tarball 同源，校验根等于镜像本身。"
+  fi
+  # v0.11.1（审计 H-6）：不再 `>/dev/null 2>&1 || true` 吞掉失败。之前那写法让「校验不了」
+  # 与「装失败」都以成功姿态继续，用户排障时看不到任何原因；现在保留输出并 fail-closed。
+  if ! bash "$nvm_tmp"; then
+    rm -f "$nvm_tmp"
+    die "nvm 安装脚本执行失败（详见上方输出）。可手动安装 Node.js 18+ 后重跑本脚本。"
+  fi
+  rm -f "$nvm_tmp"
   # shellcheck disable=SC1090
   [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
   if ! command -v nvm >/dev/null 2>&1; then
@@ -144,7 +224,6 @@ install_node() {
   fi
   nvm install 20 >/dev/null || nvm install --lts
   nvm use 20 2>/dev/null || true
-  if [ "$official" = "0" ]; then unset NVM_NODEJS_ORG_MIRROR; fi
   info "Node.js 已就绪：$(node --version)"
 }
 
