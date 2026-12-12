@@ -93,12 +93,20 @@ M.mutate({
 });
 
 // ⑦ 当前平台不再取 process.platform
+//
+// expect 必须同时列**两条**断言（v0.12.0 CI 首跑 macOS / Node 20 抓到）：
+// 变异去掉 process 分支后，currentPlatform() 落到 navigator 兜底。Node 24 的
+// navigator.platform 是 "MacIntel"、Linux 上是 "Linux x86_64"，于是仍归一化回同一平台名，
+// 先失败的是**更靠后**的「有 process 时必须优先 process.platform」；而 Node 18/20 的
+// navigator 字段是空的（或压根没有）→ 返回 'unknown'，先失败的变成更靠前的
+// 「currentPlatform() 在 node 下必须等于 process.platform」。只匹配后者会把它误判成逃逸
+// （exit=1 但关键词对不上）。两条都列，任何 Node 版本都能判定为"抓到"。
 M.mutate({
   name: '⑦ currentPlatform 忽略 process.platform（node 与浏览器口径分叉）',
   file: 'src/web/capability-matrix.js',
   from: "  if (proc && typeof proc.platform === 'string' && proc.platform) return normalizePlatform(proc.platform);",
   to: '  // 变异：忽略 process.platform',
-  expect: ['有 process 时必须优先 process.platform'],
+  expect: ['有 process 时必须优先 process.platform', 'currentPlatform() 在 node 下必须等于 process.platform'],
   run: CAP_TEST,
 });
 
