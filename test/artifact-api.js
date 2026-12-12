@@ -93,12 +93,22 @@ try {
   const outsideFile = path.join(outsideDir, 'secret.txt');
   fs.writeFileSync(outsideFile, 'secret');
 
-  /** 断言错误响应不回显任何服务器路径（请求路径 / cwd）。 */
+  /**
+   * 断言错误响应不回显任何服务器路径（请求路径 / cwd）。
+   *
+   * ⚠ Windows 必须**还原 JSON 转义**再比（v0.12.0 CI 首跑 windows 腿抓到 batch103 ⑫ 逃逸）：
+   * Windows 路径是 `C:\Users\…\Temp\mingdao-artifact-…`，`JSON.stringify` 会把每个反斜杠写成
+   * `\\`，于是对 JSON 文本直接 `includes(workspace)` 恒为 false——错误文案明明回显了路径，
+   * 断言却仍通过，变异就被判"存活"。这里同时查 JSON 原文与**还原反斜杠后**的文本。
+   * `/Users/` 片段只在 POSIX 上有意义，Windows 上跳过（另有 workspace/base 两条通用判据）。
+   */
   const noPathEcho = (/** @type {any} */ body) => {
     const s = JSON.stringify(body);
-    assert.ok(!s.includes(workspace), `错误响应不得回显 cwd：${s}`);
-    assert.ok(!s.includes(base), `错误响应不得回显临时根：${s}`);
-    assert.ok(!s.includes('/Users/'), `错误响应不得回显绝对路径片段：${s}`);
+    const decoded = s.replace(/\\\\/g, '\\');
+    for (const needle of [workspace, base]) {
+      assert.ok(!s.includes(needle) && !decoded.includes(needle), `错误响应不得回显服务器路径：${s}`);
+    }
+    if (process.platform !== 'win32') assert.ok(!s.includes('/Users/'), `错误响应不得回显绝对路径片段：${s}`);
   };
 
   // =========================================================================

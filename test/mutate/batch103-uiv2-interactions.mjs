@@ -151,7 +151,10 @@ M.mutate({
   file: 'src/web/routes/domains/workspace.js',
   from: "    } catch {\n      return json(res, 404, { ok: false, error: '文件不存在' });\n    }\n    const rootReal = (() => {",
   to: "    } catch {\n      return json(res, 404, { ok: false, error: '文件不存在：' + requested });\n    }\n    const rootReal = (() => {",
-  expect: ['错误响应不得回显 cwd'],
+  // 断言文案在 v0.12.0 windows 腿修复后从「错误响应不得回显 cwd」改为
+  // 「错误响应不得回显服务器路径」（同时查 JSON 原文与还原反斜杠后的文本，见 test/artifact-api.js）；
+  // 两条都列，文案再调整时也不至于把"抓到"误判成"逃逸"。
+  expect: ['错误响应不得回显 cwd', '错误响应不得回显服务器路径'],
   run: ARTIFACT_TEST,
 });
 
