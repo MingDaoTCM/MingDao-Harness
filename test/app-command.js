@@ -507,11 +507,15 @@ function virtualBytes(/** @type {number} */ byteLength) {
   assert.equal(uploads[1].purpose, 'user_data');
   assert.equal(uploads[2].purpose, 'rich_layout_recognition');
   assert.equal(chatOpts.hasFiles, true, '带文件时请求要带 hasFiles=true（beta 头）');
-  assert.deepEqual(chatOpts.messages[0].content[0], { type: 'text', text: '分析这些文件' });
-  assert.deepEqual(chatOpts.messages[0].content[1], { type: 'document', source: { type: 'file', file_id: 'file-1' } });
-  assert.deepEqual(chatOpts.messages[0].content[2], { type: 'document', source: { type: 'file', file_id: 'file-2' } });
+  // v0.11.1（审计 H-4）：latest_reminder 是紧贴 user 的独立消息，文件块仍拼在 user 上。
+  assert.deepEqual(chatOpts.messages.map((/** @type {any} */ m) => m.role), ['latest_reminder', 'user'], '文件回合也注入 latest_reminder（紧贴 user）');
+  assert.match(String(chatOpts.messages[0].content), /^\d{4}-\d{2}-\d{2},[^,]*,[^,]*,Web,中文$/, 'latest_reminder 五项逗号格式');
+  const userMsg = chatOpts.messages[1];
+  assert.deepEqual(userMsg.content[0], { type: 'text', text: '分析这些文件' });
+  assert.deepEqual(userMsg.content[1], { type: 'document', source: { type: 'file', file_id: 'file-1' } });
+  assert.deepEqual(userMsg.content[2], { type: 'document', source: { type: 'file', file_id: 'file-2' } });
   // v0.8.2（DS-16）：图片上传后同样以 document(file) 块引用。
-  assert.deepEqual(chatOpts.messages[0].content[3], { type: 'document', source: { type: 'file', file_id: 'file-3' } });
+  assert.deepEqual(userMsg.content[3], { type: 'document', source: { type: 'file', file_id: 'file-3' } });
   ok('㉔ --file：purpose 按扩展名选择、file_id 统一以 document 块拼进 user 消息、hasFiles=true');
 }
 {

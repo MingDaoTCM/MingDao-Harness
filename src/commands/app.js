@@ -23,11 +23,13 @@ import {
   APP_DEFAULT_MODEL,
   TTS_SAMPLE_RATE,
   apiRoot,
+  appLatestReminder,
   streamAppChat,
   uploadAppFile,
   transcribeAudio,
   synthesizeSpeech,
   supportsAppTools,
+  withLatestReminder,
 } from '../deepseek-app.js';
 // v0.8.2（T06，**依赖 T01/T06 落地**）：单一模型能力解析将由 deepseek-app.js 导出
 // `resolveAppModel(cfg)`（CLI / Web / 配置归一同一结论）。用命名空间引用以便在它落地前后
@@ -187,6 +189,19 @@ export function resolveAppModel(cfg) {
       : '';
   const model = configured || APP_DEFAULT_MODEL;
   return supportsAppTools(model) ? model : APP_DEFAULT_MODEL;
+}
+
+/**
+ * CLI 侧的模型解析**结果**（含“是否发生回落”，审计 M-9）：与 Web 同源，委托
+ * `deepseek-app.js#resolveAppModelInfo`；老内核无该导出时降级为“无回落信息”。
+ * @param {any} cfg
+ * @returns {{model: string, configured: string, fellBack: boolean}}
+ */
+export function resolveAppModelInfo(cfg) {
+  const single = /** @type {any} */ (deepseekApp).resolveAppModelInfo;
+  if (typeof single === 'function') return single(cfg);
+  const model = resolveAppModel(cfg);
+  return { model, configured: model, fellBack: false };
 }
 
 /**
@@ -541,7 +556,10 @@ export async function handleApp(cmd, args, overrides = {}) {
     return true;
   }
   const appCfg = normalizeAppApi(cfg?.appApi);
-  const model = resolveAppModel(cfg);
+  // 审计 M-9（v0.11.1）：回落 flash 不能静默——拿回落事实，稍后给用户一行可见提示
+  // （--json 模式不能往 stdout 打提示行，改为在 JSON 里带 model/fellBackFrom）。
+  const modelInfo = resolveAppModelInfo(cfg);
+  const model = modelInfo.model;
   const resolveConfig = overrides.resolveProviderConfig || resolveProviderConfig;
   /** @type {any} */
   let pc;
@@ -564,6 +582,15 @@ export async function handleApp(cmd, args, overrides = {}) {
   if (!baseUrl) {
     fail(out, '缺少 API 地址（baseUrl）：请运行 mingdao init 重新配置。');
     return true;
+  }
+  // 审计 M-9：回落一行可见提示（--json 的可见性放到 JSON 字段，避免污染机器可读 stdout）。
+  if (modelInfo.fellBack && !parsed.json) {
+    out.print(
+      style(
+        `提示：应用模式仅支持 ${APP_DEFAULT_MODEL}（服务端工具要求），本次已从 ${modelInfo.configured} 回落。`,
+        C.dim,
+      ),
+    );
   }
 
   // v0.8.2（T05）：文件 IO 一律异步；默认实现不再 `readFileSync` 整文件读。
@@ -846,7 +873,9 @@ export async function handleApp(cmd, args, overrides = {}) {
     }
   }
 
-  const messages = buildAppMessages(parsed.question, attachments);
+  // 审计 H-4（v0.11.1）：官方 latest_reminder 是**一条独立消息**（不是 system 前缀），必须紧贴
+  // 它所属的 user 消息之前；`withLatestReminder` 幂等注入（日期本地时区、地点取 MINGDAO_APP_LOCATION）。
+  const messages = withLatestReminder(buildAppMessages(parsed.question, attachments), appLatestReminder());
   // 配置提供默认值，命令开关只能「开」（--search/--think）或「关」（--no-url）——
   // 未配置 appApi 时归一化结果与命令文档默认值一致（search=false / readUrl=true / thinking=false）。
   const search = parsed.search || appCfg.search;
@@ -887,6 +916,9 @@ export async function handleApp(cmd, args, overrides = {}) {
   if (onDelta) onDelta.flush();
   // 用量入账（成功/拒答/流内失败都记：上游可能已经计费；记账失败只 warn）。
   recordCostUsage(result?.usage, requestStartAt);
+  // 审计 M-9：--json 不能打印提示行（会破坏机器可读），回落信息作为字段返回（只在真回落时出现，
+  // 未回落时 JSON 形状与旧版完全一致）。
+  const fallbackJson = modelInfo.fellBack ? { model, fellBackFrom: modelInfo.configured } : {};
 
   // —— 拒答（T02）：撤回已流出的正文，只打印固定安全拒答文案，退出码非零 ——
   const refused = result?.outcome === 'refused' || result?.stopReason === 'refusal' || result?.refused === true;
@@ -901,6 +933,7 @@ export async function handleApp(cmd, args, overrides = {}) {
             outcome: 'refused',
             error: String(result?.error || APP_REFUSAL_MESSAGE),
             stopReason: 'refusal',
+            ...fallbackJson,
             usage: result?.usage ?? null,
           },
           null,
@@ -923,7 +956,7 @@ export async function handleApp(cmd, args, overrides = {}) {
   const shaped = formatAppResult(result || {});
   if (parsed.json) {
     if (ok) {
-      out.print(JSON.stringify(shaped.json, null, 2));
+      out.print(JSON.stringify({ ...shaped.json, ...fallbackJson }, null, 2));
     } else {
       out.print(
         JSON.stringify(
@@ -936,6 +969,7 @@ export async function handleApp(cmd, args, overrides = {}) {
             stopReason: shaped.json.stopReason,
             // 传输层的机器可读终态（T01：truncated/failed）；旧实现没有该字段时不硬塞。
             ...(result?.outcome ? { outcome: String(result.outcome) } : {}),
+            ...fallbackJson,
           },
           null,
           2

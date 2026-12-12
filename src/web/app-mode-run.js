@@ -18,8 +18,8 @@
 //     不落盘 user/assistant、不发 `done.ok:true`，走唯一失败收尾；
 //   · 发送前跑 `cost-guard` 判据；用量落 `cache-stats`（失败只 warn，绝不影响已产出的回答）。
 
-import { appFrameOf, buildAppMessages, appModelOf, APP_NO_KEY_MESSAGE } from './app-mode.js';
-import { streamAppChat } from '../deepseek-app.js';
+import { appFrameOf, buildAppMessages, appModelInfoOf, APP_NO_KEY_MESSAGE } from './app-mode.js';
+import { APP_DEFAULT_MODEL, appLatestReminder, streamAppChat, withLatestReminder } from '../deepseek-app.js';
 import { resolveProviderConfig } from '../providers/index.js';
 import { recordUsageAsync } from '../cachestats.js';
 import { checkCostGuard } from '../cost-guard.js';
@@ -50,7 +50,10 @@ export async function runAppModeChat(deps) {
     chatFailure, finishChat,
   } = deps;
   try {
-    const appModel = appModelOf(cfg);
+    // 审计 M-9（v0.11.1）：`resolveAppModel` 会静默把不支持的模型换成 flash；这里拿到回落事实，
+    // 用户可见地披露（banner 帧 + done 帧 model 字段），不再只写 srvlog。
+    const modelInfo = appModelInfoOf(cfg);
+    const appModel = modelInfo.model;
     const appCfg = /** @type {any} */ (cfg?.appApi) || {};
     const pc = resolveProviderConfig(cfg, appModel) || {};
     // 可注入点（v0.8.1）：`MINGDAO_APP_BASEURL` 显式优先于 provider 配置——自托管网关/测试桩用
@@ -63,6 +66,14 @@ export async function runAppModeChat(deps) {
       send({ type: 'error', message: APP_NO_KEY_MESSAGE });
       finishChat();
       return;
+    }
+    if (modelInfo.fellBack) {
+      // 回落是“正常可用但降级”：只提示，不拦截（banner 走既有非阻断通道）。
+      srvlog(`chat 应用模式模型回落 ${taskId} ${modelInfo.configured} → ${appModel}`);
+      send({
+        type: 'banner',
+        text: `应用模式仅支持 ${APP_DEFAULT_MODEL}（服务端工具要求），本轮已从 ${modelInfo.configured} 切换；如需该模型请关闭应用模式。`,
+      });
     }
     // 发送前的费用护栏（与 Agent 路径同一判据）：日上限超限时**不发请求**并说明原因。
     // 护栏自身读失败/无配置时返回 null（放行）——护栏不得成为聊天的新单点故障。
@@ -96,7 +107,12 @@ export async function runAppModeChat(deps) {
     srvlog(`chat 应用模式 ${taskId} model=${appModel} search=${body.search === true} think=${body.think === true}`);
     // 历史裁剪：服务端工具路径只发文本消息（tool/system/附件数组一律不进 Messages 请求）。
     // v0.8.2（T04）：assistant 的协议原始块（数组 content）原样深拷贝回传，按完整回合原子裁剪。
-    const appMessages = buildAppMessages(session.messages, userMessage, { maxTurns: 8 });
+    // 审计 H-4（v0.11.1）：官方 latest_reminder 是**一条独立消息**（不是 system 前缀），必须紧贴
+    // 本轮 user 之后——`withLatestReminder` 幂等注入，日期取本地时区，地点可选（MINGDAO_APP_LOCATION）。
+    const appMessages = withLatestReminder(
+      buildAppMessages(session.messages, userMessage, { maxTurns: 8 }),
+      appLatestReminder(),
+    );
     // 用量入账（v0.8.2 应用模式记账）：锚定**请求发起时刻**，与 recordUsage 的峰谷价口径一致。
     const requestStartAt = Date.now();
     /**
@@ -156,8 +172,14 @@ export async function runAppModeChat(deps) {
       // 成功才把「user + assistant」两条落进会话（与 agent 路径同一把锁 / 同一个写入口）。
       /** @type {any} */
       const persistUser = { role: 'user', content: built.persistText };
+      // 审计 C-1（v0.11.1）：落盘必须是**原始协议块数组**（server_tool_use / web_*_tool_result /
+      // thinking / text，含 id / tool_use_id / kind / signature），否则下一轮回放拿不到上一轮读过的
+      // 网页内容（官方：丢 server_tool_calls 不报错，但页面静默丢失）。无原始块时才退回纯文本。
       /** @type {any} */
-      const persistAssistant = { role: 'assistant', content: r.text || '' };
+      const persistAssistant = {
+        role: 'assistant',
+        content: Array.isArray(r.rawBlocks) && r.rawBlocks.length ? r.rawBlocks : (r.text || ''),
+      };
       await withSessionLock(session.file, () => appendMessages(session.file, [persistUser, persistAssistant]));
       // 应用接口在一次请求里顺带返回会话标题：只在会话还是「默认时间戳名」时采用，
       // 绝不覆盖用户自己起的名字（与 Web 自动标题共用 renameSessionFile）。
@@ -181,6 +203,8 @@ export async function runAppModeChat(deps) {
         ok: true,
         session: path.basename(session.file),
         text: r.text || '',
+        // 审计 M-9：把**实际使用的**模型回给前端（回落时用户可对照 banner 提示）。
+        model: appModel,
         usage: r.usage,
         durationMs: entry.durationMs,
       });

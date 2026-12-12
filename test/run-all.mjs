@@ -129,6 +129,9 @@ const SUITES = [
   ['app-mode', 'node', ['test/app-mode.js']],
   // v0.8.2 T07：审计方的 24 项协议准入套件（node:test；假 fetch，描述目标行为而非反向特征）
   ['deepseek-app-contract', 'node', ['test/deepseek-app-contract.js']],
+  // v0.11.1（审计 C-1/H-4/M-9）：应用模式**往返**——真实 SSE → 落盘 → 回放含 signature；
+  // latest_reminder 消息接线；模型回落可见（假 fetch + 临时 home，零网络）
+  ['app-mode-roundtrip', 'node', ['test/app-mode-roundtrip.js']],
   // Windows 上 npm 需以 npm.cmd 调用（workbuddy 报告：spawn('npm') 无 shell 在 Windows 必 ENOENT）
   ['bench', process.platform === 'win32' ? 'npm.cmd' : 'npm', ['run', 'bench']],
 ];
@@ -143,17 +146,28 @@ function run(cmd, cmdArgs, suite) {
     // **spawn .cmd/.bat 未开 shell 会同步抛 EINVAL**——此时 ChildProcess 根本没被创建，
     // 下面的 child.on('error') 永远收不到，Promise 直接 reject → 汇总器崩溃，
     // 前面套件的失败详情与汇总表全部丢失（bench 的 214 条断言就此在 Windows 上静默空转）。
-    // 所以两手都要：Windows 加 shell，且同步启动路径也 try/catch（记为套件失败，不崩汇总器）。
-    // （第三方评估 v0.6.5 报告 §4.3 实测；CI 未暴露是因为覆盖率步骤只在 Linux + Node 20 上跑
-    //   `npm run coverage`——run-all 在 Windows 腿上从不执行。）
+    //
+    // v0.11.1（审计 H-8 附带发现）：旧实现的绕法是 `shell: true` + 参数数组，Node 会报
+    // **DEP0190**（「参数未经转义、仅拼接」= 注入形态）。现在改为**显式 cmd.exe /d /s /c 包装**
+    // 且 `shell: false`：整条命令行由我们拼成**一个**参数交给 cmd（`windowsVerbatimArguments`
+    // 保证 Node 不再二次转义/加引号），与 Node 内部 shell:true 的形态一致但去掉了弃用告警。
+    // 参数是**硬编码**的套件名/测试文件名（SUITES 表，不含任何外部输入、当前也不含空格），
+    // 不经过 shell 解释用户数据。
+    const env = coverage ? { ...process.env, NODE_V8_COVERAGE: path.join(root, '.coverage') } : process.env;
     let child;
     try {
-      child = spawn(cmd, cmdArgs, {
-        cwd: root,
-        stdio: 'pipe',
-        shell: process.platform === 'win32',
-        env: coverage ? { ...process.env, NODE_V8_COVERAGE: path.join(root, '.coverage') } : process.env,
-      });
+      if (process.platform === 'win32') {
+        const line = [cmd, ...cmdArgs].join(' ');
+        child = spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], {
+          cwd: root,
+          stdio: 'pipe',
+          shell: false,
+          windowsVerbatimArguments: true, // 命令行已按 cmd 形态拼好，禁止 Node 再转义
+          env,
+        });
+      } else {
+        child = spawn(cmd, cmdArgs, { cwd: root, stdio: 'pipe', shell: false, env });
+      }
     } catch (/** @type {any} */ err) {
       console.log(`❌ ${suite}（进程启动失败：${err?.message || err}）`);
       resolve({ suite, ok: false, out: String(err?.message || err) });

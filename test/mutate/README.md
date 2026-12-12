@@ -19,7 +19,24 @@ node test/mutate/run.mjs batch12    # 只跑某一批
 
 ## 变异总数
 
-变异总数：931（由 `scripts/doc-lint.mjs` 守卫：文档里的数字必须等于各 `batch*.mjs` 里真实的 `name:` 条数，漂移即 CI 红）。
+变异总数：953（由 `scripts/doc-lint.mjs` 守卫：文档里的数字必须等于各 `batch*.mjs` 里真实的 `name:` 条数，漂移即 CI 红）。
+
+> v0.11.1（审计 C-1 / H-4 / M-9，应用模式往返 + latest_reminder + 模型回落可见）：新增
+> `batch99-appmode-roundtrip`（10 条）——① rawBlocks 被改写成 UI 块名（协议要求 `server_tool_use` /
+> `web_fetch_tool_result`，`tool_use`/`fetch_result` 回传会 400 或静默丢上下文） / ② `text_delta` 不回填
+> 对应原始块（落盘正文为空） / ③ 成功回合只落纯文本（C-1 原缺陷：协议块与 signature 全丢） /
+> ④ Web 不注入 `latest_reminder` / ⑤ reminder 幂等失效（重复叠加） / ⑥ CLI 不注入 reminder /
+> ⑦ Web 模型回落不提示（M-9 原缺陷） / ⑧ `done` 帧丢 model / ⑨ CLI 回落不打印提示 /
+> ⑩ `--json` 回落字段缺失。都跑 `test/app-mode-roundtrip.js`（真实 SSE → 落盘 → 回放往返）。
+> batches 931 → 953（含并行道 `batch100` 的 3 条、`batch101` 的 9 条；本道新增 10 条）。
+
+> v0.11.1（审计 C-2 / H-7，bash 结局语义 + Windows 引号）：新增 `batch100-bash-v0111`（3 条）——
+> ① forceTimer 兜底出口退回 `ok: true`（管道被孙进程持有、进程组被强杀，退出码不可知仍报成功）；
+> ② close 出口退回 `ok: !timedOut`（非零退出码 / `code === null` 仍报成功，H-7 原缺陷）；
+> ③ Windows 分支退回「参数数组 + cmd.exe」（C-2：`"` 被 Node 转义成 `\"`，cmd.exe 不认）。
+> ③ 在 macOS/Linux 上靠 `test/tools-hardening.js` 的**结构断言**抓（win32 分支不执行），
+> 行为断言留给 Windows 腿。另：`batch94` ⑨ 的 `from` 锚点随 close 出口新判据同步更新。
+> batches 931 → 934。
 
 > v0.11.0（patch，CI 实跑修正 3 条）：新增 `batch98-fs-home-fence`（3 条）——v0.11.0 的 P1 围栏修复
 > 在 CI 四条腿上红：把**整个 MINGDAO_HOME** 当敏感目录 deny（家目录当工作区时普通文件写不了），

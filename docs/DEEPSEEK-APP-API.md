@@ -1,8 +1,9 @@
 # DeepSeek 应用全家桶 API（v0.8.0）
 
 > 读这篇的人分两类：**用的人**只看 §1/§5，**维护的人**看 §3/§7。
-> 实现：`src/deepseek-app.js`（零依赖、可注入 fetch）；回归：`test/deepseek-app.js`（17 项）；
-> 变异守卫：`test/mutate/batch90-app-api.mjs`。协议以官方文档与
+> 实现：`src/deepseek-app.js`（零依赖、可注入 fetch）；回归：`test/deepseek-app.js`、
+> `test/app-mode-roundtrip.js`（v0.11.1 往返套件）；变异守卫：`test/mutate/batch90-app-api.mjs`
+> 与 `test/mutate/batch99-appmode-roundtrip.mjs`。协议以官方文档与
 > [chat-demo 源码](https://github.com/deepseek-ai/chat-demo) 为准，本文不重复抄字段表。
 
 ## 1. 能力清单
@@ -15,7 +16,7 @@
 | 文件输入 | 先 `POST /anthropic/v1/files` 拿 `file_id`，请求里放 `document` 块 | 上传时定 `purpose`；引用文件带 `anthropic-beta` 头 |
 | 安全校验 | `safety_check: {level:'high'|'low'}` | 处理 `stop_reason: refusal`（换成拒答文案） |
 | 会话标题 | `title: {enabled:true}` | 从 `message_delta.delta.title` 取，**不再单独调一次模型** |
-| 日期/位置提醒 | `latest_reminder` 文本（见 §4） | 拼进 system 或首条 user 消息 |
+| 日期/位置提醒 | `latest_reminder` 文本（见 §4） | 作为 `{role:'latest_reminder'}` **消息**紧贴 user 之前（不是 system 前缀） |
 | ASR（语音转文字） | `POST {base}/v1/tools/asr`（multipart） | Bearer 鉴权；取回 `text` |
 | TTS（朗读） | `POST {base}/v1/tools/tts`（JSON） | Bearer 鉴权；返回裸 PCM（24kHz 单声道 16-bit 小端） |
 
@@ -95,6 +96,18 @@
 `buildLatestReminder({now, weekday, location, channel, language})` 按此产出；缺省渠道 `Web`、语言 `中文`。
 日期换成 UTC 会在跨时区时差一天，别改。
 
+**接线方式（v0.11.1，审计 H-4）**：官方形状是 `messages` 里一条**独立消息**
+`{"role":"latest_reminder","content":"<date>,<weekday>,<location>,<platform>,<language>"}`，
+必须**紧贴**在它所属的 `user` 消息之前（否则 400）；`content` 必须是字符串（否则 422）。
+**不要**把这段文本塞进 system——那不是官方约定的位置，也会污染既有系统提示。
+
+- CLI（`mingdao app`）与 WebUI 应用模式都在发请求前用
+  `withLatestReminder(buildAppMessages(...), appLatestReminder())` 注入；
+- `withLatestReminder` **幂等**：同一文本已在位时不重复插入，文本变化只替换那一条；
+- 地点是可选字段：本机没有可靠来源，只从环境变量 `MINGDAO_APP_LOCATION` 读取（可留空），
+  绝不按 IP/时区猜城市；日期取**本地**时区；
+- 历史里旧轮次的 reminder 可以不补回（官方允许，只降低前缀缓存命中）。
+
 ## 5. MDH 里怎么用
 
 ```bash
@@ -136,5 +149,10 @@ mingdao app "问题" --file report.pdf  # 文件输入（自动上传 + 引用 f
   → `node scripts/preflight.mjs` → `node scripts/doc-lint.mjs`。
 - 改协议形状（请求字段/块类型）时，`batch90` 的 `from` 锚点要同步更新，否则批次会报「变异点未找到」。
 - 已知未覆盖：ASR 的 `Bearer` 头没有独立断言（改坏不会被现有测试抓到），见 `batch90` 注释。
-- `read_link` 的 `signature` 只在 `web_fetch_tool_result` 里保存；`server_tool_use` 的 `signature`
-  delta 目前不参与回传拼装——多轮回传需求若变，需要连带改 `applyAppEvent`。
+- 多轮回放（v0.11.1 已修）：`applyAppEvent` 额外产出 `out.rawBlocks`——`content_block_start` 的
+  **原始协议块深拷贝**（`server_tool_use` / `web_*_tool_result` / `thinking` / `text`，含
+  `id`/`tool_use_id`/`kind`/`signature`/未知字段），`content_block_delta` 按 `index` 回填
+  `text`/`thinking`/`signature`；Web 成功回合落盘 `content: rawBlocks`（无原始块才退回纯文本）。
+  `out.blocks/searches/fetches` 仍是 UI 口径（`tool_use`/`fetch_result`），**不要**拿它们回传。
+- 已知边界：WebUI 重新打开历史会话时前端按纯文本渲染 `content`；应用模式落盘的是协议块数组，
+  会话回显需要前端补数组→文本的投影（不在 v0.11.1 范围，见 `test/app-mode.js` ④-3 的落盘断言）。

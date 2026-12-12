@@ -332,6 +332,9 @@ const sleep = (/** @type {number} */ ms) => new Promise((r) => setTimeout(r, ms)
     eq(tools.includes('deepseek_read_url'), true, 'readUrl 默认开 → 声明服务端阅读工具');
     eq(areq.body.messages.at(-1), { role: 'user', content: '应用模式问题' }, '请求 messages 末尾是当前 user 文本');
     eq(areq.body.messages.some((m) => m.role === 'tool' || m.role === 'system'), false, '应用接口 messages 里没有 tool/system 消息');
+    // v0.11.1（审计 H-4）：latest_reminder 必须是紧贴 user 的独立消息（官方形状，不是 system 前缀）。
+    eq(areq.body.messages.at(-2)?.role, 'latest_reminder', '本轮 user 之前必须紧跟 latest_reminder 消息');
+    assert.match(String(areq.body.messages.at(-2)?.content || ''), /^\d{4}-\d{2}-\d{2},[^,]*,[^,]*,Web,中文$/, 'latest_reminder 五项逗号格式');
     ok('服务端：一轮 1 次请求 / MINGDAO_APP_BASEURL / 服务端工具与 think / 历史裁剪后消息');
 
     const types = frames.map((f) => f.type);
@@ -371,7 +374,22 @@ const sleep = (/** @type {number} */ ms) => new Promise((r) => setTimeout(r, ms)
       .map((l) => JSON.parse(l));
     eq(lines.map((m) => m.role), ['user', 'assistant'], '会话落盘只有 user + assistant 两条（应用模式不在会话里留工具消息）');
     eq(lines[0].content, '应用模式问题', 'user 消息内容');
-    eq(lines[1].content, '这是应用模式回答。', 'assistant 消息内容 = 应用接口正文');
+    // v0.11.1（审计 C-1）：assistant 落盘的是**原始协议块数组**（多轮回放真源），不再是纯文本。
+    eq(
+      lines[1].content,
+      [
+        { type: 'thinking', thinking: '先想一想。' },
+        { type: 'server_tool_use', id: 's1', name: 'deepseek_web_search', input: { action: 'search', queries: ['深蓝', 'DeepSeek'] }, kind: 'search' },
+        {
+          type: 'web_search_tool_result',
+          tool_use_id: 's1',
+          content: [{ type: 'web_search_result', title: '结果一', url: 'https://example.com/a', snippet: '片段一', site_name: 'example' }],
+          kind: 'search',
+        },
+        { type: 'text', text: '这是应用模式回答。' },
+      ],
+      'assistant 消息内容 = 原始协议块数组（types/tool_use_id/kind 原样保留，signature 同类字段不丢）',
+    );
     ok('会话落盘：user+assistant 两条 + 服务端标题改名（默认时间戳名才改）');
 
     // —— ④-4 关闭态：不带 appMode → 原 Agent 路径，无应用模式帧 ——

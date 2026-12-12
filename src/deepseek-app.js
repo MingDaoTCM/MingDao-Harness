@@ -70,6 +70,29 @@ export function supportsAppTools(model) {
 }
 
 /**
+ * 解析本次应用请求实际使用的模型，同时**暴露“发生了回落”这一事实**（审计 M-9）。
+ *
+ * 为什么不能只返回字符串：`resolveAppModel()` 对不支持的模型一律回落 `deepseek-flash`，
+ * 但调用方看不到“用户配的 pro 被换成了 flash”——能力与价格都变了却零提示。
+ * 这里把候选值与 `fellBack` 一起返回，CLI / Web 据此给可见提示；判据仍只有这一份。
+ * @param {any} cfg
+ * @returns {{model: string, configured: string, fellBack: boolean}}
+ */
+export function resolveAppModelInfo(cfg) {
+  const appModel = cfg && typeof cfg === 'object' ? cfg.appApi?.model : undefined;
+  const candidate = typeof appModel === 'string' && appModel.trim()
+    ? appModel.trim()
+    : (cfg && typeof cfg === 'object' && typeof cfg.model === 'string' ? cfg.model.trim() : '');
+  const supported = supportsAppTools(candidate);
+  return {
+    model: supported ? candidate : APP_DEFAULT_MODEL,
+    configured: candidate,
+    // 只有“用户确实配了一个模型、且它不被支持”才算回落；完全没配置时用默认值是正常缺省，不该刷提示。
+    fellBack: Boolean(candidate) && !supported,
+  };
+}
+
+/**
  * 解析本次应用请求实际使用的模型：`cfg.appApi.model` 优先，其次 `cfg.model`；
  * 候选值经 `supportsAppTools()` 校验，**不支持或缺失一律回落 `APP_DEFAULT_MODEL`**。
  *
@@ -80,11 +103,7 @@ export function supportsAppTools(model) {
  * @returns {string}
  */
 export function resolveAppModel(cfg) {
-  const appModel = cfg && typeof cfg === 'object' ? cfg.appApi?.model : undefined;
-  const candidate = typeof appModel === 'string' && appModel.trim()
-    ? appModel.trim()
-    : (cfg && typeof cfg === 'object' && typeof cfg.model === 'string' ? cfg.model.trim() : '');
-  return supportsAppTools(candidate) ? candidate : APP_DEFAULT_MODEL;
+  return resolveAppModelInfo(cfg).model;
 }
 
 /**
@@ -140,6 +159,44 @@ function pairingOf(/** @type {any} */ out) {
   return /** @type {Map<string, any>} */ (m);
 }
 
+/** `content_block.index → out.rawBlocks 里的原始块` 的索引（与 pairIndex 同款：按 out 隔离，
+ *  不往返回对象上塞非协议字段）。text/thinking/signature delta 靠它回填到对应原始块。 */
+const rawIndex = new WeakMap();
+
+/** @param {any} out */
+function rawIndexOf(/** @type {any} */ out) {
+  let m = rawIndex.get(out);
+  if (!m) {
+    m = new Map();
+    rawIndex.set(out, m);
+  }
+  return /** @type {Map<number, any>} */ (m);
+}
+
+/**
+ * 原始协议块的**深拷贝**。
+ *
+ * 为什么不用 `structuredClone`：与 `web/app-mode.js#cloneProtocol` 同口径——历史/事件里可能混入
+ * `instanceof` 未知的普通对象，递归拷贝只保留可枚举自有字段，不会因运行时特性差异整段抛错；
+ * 同时保证聚合结果与上游事件对象**不共享引用**（调用方改事件不会污染已聚合的原始块）。
+ * @param {any} value
+ * @returns {any}
+ */
+function cloneRawBlock(value) {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map(cloneRawBlock);
+  /** @type {Record<string, any>} */
+  const out = {};
+  for (const key of Object.keys(value)) out[key] = cloneRawBlock(value[key]);
+  return out;
+}
+
+/** @param {any} out @returns {any[]} */
+function rawBlocksOf(/** @type {any} */ out) {
+  if (!Array.isArray(out.rawBlocks)) out.rawBlocks = [];
+  return out.rawBlocks;
+}
+
 /**
  * 把「日期/星期/地点/渠道/语言」拼成官方约定的 latest_reminder 文本。
  * 官方 demo：`2026-11-14,Saturday,浙江杭州,Web,中文`（五项逗号分隔，日期用**本地**时区）。
@@ -151,6 +208,66 @@ export function buildLatestReminder({ now = new Date(), weekday, location = '', 
   const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
   const wd = weekday || ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][now.getDay()];
   return [date, wd, location, channel, language].join(',');
+}
+
+/**
+ * 本轮应用请求要注入的 latest_reminder 文本（CLI 与 Web 的唯一来源）。
+ *
+ * 地点是可选字段（官方允许为空，且可含逗号）：本机没有可靠的地点来源，所以只从环境变量
+ * `MINGDAO_APP_LOCATION` 取（用户知情配置），缺省留空——绝不猜城市/时区名。
+ * 日期仍取**本地**时区（官方明确：换 UTC 会在跨时区差一天）。
+ * @param {{now?: Date, location?: string, channel?: string, language?: string}} [opts]
+ * @returns {string}
+ */
+export function appLatestReminder({
+  now = new Date(),
+  location = String(process.env.MINGDAO_APP_LOCATION || '').trim(),
+  channel = 'Web',
+  language = '中文',
+} = {}) {
+  return buildLatestReminder({ now, location, channel, language });
+}
+
+/**
+ * 把 latest_reminder 文本按官方约定接进 `messages`（审计 H-4：此前 `buildLatestReminder`
+ * 只有定义与单测、主路径零调用，联网搜索拿不到当前日期/地点 → 命中历史内容）。
+ *
+ * 官方形状**不是** system 前缀，而是一条独立消息：
+ *   `{ role: 'latest_reminder', content: '<date>,<weekday>,<location>,<platform>,<language>' }`，
+ * 必须**紧贴**在它所属的 `user` 消息之前（否则 400），且 `content` 必须是字符串（否则 422）。
+ * 这里注入到“最后一条 user”之前——即本轮提问；历史轮次的 reminder 允许不补（只降低缓存命中）。
+ *
+ * 幂等（可重复调用）：
+ *   · 该 user 之前已是同一文本的 reminder → 原样返回，不叠加；
+ *   · 文本不同（时钟变化 / 旧文本残留）→ 只替换那一条，不新增第二条；
+ *   · reminder 为空 / 没有 user 消息 → 返回输入副本（不注入、不抛错）。
+ * 纯函数：不改入参，返回新数组（浅拷贝，元素对象复用）。
+ * @param {any[]} messages
+ * @param {string} reminder
+ * @returns {any[]}
+ */
+export function withLatestReminder(messages, reminder) {
+  const list = Array.isArray(messages) ? messages : [];
+  const out = list.slice();
+  const line = String(reminder ?? '').trim();
+  if (!line) return out;
+  let at = -1;
+  for (let i = out.length - 1; i >= 0; i -= 1) {
+    const m = out[i];
+    if (m && typeof m === 'object' && m.role === 'user') {
+      at = i;
+      break;
+    }
+  }
+  if (at < 0) return out;
+  const prev = at > 0 ? out[at - 1] : null;
+  if (prev && typeof prev === 'object' && prev.role === 'latest_reminder') {
+    if (String(prev.content ?? '').trim() === line) return out;
+    out[at - 1] = { ...prev, content: line };
+    return out;
+  }
+  out.splice(at, 0, { role: 'latest_reminder', content: line });
+  return out;
 }
 
 /**
@@ -232,7 +349,7 @@ function feedSseLine(state, line) {
  *   { type:'refusal' }（拒答终态，UI 必须撤回已显示的正文）
  *
  * @param {{baseUrl: string, apiKey?: string, model?: string, system?: string, messages?: any[], thinking?: boolean, search?: boolean, readUrl?: boolean, safetyLevel?: 'high'|'low'|'off', title?: boolean, maxTokens?: number, signal?: AbortSignal, onDelta?: (e: any) => void, fetchImpl?: typeof fetch, timeoutMs?: number, hasFiles?: boolean}} p
- * @returns {Promise<{ok: boolean, outcome: 'ok'|'truncated'|'failed'|'refused', error?: string, status?: number, text: string, thinking: string, blocks: any[], citations: any[], searches: any[], fetches: any[], title: string, usage: any, stopReason: string}>}
+ * @returns {Promise<{ok: boolean, outcome: 'ok'|'truncated'|'failed'|'refused', error?: string, status?: number, text: string, thinking: string, blocks: any[], rawBlocks: any[], citations: any[], searches: any[], fetches: any[], title: string, usage: any, stopReason: string}>}
  */
 export async function streamAppChat({
   baseUrl,
@@ -264,8 +381,8 @@ export async function streamAppChat({
   if (signal?.aborted) onAbort();
   else signal?.addEventListener('abort', onAbort, { once: true });
   const timer = setTimeout(() => ctrl.abort(new Error('应用接口请求超时')), timeoutMs);
-  /** @type {{text: string, thinking: string, blocks: any[], citations: any[], searches: any[], fetches: any[], title: string, usage: any, stopReason: string}} */
-  const out = { text: '', thinking: '', blocks: [], citations: [], searches: [], fetches: [], title: '', usage: null, stopReason: '' };
+  /** @type {{text: string, thinking: string, blocks: any[], rawBlocks: any[], citations: any[], searches: any[], fetches: any[], title: string, usage: any, stopReason: string}} */
+  const out = { text: '', thinking: '', blocks: [], rawBlocks: [], citations: [], searches: [], fetches: [], title: '', usage: null, stopReason: '' };
   /** @type {Map<number, any>} */
   const openBlocks = new Map();
   /** @type {any} */
@@ -409,7 +526,7 @@ export async function streamAppChat({
  * 把一个流事件并入聚合结果（纯函数式：只改传入的 out/openBlocks）。
  * 单独导出便于用录制帧做单测，不必起网络。
  * @param {any} ev
- * @param {{text:string, thinking:string, blocks:any[], citations:any[], searches:any[], fetches:any[], title:string, usage:any, stopReason:string}} out
+ * @param {{text:string, thinking:string, blocks:any[], rawBlocks?:any[], citations:any[], searches:any[], fetches:any[], title:string, usage:any, stopReason:string}} out
  * @param {Map<number, any>} openBlocks
  * @param {(e:any)=>void} [onDelta]
  */
@@ -423,6 +540,14 @@ export function applyAppEvent(ev, out, openBlocks, onDelta) {
     const block = ev.content_block || {};
     const index = Number(ev.index ?? 0);
     openBlocks.set(index, block);
+    // 审计 C-1（v0.11.1）：**原始协议块**是多轮回放的真源——`server_tool_use` /
+    // `web_search_tool_result` / `web_fetch_tool_result` / `thinking` 的 `type`/`id`/`tool_use_id`/
+    // `kind`/`signature`/未知字段必须原样保留，绝不能落 `out.blocks` 里的 UI 化名字
+    // （那里被改写成 tool_use/search_result/fetch_result，直接回传会 400 或静默丢上下文）。
+    // 深拷贝：聚合结果不得与上游事件对象共享引用（调用方复用/改造事件时不能污染已聚合块）。
+    const raw = cloneRawBlock(block);
+    rawBlocksOf(out).push(raw);
+    rawIndexOf(out).set(index, raw);
     if (block.type === 'thinking') return;
     if (block.type === 'text') { if (block.text) { out.text += block.text; onDelta?.({ type: 'text', text: block.text }); } return; }
     if (block.type === 'server_tool_use') {
@@ -485,9 +610,29 @@ export function applyAppEvent(ev, out, openBlocks, onDelta) {
   }
   if (ev.type === 'content_block_delta') {
     const delta = ev.delta || {};
-    if (delta.type === 'thinking_delta' && delta.thinking) { out.thinking += delta.thinking; onDelta?.({ type: 'thinking', text: delta.thinking }); }
-    else if (delta.type === 'signature_delta') { /* 签名用于多轮回传原块，这里不需要 */ }
-    else if (delta.type === 'text_delta' && delta.text) { out.text += delta.text; onDelta?.({ type: 'text', text: delta.text }); }
+    // 审计 C-1：delta 必须回填到**对应的原始块**（按 `content_block.index`），否则落盘的
+    // `{type:'text', text:''}` / thinking 块没有正文，回放时等于把上一轮内容清空。
+    const raw = rawIndexOf(out).get(Number(ev.index ?? 0));
+    /** @param {string} field @param {any} piece */
+    const appendRaw = (field, piece) => {
+      const text = typeof piece === 'string' ? piece : '';
+      if (!text || !raw || typeof raw !== 'object') return;
+      raw[field] = String(raw[field] ?? '') + text;
+    };
+    if (delta.type === 'thinking_delta' && delta.thinking) {
+      appendRaw('thinking', delta.thinking);
+      out.thinking += delta.thinking;
+      onDelta?.({ type: 'thinking', text: delta.thinking });
+    }
+    else if (delta.type === 'signature_delta' && delta.signature) {
+      // 签名用于多轮回传原块（thinking / 页面内容），必须跟着原始块走。
+      appendRaw('signature', delta.signature);
+    }
+    else if (delta.type === 'text_delta' && delta.text) {
+      appendRaw('text', delta.text);
+      out.text += delta.text;
+      onDelta?.({ type: 'text', text: delta.text });
+    }
     else if (delta.type === 'citations_delta' && delta.citation) {
       const c = { url: delta.citation.url || '', title: delta.citation.title || '', cited: delta.citation.cited_text || '' };
       out.citations.push(c);
@@ -541,12 +686,12 @@ function errorText(err) {
 /**
  * @param {string} error
  * @param {number} [status]
- * @returns {{ok: false, outcome: 'failed', error: string, status: number|undefined, text: string, thinking: string, blocks: any[], citations: any[], searches: any[], fetches: any[], title: string, usage: any, stopReason: string}}
+ * @returns {{ok: false, outcome: 'failed', error: string, status: number|undefined, text: string, thinking: string, blocks: any[], rawBlocks: any[], citations: any[], searches: any[], fetches: any[], title: string, usage: any, stopReason: string}}
  */
 function appFail(error, status) {
   return {
     ok: false, outcome: 'failed', error, status,
-    text: '', thinking: '', blocks: [], citations: [], searches: [], fetches: [], title: '', usage: null, stopReason: '',
+    text: '', thinking: '', blocks: [], rawBlocks: [], citations: [], searches: [], fetches: [], title: '', usage: null, stopReason: '',
   };
 }
 

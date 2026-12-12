@@ -208,3 +208,19 @@ export function appModelOf(cfg) {
   const raw = typeof model === 'string' && model.trim() ? model.trim() : APP_DEFAULT_MODEL;
   return supportsAppTools(raw) ? raw : APP_DEFAULT_MODEL;
 }
+
+/**
+ * 应用模式的模型解析**结果**（含“是否发生了静默回落”，审计 M-9）。
+ *
+ * `appModelOf` 只给字符串，Web 因此无法告诉用户「你配的 deepseek-v4-pro 被换成了 flash」。
+ * 这里委托 `deepseek-app.js#resolveAppModelInfo`（与 CLI 同一判据），返回
+ * `{model, configured, fellBack}`；老版本内核无该导出时降级为“无回落信息”（fellBack=false）。
+ * @param {any} cfg
+ * @returns {{model: string, configured: string, fellBack: boolean}}
+ */
+export function appModelInfoOf(cfg) {
+  const single = /** @type {any} */ (deepseekApp).resolveAppModelInfo;
+  if (typeof single === 'function') return single(cfg);
+  const model = appModelOf(cfg);
+  return { model, configured: model, fellBack: false };
+}
