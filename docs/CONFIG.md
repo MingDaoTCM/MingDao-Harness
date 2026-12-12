@@ -503,9 +503,11 @@ WebUI 底部状态栏的「缓存命中」口径是 `hit/(hit+miss)`（分母为
   （反代部署下外部客户端的 socket 恒为 `127.0.0.1`，且 `X-Forwarded-For` 可由客户端自填）。
   本机直连自助注册有两条**显式**引导：① 设置 `MINGDAO_SYNC_ALLOW_LOOPBACK_REGISTRATION=1`——仅当
   请求来自本机直连、未启用可信反代配置且不带任何转发头时生效；② 默认 closed 且首次启动（还没有
-  账号）时，服务端在 `os.tmpdir()/mingdao-sync-bootstrap-<端口>.txt`（0600）生成**一次性引导码**，
-  本机 `mingdao sync login` 会自动读取并随注册请求提交；每成功注册一次即轮换（旧码失效），服务器
-  关闭时删除文件。经代理/带 `X-Forwarded-For` 的请求即使持有引导码也仍被拒绝。
+  账号）时，服务端在 `<系统临时目录>/mingdao-sync-bootstrap/code-<端口>.txt`（专用目录 **0700**、
+  文件 **0600**；v0.11.1 起从可预测的单个 /tmp 文件名搬入专用目录，写入用 `O_EXCL` 且拒绝跟随
+  符号链接）生成**一次性引导码**，本机 `mingdao sync login` 会自动读取（读取前做 lstat/属主/
+  权限校验）并随注册请求提交；每成功注册一次即轮换（旧码失效），服务器关闭时删除文件。
+  经代理/带 `X-Forwarded-For` 的请求即使持有引导码也仍被拒绝。
 - **可信反代**：`SYNC_TRUST_PROXY=1` 或 `SYNC_TRUST_PROXY_HOPS=<n>` 才读 `X-Forwarded-For`。
   `SYNC_TRUST_PROXY_HOPS=1` 取**右起第 1 跳**（最靠近服务端）；未设置这两个变量时完全忽略 XFF，
   来源限流不可用轮换 XFF 绕过。

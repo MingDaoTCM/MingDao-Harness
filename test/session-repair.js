@@ -259,11 +259,20 @@ try {
     assert.equal(r.ok, true, '尾部残行必须裁掉后继续修补（崩溃形态不是拒绝修补的理由）');
     assert.equal(r.trimmed, 1, '尾部残行必须被裁掉，并把裁剪行数写进结果（留痕）');
     assert.equal(r.repaired, 1, '裁掉尾部残行后必须能闭合悬空 tool.start');
+    assert.equal(r.skipped, 1, '修补前读到的坏行数必须可见（skipped=1；否则「曾经坏过」与「本来就干净」不可区分）');
     const after = E.readEvents(eventFile);
     assert.equal(after.skipped, 0, '裁剪后事件日志不得再有坏行');
     assert.equal(E.findDangling(after.events).tools.length, 0, '修补后悬空工具必须闭合');
     assert.ok(warns.some((w) => w.includes('残行')), '裁剪尾部残行必须打可见告警（不能只藏在返回值里）');
-    ok('⑪ 尾部残行：裁掉后继续修补（trimmed=1）、悬空工具闭合、告警可见');
+    // 幂等：同一份「已裁过」的日志再跑一次不得再裁/再写。
+    const trimmedOnce = fs.readFileSync(eventFile);
+    const again = E.repairEventLog(eventFile, { reason: '尾部残行幂等' });
+    assert.equal(again.ok, true, '尾部残行修补后第二次必须 ok:true');
+    assert.equal(again.repaired, 0, '幂等：第二次 repaired 必须为 0');
+    assert.equal(again.skipped, 0, '幂等：第二次 skipped 必须为 0（残行已裁掉）');
+    assert.equal(again.trimmed, 0, '幂等：第二次不得再裁一行');
+    assert.equal(fs.readFileSync(eventFile).equals(trimmedOnce), true, '幂等：第二次不得再写一个字节');
+    ok('⑪ 尾部 1 行坏：裁掉后继续修补（ok/skipped=1/repaired=1/trimmed=1）、悬空工具闭合、告警可见、二次幂等');
   }
 
   // ---------- 11b. 中段坏行（非崩溃尾巴）：仍拒绝修补且一个字节都不写 ----------
@@ -275,9 +284,63 @@ try {
     const r = E.repairEventLog(eventFile, { reason: '中段损坏测试' });
     assert.equal(r.ok, false, '中段不可解析行必须拒绝修补（裁剪会连带删掉后面的合法事件）');
     assert.equal(r.repaired, 0, '中段坏行日志不得修补任何事件');
+    assert.equal(r.skipped, 1, '中段坏行必须把 skipped=1 写进结果（可见留痕）');
+    assert.equal(r.trimmed, 0, '中段坏行不得被「裁尾」误裁（trimmed 必须为 0）');
     assert.match(String(r.error), /损坏|跳过/, '中段坏行的错误必须说明原因');
-    assert.equal(fs.readFileSync(eventFile).equals(before), true, '中段坏行拒绝时必须一个字节都不写');
-    ok('⑪b 中段坏行：仍拒绝修补（不裁剪、不写入），错误可读');
+    assert.equal(fs.readFileSync(eventFile).equals(before), true, '中段坏行拒绝时必须一个字节都不写（后面的合法事件不得被裁掉）');
+    assert.equal(E.readEvents(eventFile).skipped, 1, '中段坏行必须仍被读侧计入 skipped（证明没被悄悄裁掉）');
+    ok('⑪b 中间 1 行坏：拒修（ok:false/skipped=1/trimmed=0）、有效数据一字不裁、错误可读');
+  }
+
+  // ---------- ⑪c 末尾无换行（最后一行是**合法**完整 JSON，只是缺尾换行）：不得当成残行裁掉 ----------
+  {
+    const { eventFile } = newCase();
+    const l1 = JSON.stringify({ seq: 1, time: Date.now(), type: 'tool.start', data: { callId: 'nonl', name: 'write_file' } });
+    fs.writeFileSync(eventFile, `${l1}`); // 合法事件 + 末尾无换行
+    assert.equal(E.readEvents(eventFile).skipped, 0, '夹具前提：缺尾换行不是坏行（readEvents skipped 必须为 0）');
+    const r = E.repairEventLog(eventFile, { reason: '缺尾换行' });
+    assert.equal(r.ok, true, '末尾无换行的合法日志必须可修补');
+    assert.equal(r.trimmed, 0, '末尾无换行 ≠ 残行：不得裁掉任何字节（trimmed=0）');
+    assert.equal(r.skipped, 0, '缺尾换行不得被计入 skipped');
+    assert.equal(r.repaired, 1, '缺尾换行下仍必须闭合悬空 tool.start');
+    const after = E.readEvents(eventFile);
+    assert.equal(after.skipped, 0, '修补后不得出现坏行（新事件必须独占行）');
+    assert.deepEqual(after.events.map((e) => e.seq), [1, 2], '修补后 seq 必须连续（新事件接在第 1 条后）');
+    const once = fs.readFileSync(eventFile);
+    const again = E.repairEventLog(eventFile, { reason: '缺尾换行' });
+    assert.equal(again.repaired, 0, '幂等：缺尾换行日志第二次 repaired 必须为 0');
+    assert.equal(fs.readFileSync(eventFile).equals(once), true, '幂等：第二次不得再写');
+    ok('⑪c 末尾无换行（合法 JSON）：不裁字节（trimmed=0/skipped=0）、可修补、seq 连续、二次幂等');
+  }
+
+  // ---------- ⑪d 空文件（存在但 0 字节） ----------
+  {
+    const { eventFile } = newCase();
+    fs.writeFileSync(eventFile, '');
+    const r = E.repairEventLog(eventFile, { reason: '空文件' });
+    assert.equal(r.ok, true, '空事件文件必须 ok:true（旧会话/刚创建的正常形态，不是损坏）');
+    assert.equal(r.repaired, 0, '空文件没有悬空事件可修补');
+    assert.equal(r.skipped, 0, '空文件 skipped 必须为 0');
+    assert.equal(r.trimmed, 0, '空文件不得触发裁剪');
+    assert.deepEqual(r.dangling, { asks: [], tools: [], turns: [] }, '空文件不得报悬空');
+    assert.equal(fs.readFileSync(eventFile).length, 0, '空文件修补后必须仍是 0 字节（不得写入/补换行）');
+    assert.equal(E.repairEventLog(eventFile, { reason: '空文件幂等' }).repaired, 0, '幂等：空文件第二次 repaired 仍为 0');
+    ok('⑪d 空文件：ok:true/skipped=0/repaired=0，不写一个字节且幂等');
+  }
+
+  // ---------- ⑪e 尾部坏行是「合法 JSON 但不是事件」：不可裁 → 拒修（不能把新版本写的行裁掉） ----------
+  {
+    const { eventFile } = newCase();
+    const line1 = JSON.stringify({ seq: 1, time: Date.now(), type: 'tool.start', data: { callId: 'unknown-tail' } });
+    fs.writeFileSync(eventFile, `${line1}\n{"seq":2,"time":1,"type":"future.event.type","data":{}}\n`);
+    const before = fs.readFileSync(eventFile);
+    const r = E.repairEventLog(eventFile, { reason: '未知类型尾行' });
+    assert.equal(r.ok, false, '尾部是「合法 JSON 但类型不认识」时必须拒修（裁掉就是丢数据）');
+    assert.equal(r.repaired, 0, '拒修时不得修补任何事件');
+    assert.equal(r.trimmed, 0, '合法 JSON 行不是残行，不得裁剪');
+    assert.equal(r.skipped, 1, '读侧跳过 1 行必须可见');
+    assert.equal(fs.readFileSync(eventFile).equals(before), true, '拒修时一个字节都不写（未知类型行必须原样保留）');
+    ok('⑪e 尾部「合法 JSON 但未知类型」：拒修（不可裁）、skipped=1/trimmed=0、原文件一字不动');
   }
 
   // ---------- 12. 不存在的事件文件：不报错、不创建文件 ----------

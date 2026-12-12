@@ -74,7 +74,8 @@ function armScryptGate(password) {
   return { started, release: () => releaseResolve() };
 }
 
-const { runSyncServer } = await import(pathToFileURL(syncServerPath).href);
+const syncServerModule = await import(pathToFileURL(syncServerPath).href);
+const { runSyncServer } = syncServerModule;
 
 // ---------- 小工具 ----------
 /**
@@ -372,10 +373,19 @@ await test('F1-10 显式 MINGDAO_SYNC_REGISTRATION=closed + 允许开关：显�
 
 await test('F1-11 首启一次性引导码：无码 403 / 有效码 200 / 旧码轮换后失效', async () => {
   const s = await startSyncChild({});
-  const codeFile = path.join(os.tmpdir(), `mingdao-sync-bootstrap-${s.port}.txt`);
+  // v0.11.1：引导码固定落在 <临时目录>/mingdao-sync-bootstrap/code-<端口>.txt（0700 目录 / 0600 文件）。
+  // 路径与服务端写侧同一个来源（bootstrapCodePath），避免「测试按另一种拼法读、真实现却换了目录」。
+  const codeFile = syncServerModule.bootstrapCodePath(s.port);
   try {
     for (let i = 0; i < 40 && !fs.existsSync(codeFile); i++) await sleep(50);
     assert.ok(fs.existsSync(codeFile), '默认 closed 首次启动（无账号）应生成 0600 本机引导码文件');
+    const codeDir = path.dirname(codeFile);
+    const stDir = fs.lstatSync(codeDir);
+    assert.equal(stDir.isDirectory() && !stDir.isSymbolicLink(), true, '引导码必须落在普通目录里（专用目录，不是可预测的 /tmp 文件名）');
+    if (typeof process.getuid === 'function') {
+      assert.equal(stDir.mode & 0o777, 0o700, `引导码目录必须 0700（实际 ${(stDir.mode & 0o777).toString(8)}）`);
+      assert.equal(fs.lstatSync(codeFile).mode & 0o777, 0o600, '引导码文件必须 0600（只有本用户可读）');
+    }
     const code = fs.readFileSync(codeFile, 'utf8').trim();
     assert.match(code, /^[a-f0-9]{32}$/i, `引导码格式应是一次性随机码（实际 ${code.slice(0, 12)}…）`);
     const noCode = await post(s.port, '/api/register', { username: 'boot_nocode', password: 'password123' });
@@ -398,7 +408,7 @@ await test('F1-11 首启一次性引导码：无码 403 / 有效码 200 / 旧码
 
 await test('F1-12 首启引导码只对直连有效：经代理/带 XFF 的请求即使有码也 403', async () => {
   const s = await startSyncChild({ SYNC_TRUST_PROXY: '1' });
-  const codeFile = path.join(os.tmpdir(), `mingdao-sync-bootstrap-${s.port}.txt`);
+  const codeFile = syncServerModule.bootstrapCodePath(s.port);
   try {
     for (let i = 0; i < 40 && !fs.existsSync(codeFile); i++) await sleep(50);
     const code = fs.readFileSync(codeFile, 'utf8').trim();
@@ -411,6 +421,134 @@ await test('F1-12 首启引导码只对直连有效：经代理/带 XFF 的请�
     await s.stop();
     try {
       fs.unlinkSync(codeFile);
+    } catch {}
+  }
+});
+
+// ============================================================================
+// F1-13（v0.11.1 上版遗留 P2）引导码落盘/读取加固
+//
+// 旧实现：码写到可预测的 `os.tmpdir()/mingdao-sync-bootstrap-<port>.txt`，用 `writeFileSync`：
+//   ① sticky /tmp 下他人可预置同名符号链接 → writeFileSync 跟随它，把本机信任的一次性码写进
+//      攻击者指定的文件（泄露 → 任何人可注册）；
+//   ② 启动清理 `existsSync → unlinkSync` 在他人属主条目上 EPERM，只 warn 就继续写（写穿）；
+//   ③ 读取侧（`mingdao sync login`）直接 readFileSync 同一个可预测路径，同样不校验属主/权限。
+// 修复后：0700 专用目录 + wx 独占创建 + lstat/属主校验，无法确认就 fail-closed。
+// ============================================================================
+await test('F1-13 引导码加固：0700 专用目录 + wx 独占创建；预置符号链接 / unlink EPERM 一律 fail-closed（不写穿）', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mdh-bootstrap-scratch-'));
+  const { armBootstrapCode, bootstrapCodeDir, bootstrapCodePath } = syncServerModule;
+  const port = 45678;
+  const codeDir = bootstrapCodeDir();
+  const codePath = bootstrapCodePath(port);
+  const realUnlink = fs.unlinkSync;
+  try {
+    // 路径约定：专用 0700 目录（与服务端/客户端两侧同口径），不是可预测的单个文件名。
+    assert.equal(bootstrapCodeDir(), path.join(os.tmpdir(), 'mingdao-sync-bootstrap'), '引导码必须落在专用目录（mingdao-sync-bootstrap）');
+    assert.equal(path.basename(codePath), `code-${port}.txt`, '引导码文件名必须含端口（同一机器多实例不互相覆盖）');
+    // ⓪ 攻击前置：预置符号链接（必须发生在任何一次成功生成之前——真实形态是「服务启动前
+    //    /tmp 里已被他人占位」，此时内存里没有任何已登记的码文件，清理逻辑不会先删掉它）。
+    fs.mkdirSync(codeDir, { recursive: true, mode: 0o700 });
+    const victim = path.join(home, 'victim.txt');
+    const victimBody = 'ATTACKER-CONTENT\n';
+    fs.writeFileSync(victim, victimBody);
+    let symlinkSupported = true;
+    try {
+      fs.symlinkSync(victim, codePath);
+    } catch (e) {
+      symlinkSupported = false;
+      // 非管理员 Windows 不支持符号链接：本机构无法复现，显式打印跳过（不静默）。
+      console.log('  ℹ F1-13 跳过符号链接子用例：本机不支持创建符号链接（' + String(/** @type {any} */ (e)?.code || e) + '）');
+    }
+    if (symlinkSupported) {
+      const againstLink = armBootstrapCode(port);
+      assert.equal(againstLink.ok, false, '路径被符号链接占用时必须 fail-closed（不生成引导码）');
+      assert.equal(fs.readFileSync(victim, 'utf8'), victimBody, '绝不能跟随预置符号链接把引导码写进他人文件（旧实现会写穿）');
+      assert.equal(fs.lstatSync(codePath).isSymbolicLink(), true, '符号链接必须原样保留（不删、不覆盖、不跟随）');
+      fs.unlinkSync(codePath);
+    }
+
+    // ① 清理 unlink 失败（EPERM）：必须放弃本次生成，而不是「warn 一下继续写」。
+    fs.writeFileSync(codePath, 'stale-bootstrap\n', { mode: 0o600 });
+    fs.unlinkSync = function (p, ...rest) {
+      if (path.resolve(String(p)) === path.resolve(codePath)) {
+        const err = /** @type {any} */ (new Error('EPERM: operation not permitted'));
+        err.code = 'EPERM';
+        throw err;
+      }
+      return realUnlink.call(fs, p, ...rest);
+    };
+    /** @type {any} */
+    let againstPerm;
+    try {
+      againstPerm = armBootstrapCode(port);
+    } finally {
+      fs.unlinkSync = realUnlink;
+    }
+    assert.equal(againstPerm.ok, false, '清理陈旧文件 unlink 失败(EPERM)时必须放弃生成（不得继续 writeFileSync）');
+    assert.equal(fs.readFileSync(codePath, 'utf8'), 'stale-bootstrap\n', 'unlink EPERM 后绝不能写穿旧文件（旧实现会覆盖它）');
+
+    // ② 正常生成：目录 0700 / 文件 0600 / 内容 32 位 hex。
+    fs.unlinkSync(codePath);
+    if (typeof process.getuid === 'function') {
+      // 目录已存在但权限过宽（旧版本/用户手工创建/umask）：必须**收权到 0700** 再写，
+      // 不能「反正目录在就照用」（0755 时同机其他用户可读到一次性码）。
+      fs.chmodSync(codeDir, 0o755);
+      const widened = armBootstrapCode(port);
+      assert.equal(widened.ok, true, `目录权限过宽时必须先收权到 0700 再生成，而不是拒绝/照用：${widened.error}`);
+      assert.equal(
+        fs.lstatSync(codeDir).mode & 0o777,
+        0o700,
+        `已存在且过宽的引导码目录必须被收紧到 0700（实际 ${(fs.lstatSync(codeDir).mode & 0o777).toString(8)}）`
+      );
+      fs.unlinkSync(codePath);
+    }
+    const armed = armBootstrapCode(port);
+    assert.equal(armed.ok, true, `正常生成引导码必须成功：${armed.error}`);
+    assert.equal(path.dirname(codePath), codeDir, '引导码必须落在专用目录（mingdao-sync-bootstrap）里');
+    const stDir = fs.lstatSync(codeDir);
+    const stFile = fs.lstatSync(codePath);
+    assert.equal(stDir.isDirectory() && !stDir.isSymbolicLink(), true, '引导码目录必须是普通目录（拒绝符号链接）');
+    assert.equal(stFile.isFile() && !stFile.isSymbolicLink(), true, '引导码必须是普通文件');
+    if (typeof process.getuid === 'function') {
+      assert.equal(stDir.mode & 0o777, 0o700, `引导码目录必须 0700（实际 ${(stDir.mode & 0o777).toString(8)}）`);
+      assert.equal(stFile.mode & 0o777, 0o600, `引导码文件必须 0600（实际 ${(stFile.mode & 0o777).toString(8)}）`);
+      assert.equal(stFile.uid, process.getuid(), '引导码文件属主必须是当前用户');
+    }
+    const goodCode = fs.readFileSync(codePath, 'utf8').trim();
+    assert.match(goodCode, /^[a-f0-9]{32}$/i, '引导码必须是 32 位随机 hex');
+
+    // ③ 读取侧（客户端 `mingdao sync login`）：同口径路径 + lstat/属主/权限校验。
+    const SYNC = await import(pathToFileURL(path.join(srcDir, 'sync.js')).href);
+    assert.equal(
+      SYNC.readLocalBootstrapCode(`http://127.0.0.1:${port}`),
+      goodCode,
+      '客户端必须能从专用目录读到服务端写的码（写侧/读侧路径必须同口径）'
+    );
+    assert.equal(SYNC.readLocalBootstrapCode(`http://sync.example.com:${port}`), '', '非本机回环目标不得读取本地引导码');
+    assert.equal(SYNC.readLocalBootstrapCode(`http://127.0.0.1:${port + 1}`), '', '端口不匹配时不得读取另一个实例的引导码');
+    if (symlinkSupported) {
+      // 攻击者用**形状合法**的码做符号链接目标：如果读取侧不再拒绝跟随，返回的会是这个假码，
+      // 断言才有区分力（否则「内容不是码」也能让断言过，等于没测 no-follow）。
+      const victim2 = path.join(home, 'victim2.txt');
+      fs.writeFileSync(victim2, `${'ab'.repeat(16)}\n`, { mode: 0o600 });
+      fs.unlinkSync(codePath);
+      fs.symlinkSync(victim2, codePath);
+      assert.equal(SYNC.readLocalBootstrapCode(`http://127.0.0.1:${port}`), '', '读取侧必须拒绝符号链接（O_NOFOLLOW / lstat 校验）');
+      fs.unlinkSync(codePath);
+      assert.equal(armBootstrapCode(port).ok, true, '符号链接用例后重新生成引导码必须成功');
+    }
+    if (typeof process.getuid === 'function') {
+      fs.chmodSync(codePath, 0o644);
+      assert.equal(SYNC.readLocalBootstrapCode(`http://127.0.0.1:${port}`), '', '权限过宽（0644）的引导码文件必须拒绝读取（目标 0600）');
+    }
+  } finally {
+    fs.unlinkSync = realUnlink;
+    try {
+      fs.unlinkSync(codePath);
+    } catch {}
+    try {
+      fs.rmSync(home, { recursive: true, force: true });
     } catch {}
   }
 });

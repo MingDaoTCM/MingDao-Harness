@@ -258,7 +258,8 @@ const repairAttempted = new Set();
  * @param {any} [cfg] 传入时尊重 `cfg.eventLog === false`
  * @param {{ok: boolean, error: string|null, events: any[], skipped: number}|null} [pre] v0.7.1 性能：调用方已 `readEvents` 解析好的
  *   产物（loadSession 一次解析复用）；缺省时内部读。
- * @returns {{ok:boolean,error:string|null,repaired:number,dangling:{asks:any[],tools:any[],turns:any[]},skipped?:boolean,deduped?:boolean}}
+ * @returns {{ok:boolean,error:string|null,repaired:number,dangling:{asks:any[],tools:any[],turns:any[]},skipped?:boolean|number,deduped?:boolean}} v0.11.1：`skipped` 在「本次跳过修补」（eventLog=false）时是 `true`，
+ *   实际跑了修补时是**修补前读到的坏行数**（0 = 日志干净；来自 repairEventLog 的可见留痕）。
  */
 export function repairSessionEvents(file, cfg = null, pre = null) {
   /** @type {{asks:any[],tools:any[],turns:any[]}} */

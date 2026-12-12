@@ -54,6 +54,36 @@ function eventLine(seq) {
   return JSON.stringify({ seq, time: 1000 + seq, type: 'message.append', data: { message: { role: 'user', content: `m${seq}` } } });
 }
 
+/**
+ * 读取字节计数钩子（v0.11.1）：同时包住 `fs.readFileSync` 与 `fs.readSync`——事件读放大的两条
+ * 路径分别是「整份 readFileSync」与「尾窗 readSync」。返回 {bytes, reset, restore}。
+ */
+function countReads() {
+  let bytes = 0;
+  const realReadFileSync = fs.readFileSync;
+  const realReadSync = fs.readSync;
+  fs.readFileSync = function (p, ...args) {
+    const result = realReadFileSync.call(fs, p, ...args);
+    if (typeof result === 'string') bytes += Buffer.byteLength(result, 'utf8');
+    else if (result && Buffer.isBuffer(result)) bytes += result.length;
+    return result;
+  };
+  fs.readSync = function (fd, buffer, offset, length, position, ...rest) {
+    bytes += Number(length) || 0;
+    return realReadSync.call(fs, fd, buffer, offset, length, position, ...rest);
+  };
+  return {
+    bytes: () => bytes,
+    reset: () => {
+      bytes = 0;
+    },
+    restore: () => {
+      fs.readFileSync = realReadFileSync;
+      fs.readSync = realReadSync;
+    },
+  };
+}
+
 // ===========================================================================
 // ① readLastEventSeq：导出 + 尾窗读（空文件 / 未换行尾行 / 大文件）
 //    （放在 session.js / 路由 import **之前**：变异去掉 export 时路由 import 会先崩，
@@ -248,37 +278,143 @@ const Routes = await import(pathToFileURL(path.join(srcDir, 'web', 'routes', 'do
 
 // ===========================================================================
 // ⑥ 性能守卫：10k 事件，after=lastSeq 只读尾窗（读取字节 < 全文件一半）
+//    v0.11.1：改成**冷读**（新建文件、缓存未命中）——旧写法先调 readLastEventSeq 取 lastSeq，
+//    这会把尾窗探测缓存预热，于是「读取字节 < 一半」在尾窗被改成整份读时也照样成立（假绿）。
 // ===========================================================================
 {
   const perf = path.join(base, 'perf.events.ndjson');
   writeEvents(perf, 10000);
   const size = fs.statSync(perf).size;
-  const lastSeq = E.readLastEventSeq(perf).lastSeq;
-  assert.equal(lastSeq, 10000, '夹具前提：10k 事件文件 lastSeq 必须为 10000');
 
-  let bytes = 0;
-  const realReadFileSync = fs.readFileSync;
-  const realReadSync = fs.readSync;
-  fs.readFileSync = function (p, ...args) {
-    const result = realReadFileSync.call(fs, p, ...args);
-    if (typeof result === 'string') bytes += Buffer.byteLength(result, 'utf8');
-    else if (result && Buffer.isBuffer(result)) bytes += result.length;
-    return result;
-  };
-  fs.readSync = function (fd, buffer, offset, length, position, ...rest) {
-    bytes += Number(length) || 0;
-    return realReadSync.call(fs, fd, buffer, offset, length, position, ...rest);
-  };
+  const counter = countReads();
+  /** @type {any} */
   let r;
+  /** @type {any} */
+  let again;
+  let firstBytes = 0;
+  let secondBytes = 0;
   try {
-    r = E.readAfter(perf, lastSeq);
+    r = E.readAfter(perf, 10000);
+    firstBytes = counter.bytes();
+    counter.reset();
+    again = E.readAfter(perf, 10000);
+    secondBytes = counter.bytes();
   } finally {
-    fs.readFileSync = realReadFileSync;
-    fs.readSync = realReadSync;
+    counter.restore();
   }
   assert.deepEqual(r.events, [], 'readAfter(after=lastSeq) 10k 事件追平时必须返回空窗口');
-  assert.ok(bytes < size / 2, `readAfter(after=lastSeq) 必须只读尾窗（读取字节 ${bytes} 须小于全文件一半 ${Math.floor(size / 2)}）`);
-  ok('⑯ readAfter(after=lastSeq) 性能守卫：读取字节 < 全文件一半（10k 事件）');
+  assert.equal(r.lastSeq, 10000, 'readAfter(after=lastSeq) 追平时 lastSeq 仍必须为最大 seq');
+  assert.ok(firstBytes < size / 2, `readAfter(after=lastSeq) 必须只读尾窗（读取字节 ${firstBytes} 须小于全文件一半 ${Math.floor(size / 2)}）`);
+  assert.deepEqual(again.events, [], '第二次追平轮询同样必须返回空窗口');
+  assert.equal(secondBytes, 0, `已追平的轮询追平时不得读文件（尾窗缓存只 stat，读取字节应为 0，实际 ${secondBytes}）`);
+  ok('⑯ readAfter(after=lastSeq) 性能守卫：冷读读取字节 < 全文件一半；追平轮询读取字节 0（10k 事件）');
+}
+
+// ===========================================================================
+// ⑥b 上版遗留 P2「事件读放大」：末条事件 > 64KB（如整份 messages.replace）
+//
+// 旧实现：尾窗解析不出 seq → `fs.readFileSync()` 整份日志（PoC：99,683B 日志两次调用合计读
+// 199,366B；appendEvent 的写后校验还有同款第二条路径）。修复后必须满足：
+//   · 冷读（缓存未命中）按行反向扫描、窗口只扩到「覆盖末行行首」为止：读取字节
+//     < 全文件一半，且上界 = 2×末条事件 + 64KB 初始窗口（与日志总长无关）；
+//   · 追平轮询读取字节 0；
+//   · seq 仍单调、追加后缓存立即失效（缓存键含 size/mtime）。
+// ===========================================================================
+{
+  const huge = path.join(base, 'huge-last.events.ndjson');
+  /** @type {string[]} */
+  const lines = [];
+  for (let i = 1; i <= 9000; i += 1) lines.push(eventLine(i));
+  const hugeSeq = 9001;
+  const hugeLine = JSON.stringify({
+    seq: hugeSeq,
+    time: 1000 + hugeSeq,
+    type: 'messages.replace',
+    data: { messages: [{ role: 'user', content: 'z'.repeat(70 * 1024) }] },
+  });
+  lines.push(hugeLine);
+  fs.writeFileSync(huge, `${lines.join('\n')}\n`);
+  const size = fs.statSync(huge).size;
+  const hugeBytes = Buffer.byteLength(hugeLine, 'utf8');
+  assert.ok(hugeBytes > 64 * 1024, `夹具前提：末条事件必须 > 64KB（实际 ${hugeBytes}B）`);
+
+  const counter = countReads();
+  /** @type {any} */
+  let first;
+  /** @type {any} */
+  let second;
+  let firstBytes = 0;
+  let secondBytes = 0;
+  try {
+    first = E.readAfter(huge, hugeSeq);
+    firstBytes = counter.bytes();
+    counter.reset();
+    second = E.readAfter(huge, hugeSeq);
+    secondBytes = counter.bytes();
+  } finally {
+    counter.restore();
+  }
+  assert.deepEqual(first.events, [], '夹具前提：after=lastSeq 时窗口必须为空');
+  assert.equal(first.lastSeq, hugeSeq, '末条事件 > 64KB 时必须正确读出 lastSeq（不得回退整份解析、不得为 0）');
+  assert.ok(
+    firstBytes < size / 2,
+    `末条事件 > 64KB 时冷读必须按行反向扫描扩大尾窗（读取字节 ${firstBytes} 须小于全文件一半 ${Math.floor(size / 2)}；旧实现整份读取 ${size}B）`
+  );
+  assert.ok(
+    firstBytes <= 2 * (hugeBytes + 1) + 64 * 1024,
+    `读取字节必须只覆盖末条事件（上界 2×末条事件 + 64KB 初始窗口 = ${2 * (hugeBytes + 1) + 64 * 1024}），实际 ${firstBytes}B`
+  );
+  assert.deepEqual(second.events, [], '追平后第二次轮询仍必须返回空窗口');
+  assert.equal(second.lastSeq, hugeSeq, '追平后第二次轮询 lastSeq 必须仍正确');
+  assert.equal(secondBytes, 0, `已追平的轮询追平时不得读文件（缓存只 stat，读取字节应为 0，实际 ${secondBytes}）`);
+
+  // 第二条放大路径：appendEvent 的写后校验。旧实现回读 64KB 尾窗解析最后一行，末条事件 >64KB
+  // 时解析失败 → 整份 readFileSync 重验。现在只读回刚写入的那段，字节数与事件大小同阶。
+  const appendCounter = countReads();
+  /** @type {any} */
+  let appended;
+  let appendBytes = 0;
+  try {
+    appended = E.appendEvent(huge, { type: 'message.append', data: { message: { role: 'assistant', content: '末尾' } } });
+    appendBytes = appendCounter.bytes();
+  } finally {
+    appendCounter.restore();
+  }
+  assert.ok(
+    appendBytes < size / 2,
+    `appendEvent 的写后校验不得整份重读日志（读取字节 ${appendBytes} 须小于全文件一半 ${Math.floor(size / 2)}）`
+  );
+  assert.equal(appended.ok, true, `大事件之后追加必须成功：${appended.error}`);
+  assert.equal(appended.seq, hugeSeq + 1, '大事件之后追加必须接续 lastSeq+1（seq 单调）');
+  assert.equal(E.readLastEventSeq(huge).lastSeq, hugeSeq + 1, '追加后 readLastEventSeq 必须立即可见新 seq');
+  const afterAppend = E.readAfter(huge, hugeSeq);
+  assert.deepEqual(afterAppend.events.map((e) => e.seq), [hugeSeq + 1], 'readAfter 必须返回大事件之后新追加的那条');
+  assert.equal(afterAppend.lastSeq, hugeSeq + 1, 'readAfter 的 lastSeq 必须反映追加后的最大值');
+  fs.appendFileSync(huge, `${eventLine(hugeSeq + 2)}\n`); // 绕开 appendEvent：外部追加
+  assert.equal(E.readLastEventSeq(huge).lastSeq, hugeSeq + 2, '尾窗缓存键含 size/mtime：外部追加后必须重读（不得命中旧 seq）');
+  ok('⑯b 末条事件 >64KB：冷读 ≤ 2×事件+64KB（不整份读）、追平 0 字节、追加后 seq 单调且缓存立即失效');
+}
+
+// ===========================================================================
+// ⑥c 崩溃残行容错（大事件形态）：尾部是 >64KB 的半截行时，不得把片段当事件
+// ===========================================================================
+{
+  const torn = path.join(base, 'huge-torn.events.ndjson');
+  const l1 = eventLine(1);
+  const l2 = eventLine(2);
+  fs.writeFileSync(torn, `${l1}\n${l2}\n{"seq":3,"time":1,"type":"messages.replace","data":{"messages":["${'q'.repeat(70 * 1024)}`);
+  const probe = E.readLastEventSeq(torn);
+  assert.equal(probe.lastSeq, 2, '尾部是 >64KB 半截行时必须跳过残行、取上一条完整事件的 seq（不得为 0/3）');
+  assert.equal(probe.endsWithNewline, false, '半截尾行必须报告 endsWithNewline=false（追加时补换行）');
+  const read = E.readEvents(torn);
+  assert.equal(read.skipped, 1, '残行必须计入 skipped=1（可见，不静默丢）');
+  assert.deepEqual(read.events.map((e) => e.seq), [1, 2], '残行不得被当成第 3 条事件');
+
+  const oneLine = path.join(base, 'one-huge-line.events.ndjson');
+  fs.writeFileSync(oneLine, eventLine(1)); // 整个文件只有一行（无换行）
+  assert.equal(E.readLastEventSeq(oneLine).lastSeq, 1, '整份文件只有一条无换行大事件时也必须读出 lastSeq');
+  assert.equal(E.readLastEventSeq(oneLine).endsWithNewline, false, '无换行文件必须报告 endsWithNewline=false');
+  ok('⑯c 大事件残行：lastSeq 回退到上一条完整事件、skipped 可见、无换行单行文件仍可取 seq');
 }
 
 // ===========================================================================

@@ -63,8 +63,8 @@ M.mutate({
 M.mutate({
   name: '⑤ 破坏幂等（没有悬空也追加，每次跑都写）',
   file: 'src/session-events.js',
-  // v0.11.0：返回值新增 trimmed（裁剪行数），锚点随之更新；变异语义不变。
-  from: '    if (!closers.length) return { ok: true, error: null, repaired: 0, dangling, trimmed };',
+  // v0.11.0：返回值新增 trimmed（裁剪行数）；v0.11.1：再新增 skipped（修补前坏行数），锚点随之更新。
+  from: '    if (!closers.length) return { ok: true, error: null, repaired: 0, dangling, skipped: skippedBefore, trimmed };',
   to: "    if (!closers.length) closers.push({ type: 'turn.end', time: Date.now(), data: { status: 'aborted', synthetic: true, reason: '变异：每次都追加' } }); // 变异：破坏幂等",
   expect: ['幂等：第二次必须 repaired:0'],
   run: REPAIR,

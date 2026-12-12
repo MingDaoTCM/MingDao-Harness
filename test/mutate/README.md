@@ -21,6 +21,19 @@ node test/mutate/run.mjs batch12    # 只跑某一批
 
 变异总数：953（由 `scripts/doc-lint.mjs` 守卫：文档里的数字必须等于各 `batch*.mjs` 里真实的 `name:` 条数，漂移即 CI 红）。
 
+> v0.11.1（上版遗留 P2 + 结构基线，会话读放大 / repair 边界 / 引导码 / schedule 越界）：新增
+> `batch101-p2-v0111`（9 条）——① 末条事件 >64KB 退回整份 `readFileSync`（事件读放大旧形态）/
+> ② 追平轮询不再命中尾窗缓存（每次都重读尾窗）/ ③ `appendEvent` 写后校验整份重读日志（第二条
+> 放大路径）/ ④ `repair` 对中段坏行退化成「从第一行坏行裁到尾」（连带删掉后面的合法事件）/
+> ⑤ 引导码写盘退回 `writeFileSync`（跟随预置符号链接；`unlink` EPERM 后继续写穿）/ ⑥ 引导码目录
+> 权限过宽时不收权（码可被同机他人读到）/ ⑦ 读取侧不 `O_NOFOLLOW`（跟随符号链接读到假码）/
+> ⑧ 读取侧不校验权限位（0644 也读）/ ⑨ schedule 命令层不拒绝越界 `--at`（`nextRunAt=null` 落盘）。
+> 对应行为测试：`test/session-read-path.js`（⑯ / ⑯b / ⑯c 读取字节上界）、`test/session-repair.js`
+> （⑪ / ⑪b~⑪e `{ok,skipped,repaired,trimmed}` 边界）、`test/sync-registration-hardening.js`（F1-13）、
+> `test/provider-cli-hardening.js`（⑪）。`structure-limits` 的结构基线属「只许降不许升」棘轮，
+> 把基线改回旧值只会放松守卫（无法被行为测试捕获），故不设变异条目。
+> batches 944 → 953（本道 9 条）。
+
 > v0.11.1（审计 C-1 / H-4 / M-9，应用模式往返 + latest_reminder + 模型回落可见）：新增
 > `batch99-appmode-roundtrip`（10 条）——① rawBlocks 被改写成 UI 块名（协议要求 `server_tool_use` /
 > `web_fetch_tool_result`，`tool_use`/`fetch_result` 回传会 400 或静默丢上下文） / ② `text_delta` 不回填

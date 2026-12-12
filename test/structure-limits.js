@@ -43,12 +43,19 @@ const ALLOWED_LONG_FUNCTIONS = {
   // 实测 2265→2270、1743→1748、1007→1009、695→696。基线只按**实测**同步，不预留余量。
   // v0.9.2：reasoning 裁剪抽到 context.js（runTurnInner −14 行）；工具可见性/剥描述判据改为
   // 从消息历史派生、并删掉进程内 usedToolNames（createAgent −9 行）。按实测同步，之后仍只许降不许升。
-  'src/agent.js::createAgent': 2261,
-  'src/agent.js::runTurnInner': 1734,
-  // v0.8.1：应用模式分支切到 `web/app-mode-run.js` 后，两个函数实测各降 1 行（1009→1008 /
-  // 696→695）；基线按实测同步，之后仍只许降不许升。
-  'src/web/server.js::runWebServer': 1008,
-  'src/web/server.js::handleChat': 695,
+  //
+  // v0.11.1（F 组：结构基线同步）——v0.11.0 已经把四个巨型函数降下来，但基线仍停在旧值，
+  // 「只许降不许升」的棘轮实际锁的是**旧上界**，再涨回去也不会红。本轮按**实测值**同步（只降不升）：
+  //   createAgent   2261 → 2220（回合生命周期收进 web/chat-lifecycle.js）
+  //   runTurnInner  1734 → 1707
+  //   runWebServer  1008 →  986
+  //   handleChat     695 →  673
+  // 之后仍只许降不许升：若再长回去，S3 会当场红。
+  'src/agent.js::createAgent': 2220,
+  'src/agent.js::runTurnInner': 1707,
+  // v0.8.1：应用模式分支切到 `web/app-mode-run.js` 后两个函数各降 1 行；v0.11.1 再按实测收紧。
+  'src/web/server.js::runWebServer': 986,
+  'src/web/server.js::handleChat': 673,
   'src/commands/repl.js::runRepl': 687,
   'src/cli.js::main': 509,
 };
@@ -337,10 +344,12 @@ t('S1 扫描器自检：必须能测到基线里的已知函数（防正则失�
   }
 });
 
-t('S2 runWebServer 已降到 1009 行（切前 1208，红线 ≤1010）', () => {
+t('S2 runWebServer 已降到 986 行（切前 1208，红线 ≤991）', () => {
   const hit = functions.find((f) => f.file === 'src/web/server.js' && f.name === 'runWebServer');
   if (!hit) throw new Error('S2：找不到 runWebServer');
-  if (hit.lines > 1010) throw new Error(`S2：runWebServer 现在 ${hit.lines} 行（红线 ≤1010，切前 1208）——拆分被回退或又长了`);
+  // v0.11.1：v0.11.0 实测 986（老基线 1008），红线随实测收紧到 991——保留 5 行机动，
+  // 但再涨回 1008 那种量级必红。
+  if (hit.lines > 991) throw new Error(`S2：runWebServer 现在 ${hit.lines} 行（红线 ≤991，切前 1208）——拆分被回退或又长了`);
   if (hit.lines > ALLOWED_LONG_FUNCTIONS['src/web/server.js::runWebServer']) {
     throw new Error(`S2：runWebServer 涨到 ${hit.lines} 行，超过基线 ${ALLOWED_LONG_FUNCTIONS['src/web/server.js::runWebServer']}（只许降不许升）`);
   }

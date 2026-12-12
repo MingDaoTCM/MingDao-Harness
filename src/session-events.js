@@ -251,6 +251,9 @@ function trimTornTailLocked(file) {
   } catch (err) {
     return { ok: false, error: `裁剪尾部残行失败：${String(/** @type {any} */ (err)?.message ?? err)}`, trimmed: 0 };
   }
+  // 截断后文件身份变了；尾窗探测缓存里的旧 seq 必须立即作废（否则下一次 readAfter 会命中旧键？
+  // 不会——但同一毫秒内 truncate 后 key 可能相同，主动删掉最省心）。
+  tailProbeCache.delete(path.resolve(file));
   return { ok: true, error: null, trimmed: badCount };
 }
 
@@ -313,8 +316,12 @@ export function isEventLogName(name) {
 
 /**
  * 读文件尾（最多 TAIL_BYTES）。文件不存在按空文件处理；其余读失败上抛，由调用方转成 `{ok:false}`。
+ *
+ * v0.11.1：返回值多一个 `start`（这段文本在文件里的**字节**偏移）。尾窗按行反向扫描时，
+ * 必须知道窗口起点才能判断「窗口是否覆盖最后一行的行首」——只靠字符串长度反推会在
+ * 非法 UTF-8 / 多字节边界上算错，进而把半行 JSON 片段当成事件。
  * @param {string} file
- * @returns {{size: number, text: string, endsWithNewline: boolean}}
+ * @returns {{size: number, start: number, text: string, endsWithNewline: boolean}}
  */
 function readTail(file) {
   let fd = -1;
@@ -325,10 +332,10 @@ function readTail(file) {
     const buf = Buffer.alloc(len);
     if (len > 0) fs.readSync(fd, buf, 0, len, size - len);
     const text = buf.toString('utf8');
-    return { size, text, endsWithNewline: size === 0 || text.endsWith('\n') };
+    return { size, start: size - len, text, endsWithNewline: size === 0 || text.endsWith('\n') };
   } catch (err) {
     if (String(/** @type {any} */ (err)?.code || '') === 'ENOENT') {
-      return { size: 0, text: '', endsWithNewline: true };
+      return { size: 0, start: 0, text: '', endsWithNewline: true };
     }
     throw err;
   } finally {
@@ -341,40 +348,176 @@ function readTail(file) {
 }
 
 /**
- * 从文本尾部找最后一条**可解析事件的 seq**；torn/非 JSON 行跳过。
- * @param {string} text
+ * 读文件的 `[start, start+len)` 区间（窗口不够覆盖末行行首时只补读新露出的前缀）。
+ * @param {string} file
+ * @param {number} start
+ * @param {number} len
+ * @returns {string}
+ */
+function readPrefixChunk(file, start, len) {
+  let fd = -1;
+  try {
+    fd = fs.openSync(file, 'r');
+    const buf = Buffer.alloc(len);
+    if (len > 0) fs.readSync(fd, buf, 0, len, start);
+    return buf.toString('utf8');
+  } finally {
+    if (fd >= 0) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
+/**
+ * 读回文件尾部**最后 `len` 字节**（文件比 len 短就按实际长度读，便于比对失败而不是抛错）。
+ * 用于 appendEvent 的写后逐字节校验：只读刚写入的那段，不读整份日志。
+ * @param {string} file
+ * @param {number} len
+ * @returns {string}
+ */
+function readFileTailBytes(file, len) {
+  let fd = -1;
+  try {
+    fd = fs.openSync(file, 'r');
+    const size = fs.fstatSync(fd).size;
+    const want = Math.max(0, Math.min(Number(len) || 0, size));
+    const buf = Buffer.alloc(want);
+    if (want > 0) fs.readSync(fd, buf, 0, want, size - want);
+    return buf.toString('utf8');
+  } finally {
+    if (fd >= 0) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
+/**
+ * 一行 JSON 里可用的 seq（与旧 `lastSeqInText` 同口径：能解析出正整数 seq 才算）。
+ * @param {string} line
  * @returns {number}
  */
-function lastSeqInText(text) {
-  const lines = String(text || '').split('\n');
-  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const line = lines[i].replace(/\r$/, '');
-    if (!line.trim()) continue;
-    try {
-      const ev = JSON.parse(line);
-      const seq = Number(ev?.seq);
-      if (Number.isInteger(seq) && seq > 0) return seq;
-    } catch {}
-  }
+function seqOfLine(line) {
+  const t = String(line || '').replace(/\r$/, '');
+  if (!t.trim()) return 0;
+  try {
+    const ev = JSON.parse(t);
+    const seq = Number(ev?.seq);
+    if (Number.isInteger(seq) && seq > 0) return seq;
+  } catch {}
   return 0;
 }
 
 /**
- * 读文件尾的 last seq；尾窗读不到且文件更大时回退整文件（只发生在文件损坏/超长时）。
+ * 从**尾窗文本**里找最后一条可解析事件行的 seq（按行从后往前扫，torn/非 JSON 行跳过）。
+ *
+ * v0.11.1（上版遗留 P2：事件读放大）：`complete=false` 表示窗口没有覆盖最后一行的行首
+ * （末条事件本身大于窗口）——此时**不解析**任何可能被截断的残行，由调用方扩大窗口重试。
+ * 行首是否可确认只看两个事实：窗口内确实看到了前一个 `\n`，或窗口就是文件开头；
+ * 不做启发式猜测（否则一条超大 `messages.replace` 的 JSON 片段可能被误当成事件）。
+ * @param {string} text
+ * @param {number} windowStart 窗口在文件里的字节偏移
+ * @param {number} size 文件总字节数
+ * @returns {{lastSeq: number, complete: boolean}}
+ */
+function lastSeqInWindow(text, windowStart, size) {
+  const endsWithNewline = size === 0 || text.endsWith('\n');
+  const body = size > 0 && endsWithNewline ? text.slice(0, -1) : text;
+  if (!body.trim()) return { lastSeq: 0, complete: windowStart === 0 };
+  let lineEnd = body.length;
+  for (;;) {
+    const nl = body.lastIndexOf('\n', lineEnd - 1);
+    // 行首可确认：窗口内看到前一个换行（nl>=0），或窗口就是文件开头（windowStart===0）。
+    if (nl < 0 && windowStart > 0) return { lastSeq: 0, complete: false };
+    const lineStart = nl + 1;
+    const seq = seqOfLine(body.slice(lineStart, lineEnd));
+    if (seq > 0) return { lastSeq: seq, complete: true };
+    // 已经扫到文件/窗口的第一行：前面再没有「行首可确认」的完整行了。
+    if (nl <= 0) return { lastSeq: 0, complete: windowStart === 0 };
+    lineEnd = nl;
+  }
+}
+
+/**
+ * 文件身份键：append-only 日志在 `(dev, ino, size, mtimeNs)` 不变时内容不会变化。
+ * 用 BigInt 取 mtimeNs——ms 级 mtime 会让「同一毫秒内截断+重写」看起来没变。
+ * @param {string} file
+ * @returns {string}
+ */
+function statKeyOf(file) {
+  const st = fs.statSync(file, { bigint: true });
+  return `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}`;
+}
+
+/**
+ * 尾窗探测缓存（v0.11.1，上版遗留 P2）：`readAfter` 的「已追平」轮询（SSE 续订每 15s 一次）
+ * 与 `/api/session` 的 lastEventSeq 都只需要一个整数；文件没变时重复读同一段尾窗纯属浪费。
+ * 键含 dev/ino/size/mtimeNs，**任何追加/裁剪/重建都会换键**，因此不会读到旧 seq。
+ * @type {Map<string, {key: string, lastSeq: number, size: number, endsWithNewline: boolean}>}
+ */
+const tailProbeCache = new Map();
+const TAIL_PROBE_CACHE_MAX = 64;
+
+/** 记一条尾窗探测结果（LRU：超过上限丢最旧的键，避免会话多了无限涨）。 */
+function rememberTailProbe(/** @type {string} */ cacheKey, /** @type {{key:string,lastSeq:number,size:number,endsWithNewline:boolean}} */ entry) {
+  tailProbeCache.delete(cacheKey);
+  tailProbeCache.set(cacheKey, entry);
+  if (tailProbeCache.size > TAIL_PROBE_CACHE_MAX) {
+    const oldest = tailProbeCache.keys().next().value;
+    if (oldest !== undefined) tailProbeCache.delete(oldest);
+  }
+}
+
+/**
+ * 读文件尾的 last seq。
  *
  * v0.7.1 性能：**导出**给路由层取 `lastEventSeq`（`/api/session` 只想要一个整数，此前为了它
  * 调 `readAfter(...,0)` 整份解析，20k 事件时约 13.9ms；这里只读 64KB 尾窗）。
+ *
+ * v0.11.1（上版遗留 P2：事件读放大）：旧实现遇到「末条事件 > 64KB」（压缩摘要 / 工具结果 /
+ * 整份 `messages.replace`）时，尾窗解析不出 seq 就 `fs.readFileSync()` **整份日志**（PoC：
+ * 99,683B 日志上两次调用合计读 199,366B）。现在：
+ *   · 按行反向扫描窗口，窗口没覆盖末行行首就**只补读新露出的前缀**（窗口翻倍），
+ *     读取量 = min(文件大小, < 2×末条事件大小)，与日志总长无关；
+ *   · `(dev,ino,size,mtimeNs)` 未变时直接命中缓存，**一个字节都不读**（只 stat）。
+ * 正确性不依赖启发式：seq 单调只在「可确认行首」的完整行上取，torn 残行照旧跳过；
+ * 追平判定仍用「最后一条可解析事件的 seq」。
  * @param {string} file
  * @returns {{lastSeq: number, size: number, endsWithNewline: boolean}}
  */
 export function readLastEventSeq(file) {
-  const tail = readTail(file);
-  let lastSeq = lastSeqInText(tail.text);
-  if (!lastSeq && tail.size > Buffer.byteLength(tail.text, 'utf8')) {
-    lastSeq = lastSeqInText(fs.readFileSync(file, 'utf8'));
+  const filePath = String(file || '');
+  const cacheKey = path.resolve(filePath);
+  let key = null;
+  try {
+    key = statKeyOf(filePath);
+  } catch {
+    // ENOENT（旧会话没有事件文件）走 readTail 的空文件路径；其余读失败交给 readTail 上抛。
   }
-  return { lastSeq, size: tail.size, endsWithNewline: tail.endsWithNewline };
+  if (key) {
+    const hit = tailProbeCache.get(cacheKey);
+    if (hit && hit.key === key) {
+      return { lastSeq: hit.lastSeq, size: hit.size, endsWithNewline: hit.endsWithNewline };
+    }
+  }
+  const tail = readTail(filePath);
+  let text = tail.text;
+  let windowStart = tail.start;
+  let probe = lastSeqInWindow(text, windowStart, tail.size);
+  while (!probe.complete && windowStart > 0) {
+    // 只读「新露出的那一段」并拼到已读文本前面：总读取量 = 最终窗口大小，而不是每次翻倍都重读。
+    const currentWindow = tail.size - windowStart;
+    const growLen = Math.min(windowStart, Math.max(currentWindow, TAIL_BYTES));
+    windowStart -= growLen;
+    text = readPrefixChunk(filePath, windowStart, growLen) + text;
+    probe = lastSeqInWindow(text, windowStart, tail.size);
+  }
+  const result = { lastSeq: probe.lastSeq, size: tail.size, endsWithNewline: tail.endsWithNewline };
+  if (key) rememberTailProbe(cacheKey, { key, ...result });
+  return result;
 }
 
 /**
@@ -413,30 +556,25 @@ export function appendEvent(eventFile, { type = '', data = {}, at = null } = {})
         const json = JSON.stringify(event);
         // 文件尾部若没有换行（torn 行/手工写入），先补一个换行：新事件永远独占一行。
         const prefix = tail.size > 0 && !tail.endsWithNewline ? '\n' : '';
-        appendFilePrivateSync(file, prefix + json + '\n');
-        const newSize = tail.size + Buffer.byteLength(prefix + json + '\n', 'utf8');
+        const payloadText = prefix + json + '\n';
+        const payloadBytes = Buffer.byteLength(payloadText, 'utf8');
+        appendFilePrivateSync(file, payloadText);
+        const newSize = tail.size + payloadBytes;
         // 末尾校验：确认最后一行就是刚写下的事件（锁内不会有第二个写方）。
-        const verify = readTail(file);
-        const lastLineOf = (/** @type {string} */ text) => {
-          const lines = text.split('\n').filter((l) => l.trim());
-          return lines.length ? lines[lines.length - 1] : '';
-        };
+        //
+        // v0.11.1（上版遗留 P2：事件读放大）：旧实现回读 64KB 尾窗解析最后一行，末条事件
+        // >64KB 时解析必然失败 → `fs.readFileSync()` **整份日志**重验（PoC 里的第二条放大）。
+        // 现在只读回**刚写入的那段确切字节**并逐字节比对：代价与本次事件大小同阶，不随会话增长。
         let ok = false;
         try {
-          const parsed = JSON.parse(lastLineOf(verify.text).replace(/\r$/, ''));
-          ok = parsed?.seq === seq && parsed?.type === type;
+          const verifyText = readFileTailBytes(file, payloadBytes);
+          ok = verifyText === payloadText;
         } catch {}
-        // v0.7.0 B2-a：单条事件可能 > TAIL_BYTES（压缩摘要/工具结果/整份 messages.replace）。
-        // 尾窗会把最后一行截断，JSON.parse 必然失败——这不是写失败。只在「尾窗确实没覆盖
-        // 整个文件」时回退整文件重验最后一行（大事件才走这条路，代价与事件大小同阶）。
-        if (!ok && verify.size > TAIL_BYTES) {
-          try {
-            const parsed = JSON.parse(lastLineOf(fs.readFileSync(file, 'utf8')).replace(/\r$/, ''));
-            ok = parsed?.seq === seq && parsed?.type === type;
-          } catch {}
-        }
         if (!ok) return { ok: false, error: `事件写入后校验失败（seq=${seq}）` };
         seqCache.set(file, { seq, size: newSize });
+        try {
+          rememberTailProbe(path.resolve(file), { key: statKeyOf(file), lastSeq: seq, size: newSize, endsWithNewline: true });
+        } catch {}
         return { ok: true, error: null, seq };
       }
     );
@@ -712,17 +850,23 @@ export function synthClosers(dangling, { at = null, reason = '' } = {}) {
  * @param {{ok: boolean, error: string|null, events: any[], skipped: number}|null} [pre] v0.7.1 性能：调用方已用 `readEvents`
  *   解析好的产物（`loadSession` 一次解析喂给派生与修补）；缺省时自己读。传入时仍会重新读一遍
  *   以确认尾部残行，但只在 `skipped > 0` 时发生（正常日志零额外 IO）。
- * @returns {{ok: boolean, error: string|null, repaired: number, dangling: {asks:any[],tools:any[],turns:any[]}, trimmed?: number, disabled?: boolean}}
+ * @returns {{ok: boolean, error: string|null, repaired: number, dangling: {asks:any[],tools:any[],turns:any[]}, skipped: number, trimmed?: number, disabled?: boolean}}
+ *   `skipped` = 修补**开始前**读到的坏行数（0 = 日志干净；>0 且 ok:true 说明坏行只在尾部且已裁掉）；
+ *   `trimmed` = 本次实际裁掉的行数。两者都是**可见**的损坏留痕，调用方不必只看 ok。
+ *   v0.11.1：`skipped` 此前缺失，导致「尾部残行已裁（skipped=1）与日志本来就干净（skipped=0）」
+ *   在返回值上不可区分——边界用例需要它。
  */
 export function repairEventLog(eventFile, { reason = '' } = {}, pre = null) {
   /** @type {{asks:any[],tools:any[],turns:any[]}} */
   const empty = { asks: [], tools: [], turns: [] };
   try {
     const file = path.resolve(String(eventFile || ''));
-    if (!String(eventFile || '')) return { ok: false, error: '事件文件路径为空', repaired: 0, dangling: empty };
-    if (!eventLogEnabled()) return { ok: true, error: null, repaired: 0, dangling: empty, disabled: true };
+    if (!String(eventFile || '')) return { ok: false, error: '事件文件路径为空', repaired: 0, dangling: empty, skipped: 0 };
+    if (!eventLogEnabled()) return { ok: true, error: null, repaired: 0, dangling: empty, skipped: 0, disabled: true };
     let read = pre && pre.ok ? pre : readEvents(file);
-    if (!read.ok) return { ok: false, error: read.error ?? '读取事件日志失败', repaired: 0, dangling: empty };
+    if (!read.ok) return { ok: false, error: read.error ?? '读取事件日志失败', repaired: 0, dangling: empty, skipped: 0 };
+    /** 修补开始前读到的坏行数（可见留痕：尾部残行裁掉后仍要看得出「曾经坏过」）。 */
+    const skippedBefore = read.skipped;
     /** 裁掉的尾部残行数（0 = 没裁）。 */
     let trimmed = 0;
     if (read.skipped > 0) {
@@ -734,6 +878,7 @@ export function repairEventLog(eventFile, { reason = '' } = {}, pre = null) {
           error: `事件日志损坏（跳过 ${read.skipped} 行）：${trim.error}`,
           repaired: 0,
           dangling: empty,
+          skipped: skippedBefore,
           trimmed: 0,
         };
       }
@@ -743,7 +888,7 @@ export function repairEventLog(eventFile, { reason = '' } = {}, pre = null) {
         console.warn(`[MingDao] ⚠ 会话事件日志尾部有 ${trimmed} 行残行（进程崩溃/掉电残留），已裁掉后继续修补：${file}`);
       }
       read = readEvents(file);
-      if (!read.ok) return { ok: false, error: read.error ?? '读取事件日志失败', repaired: 0, dangling: empty, trimmed };
+      if (!read.ok) return { ok: false, error: read.error ?? '读取事件日志失败', repaired: 0, dangling: empty, skipped: skippedBefore, trimmed };
       if (read.skipped > 0) {
         // 裁不掉的部分（中段坏行 / 合法 JSON 但类型或 seq 不认识）仍拒绝：修补器的前提是
         // 「日志除尾部外是完整的」，在坏日志上追加只会把损坏固化进事实源。
@@ -752,22 +897,23 @@ export function repairEventLog(eventFile, { reason = '' } = {}, pre = null) {
           error: `事件日志损坏（跳过 ${read.skipped} 行），拒绝修补`,
           repaired: 0,
           dangling: empty,
+          skipped: skippedBefore,
           trimmed,
         };
       }
     }
     const dangling = findDangling(read.events);
     const closers = synthClosers(dangling, { reason });
-    if (!closers.length) return { ok: true, error: null, repaired: 0, dangling, trimmed };
+    if (!closers.length) return { ok: true, error: null, repaired: 0, dangling, skipped: skippedBefore, trimmed };
     let repaired = 0;
     for (const closer of closers) {
       const r = appendEvent(file, { type: closer.type, data: closer.data, at: closer.time });
-      if (!r.ok) return { ok: false, error: r.error ?? '追加闭合事件失败', repaired, dangling, trimmed };
+      if (!r.ok) return { ok: false, error: r.error ?? '追加闭合事件失败', repaired, dangling, skipped: skippedBefore, trimmed };
       repaired += 1;
     }
-    return { ok: true, error: null, repaired, dangling, trimmed };
+    return { ok: true, error: null, repaired, dangling, skipped: skippedBefore, trimmed };
   } catch (err) {
-    return { ok: false, error: String(/** @type {any} */ (err)?.message ?? err), repaired: 0, dangling: empty };
+    return { ok: false, error: String(/** @type {any} */ (err)?.message ?? err), repaired: 0, dangling: empty, skipped: 0 };
   }
 }
 

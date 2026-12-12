@@ -51,35 +51,167 @@ const REGISTRATION = String(REGISTRATION_ENV || 'closed').trim().toLowerCase();
 const REGISTRATION_AUTO = !REGISTRATION_ENV;
 const ALLOW_LOOPBACK_REGISTRATION = String(process.env.MINGDAO_SYNC_ALLOW_LOOPBACK_REGISTRATION || '') === '1';
 // v0.6.30（N-10 的第二条显式引导）：默认 closed + 首次启动（users.json 为空）时，生成一个**一次性**
-// 本机引导码文件（0600，路径含实际端口）。只有能读到本机文件的客户端（`mingdao sync login` 会自动
-// 读取并随注册请求提交）才能用它完成首启；经反代/远程的外部客户端没有本地文件访问权 → 仍 403。
+// 本机引导码文件（0600）。只有能读到本机文件的客户端（`mingdao sync login` 会自动读取并随注册请求
+// 提交）才能用它完成首启；经反代/远程的外部客户端没有本地文件访问权 → 仍 403。
 // 每个码只能成功注册一次：成功后**轮换**（旧码作废、写新码），因此本机首启期可继续创建多个账号；
 // 服务器关闭时删除文件。这样既保留了「本机信任」的多账号用法，又不把 closed 重新变成对全网开放。
+//
+// v0.11.1（上版遗留 P2：sync-server 引导码）：旧实现把码写到 `os.tmpdir()/mingdao-sync-bootstrap-<port>.txt`，
+// 三条缺陷都源于「路径可预测 + 直接 writeFileSync」：
+//   · sticky /tmp 下**他人可预置同名符号链接** → writeFileSync 跟随它，把本机信任的一次性码写进
+//     攻击者指定的文件（泄露后任何人都能自助注册）；
+//   · 启动清理 `existsSync → unlinkSync`：条目属主是他人时 unlink 报 EPERM，旧实现只 warn 就继续
+//     往下写——写穿照样发生；文件已存在时 writeFileSync 还会**沿用旧权限**（mode 只对新建生效）；
+//   · 路径含端口、内容可预测，同机其它用户可抢先占位（DoS 或诱导读取）。
+// 现在：码放在 `<临时目录>/mingdao-sync-bootstrap/code-<端口>.txt`（**0700** 专用目录、
+// **0600** 文件；选临时目录而不是 MINGDAO_HOME，是为了让服务端与 `mingdao sync login` 在不同
+// profile 下也算出同一路径——见 bootstrapCodeDir 注释）；写用 `wx`（O_CREAT|O_EXCL，天然拒绝
+// 跟随符号链接/覆盖他人文件）；清理与生成
+// 前都先 lstat 校验「普通文件 + 属主是自己」，**任何一步无法确认就放弃本次生成**（fail-closed，
+// 绝不 warn 一下继续写）。客户端读取侧同样做 lstat/属主校验（见 `sync.js#readLocalBootstrapCode`）。
 /** @type {string|null} */
 let bootstrapCode = null;
 /** @type {string|null} */
 let bootstrapCodeFile = null;
 /** @type {number|string|null} */
 let bootstrapPort = null;
-/** @param {number|string} port */
-function bootstrapCodePath(port) {
-  return path.join(os.tmpdir(), `mingdao-sync-bootstrap-${port}.txt`);
+
+/**
+ * 引导码专用目录：`<系统临时目录>/mingdao-sync-bootstrap`（**0700**，只属于当前用户）。
+ *
+ * 为什么不放在 `<MINGDAO_HOME>/…`（v0.11.1 第一版做法）：引导码是**本机用户**的本机信任凭据，
+ * 不是某个 profile 的配置——服务端与 `mingdao sync login` 各自可能有不同的 MINGDAO_HOME
+ * （桌面壳会设、测试逐设备切换），放在 profile 下会让两侧算不出同一个路径、首启引导静默失效。
+ * 而放在用户级临时目录下（macOS 是 `$TMPDIR`，Linux 通常 `/tmp`）两侧天然一致。
+ * 目录本身仍做「非符号链接 + 普通目录 + 属主是自己 + 权限 0700」四重校验：他人抢先建同名目录
+ * 只会让本次**不生成**（fail-closed 的 DoS），无法把码写到攻击者指定的位置、也读不到 0600 的码。
+ */
+export function bootstrapCodeDir() {
+  return path.join(os.tmpdir(), 'mingdao-sync-bootstrap');
 }
-/** @param {number|string} port */
-function armBootstrapCode(port) {
-  clearBootstrapCode(true);
-  const code = crypto.randomBytes(16).toString('hex');
-  const file = bootstrapCodePath(port);
+
+/**
+ * 引导码文件路径（含端口）。**客户端必须用同一路径**：`mingdao sync login` 侧有一个行为测试
+ * 断言两侧算出的路径一致（防止一边换了目录、另一边静默读不到）。
+ * @param {number|string} port
+ */
+export function bootstrapCodePath(port) {
+  return path.join(bootstrapCodeDir(), `code-${String(port)}.txt`);
+}
+
+/**
+ * 该 stat 的条目是否「确认属于当前用户」。POSIX 用 uid；Windows 没有 uid 语义（ACL 由系统保证），
+ * 退化为只要求「类型正确且不是符号链接」——O_EXCL 与目录 ACL 兜住预置攻击。
+ * @param {import('node:fs').Stats} st
+ * @returns {boolean}
+ */
+function ownedBySelf(st) {
+  if (typeof process.getuid === 'function') {
+    try {
+      return st.uid === process.getuid();
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * 确保引导码目录存在且只属于当前用户（0700）：任何一步无法确认都返回 null（fail-closed）。
+ * 调用方拿到 null 时**不得**退回到「换个地方写」——那正是旧实现的漏洞形态。
+ * @returns {string|null}
+ */
+function ensureBootstrapDir() {
+  const dir = bootstrapCodeDir();
   try {
-    fs.writeFileSync(file, `${code}\n`, { mode: 0o600 });
-    bootstrapCode = code;
-    bootstrapCodeFile = file;
-    bootstrapPort = port;
-    log(`本机首启引导码：${file}（一次性；每次注册成功后轮换；仅本机直连且能读到该文件时可用）`);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const st = fs.lstatSync(dir);
+    if (st.isSymbolicLink() || !st.isDirectory()) throw new Error('引导码目录不是普通目录（可能是符号链接）');
+    if (!ownedBySelf(st)) throw new Error('引导码目录属主不是当前用户');
+    if (typeof process.getuid === 'function' && (st.mode & 0o077) !== 0) {
+      fs.chmodSync(dir, 0o700); // 自己拥有但权限过宽（umask 等）：收权后再验，收不紧就放弃。
+      const st2 = fs.lstatSync(dir);
+      if ((st2.mode & 0o077) !== 0) throw new Error('引导码目录权限无法收紧到 0700');
+    }
+    return dir;
   } catch (e) {
-    console.warn(new Date().toISOString(), '本机首启引导码生成失败：' + String(/** @type {any} */ (e)?.message || e));
+    console.warn(
+      new Date().toISOString(),
+      '本机首启引导码目录不可安全使用，本次不生成引导码：' + String(/** @type {any} */ (e)?.message || e)
+    );
+    return null;
   }
 }
+
+/**
+ * 占名前的路径校验 + 清理：只有「普通文件且属主是自己」才允许删除；符号链接/目录/他人属主一律
+ * 拒绝（不删、不写）。v0.11.1：旧实现在 unlink EPERM 后仍继续 writeFileSync —— 直接把码写穿。
+ * @param {string} file
+ * @returns {{ok: boolean, error: string|null}}
+ */
+function claimBootstrapPath(file) {
+  /** @type {import('node:fs').Stats} */
+  let st;
+  try {
+    st = fs.lstatSync(file);
+  } catch (e) {
+    const code = String(/** @type {any} */ (e)?.code || '');
+    if (code === 'ENOENT') return { ok: true, error: null }; // 干净：交给下面的 wx 独占创建
+    return { ok: false, error: `无法确认引导码文件状态（${code || '未知错误'}）` };
+  }
+  if (st.isSymbolicLink()) return { ok: false, error: '引导码路径已被符号链接占用（sticky 目录预置攻击形态），拒绝写入' };
+  if (!st.isFile()) return { ok: false, error: '引导码路径已被非普通文件占用，拒绝写入' };
+  if (!ownedBySelf(st)) return { ok: false, error: '引导码路径被其它用户占用，拒绝写入（不跟随/不覆盖）' };
+  try {
+    fs.unlinkSync(file);
+  } catch (e) {
+    return { ok: false, error: `清理陈旧引导码失败（${String(/** @type {any} */ (e)?.code || e)}），拒绝继续写入` };
+  }
+  return { ok: true, error: null };
+}
+
+/**
+ * 生成本机首启一次性引导码并落盘。**失败时不留下任何可用码**（内存/磁盘都不留）。
+ * @param {number|string} port
+ * @returns {{ok: boolean, error: string|null}}
+ */
+export function armBootstrapCode(port) {
+  clearBootstrapCode(true);
+  const code = crypto.randomBytes(16).toString('hex');
+  const dir = ensureBootstrapDir();
+  if (!dir) return { ok: false, error: '引导码目录不可安全使用' };
+  const file = bootstrapCodePath(port);
+  const claimed = claimBootstrapPath(file);
+  if (!claimed.ok) {
+    console.warn(new Date().toISOString(), '本机首启引导码不生成：' + String(claimed.error));
+    return { ok: false, error: claimed.error };
+  }
+  let fd = -1;
+  try {
+    // wx = O_CREAT|O_EXCL：目标已存在（含符号链接）一律 EEXIST；新建时 mode 0600 生效，
+    // 因此不存在「沿用他人旧文件的宽松权限」问题，也不会跟随预置符号链接。
+    fd = fs.openSync(file, 'wx', 0o600);
+    fs.writeSync(fd, `${code}\n`);
+    fs.fsyncSync(fd);
+  } catch (e) {
+    console.warn(new Date().toISOString(), '本机首启引导码生成失败：' + String(/** @type {any} */ (e)?.message || e));
+    if (fd >= 0) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+    return { ok: false, error: String(/** @type {any} */ (e)?.message || e) };
+  }
+  try {
+    fs.closeSync(fd);
+  } catch {}
+  bootstrapCode = code;
+  bootstrapCodeFile = file;
+  bootstrapPort = port;
+  log(`本机首启引导码：${file}（一次性；每次注册成功后轮换；仅本机直连且能读到该文件时可用）`);
+  return { ok: true, error: null };
+}
+
 /** @param {boolean} [removeFile] */
 function clearBootstrapCode(removeFile = true) {
   if (removeFile && bootstrapCodeFile) {
@@ -1489,13 +1621,12 @@ export function runSyncServer({ port, host, dataDir, cert, key } = {}) {
     // v0.6.30（N-10）：默认 closed + 首次启动（还没有任何账号）时生成本机一次性引导码。
     // 显式 open/invite/closed 与显式 ALLOW_LOOPBACK_REGISTRATION 都不生成（前两者有自己的入口，
     // 后者已有更明确的开关）。
-    const staleBootstrap = bootstrapCodePath(actualPort);
-    if (fs.existsSync(staleBootstrap)) {
-      try {
-        fs.unlinkSync(staleBootstrap); // 上次异常退出（SIGKILL）留下的旧码，不能继续可用
-      } catch (e) {
-        console.warn(new Date().toISOString(), '清理陈旧本机首启引导码失败：' + String(/** @type {any} */ (e)?.message || e));
-      }
+    // v0.11.1：陈旧码的清理与「能否安全写」共用同一套校验（claimBootstrapPath）。旧实现
+    // `existsSync → unlinkSync` 在他人属主条目上 EPERM 只 warn 就继续，随后 writeFileSync 写穿；
+    // 现在清理失败就**不生成**（armBootstrapCode 会再验一次并 fail-closed），绝不在未知状态上写。
+    const staleCleanup = claimBootstrapPath(bootstrapCodePath(actualPort));
+    if (!staleCleanup.ok) {
+      console.warn(new Date().toISOString(), '清理陈旧本机首启引导码失败：' + String(staleCleanup.error));
     }
     if (REGISTRATION === 'closed' && REGISTRATION_AUTO && !ALLOW_LOOPBACK_REGISTRATION) {
       try {

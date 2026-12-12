@@ -546,19 +546,70 @@ function bodyStream(/** @type {string} */ text) {
 
 // ---------------------------------------------------------------------------
 // ⑪ schedule.parseAt 范围校验 + hasAfter 只认非空依赖
+//
+// v0.11.1（上版遗留 P2）：越界必须**报错（parseAt 返回 null → 命令层非零退出）**，不得静默
+// 四舍五入/归一。旧 PoC：'99:99' → Date.setHours 归一成 +81h 之类的"明天"；'09:60' → 静默变
+// 10:00；'24:00' → 次日 00:00。v0.11.0 已加范围校验，本轮补**边界表**与命令层断言。
 // ---------------------------------------------------------------------------
 {
   const { parseAt, addSchedule } = await load('schedule.js');
-  assert.equal(parseAt('99:99'), null, "'99:99' 必须拒绝（旧实现归一成 +4 天）");
-  assert.equal(parseAt('09:60'), null, "'09:60' 必须拒绝（旧实现静默变成 10:00）");
-  assert.equal(parseAt('24:00'), null, "'24:00' 必须拒绝");
-  assert.equal(parseAt('2026-01-01 09:60'), null, '完整日期形态也必须校验分');
-  assert.equal(parseAt('2026-01-01 25:00'), null, '完整日期形态也必须校验时');
-  const good = parseAt('23:59');
-  assert.equal(typeof good, 'number', "'23:59' 必须仍可用");
+  // 越界 / 缺位 / 非法形态一律 null（不得静默归一成另一个时间）
+  const rejected = [
+    '99:99',
+    '09:60',
+    '24:00',
+    '24:59',
+    '23:60',
+    '00:60',
+    '2:30', // 缺位：必须是 HH:MM 两位
+    '09:5',
+    '',
+    '   ',
+    'abc',
+    '2026-01-01 09:60',
+    '2026-01-01 24:00',
+    '2026-01-01 25:00',
+    '2026-01-01T09:60',
+    '2026-01-01 9:00',
+    '2026-02-30 09:00', // 非法日期：Date 会静默回滚到 3 月
+  ];
+  for (const v of rejected) {
+    assert.equal(parseAt(v), null, `parseAt('${v}') 必须拒绝（越界/缺位不得静默四舍五入成别的时间）`);
+  }
+  // 边界内必须仍可用（00:00 / 23:59 与完整日期形态）
+  for (const v of ['00:00', '00:01', '23:59', '09:00', '2026-01-01 00:00', '2026-01-01 23:59']) {
+    assert.equal(typeof parseAt(v), 'number', `parseAt('${v}') 必须仍可用（不要为校验把合法值也拒掉）`);
+  }
   const noAt = addSchedule(tmpHome, '缺 --at', { at: undefined, every: undefined, after: [] });
   assert.match(String(noAt.error || ''), /--at|--every|--after/, '空 after 数组不是依赖：--at 缺值必须报错，不得"立即执行"');
-  ok('⑪ parseAt 时/分范围校验 + hasAfter 只认 afterList.length（--at 缺值不再静默立即执行）');
+
+  // 命令层：`--at` 缺值 / 越界值都必须非零退出，且**一个任务都不许落盘**（不得静默"立即执行"）。
+  const { handleSchedule } = await load('commands/schedule.js');
+  const schedHome = fs.mkdtempSync(path.join(os.tmpdir(), 'mingdao-sched-bound-'));
+  const prevHome = process.env.MINGDAO_HOME;
+  const prevExit = process.exitCode;
+  process.env.MINGDAO_HOME = schedHome;
+  try {
+    const cases = [
+      [['add', '缺 --at 值', '--at'], '--at 缺值必须非零退出（不得静默"立即执行"）'],
+      [['add', '越界小时', '--at', '24:00'], '--at 24:00 必须被拒绝并非零退出'],
+      [['add', '越界分钟', '--at', '09:60'], '--at 09:60 必须被拒绝并非零退出'],
+      [['add', '越界日期时间', '--at', '2026-01-01 25:00'], '--at 完整日期形态越界也必须非零退出'],
+    ];
+    for (const [argv, why] of cases) {
+      process.exitCode = 0;
+      await handleSchedule(/** @type {any} */ (null), argv);
+      assert.equal(process.exitCode, 1, `${why}（argv=${JSON.stringify(argv)}）`);
+    }
+    const schedDir = path.join(schedHome, 'schedule');
+    const jobs = fs.existsSync(schedDir) ? fs.readdirSync(schedDir).filter((f) => f.endsWith('.json')) : [];
+    assert.deepEqual(jobs, [], `缺值/越界都不得创建调度任务（不应落盘任何任务，实际 ${jobs.join(',')}）`);
+  } finally {
+    process.env.MINGDAO_HOME = prevHome ?? '';
+    process.exitCode = prevExit ?? 0;
+    fs.rmSync(schedHome, { recursive: true, force: true });
+  }
+  ok('⑪ parseAt 时/分/日期范围校验（16 组越界）+ --at 缺值/越界在命令层非零退出且不落盘');
 }
 
 // ---------------------------------------------------------------------------
