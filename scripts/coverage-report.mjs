@@ -31,7 +31,10 @@
 // **一字不改地保留**（发版脚本/文档可能 grep），新增三口径明细与基线行追加其后。
 //
 // 基线 / 棘轮：`scripts/coverage-baseline.json` 记录三口径真实基线（含生成时间与 node 版本）。
-// 每次运行都与基线逐项比较，**任一指标低于基线即非零退出**（只许升不许降）。
+// 每次运行都会逐项与基线比较，但**默认只报告**（v0.6.35 起；v0.11.1 审计 H-2 复核稳定后
+// 只把闸门接到 CI）：只有 `COVERAGE_GATE=1` 才把回落判为失败，且只有 code-lines 把门
+// （首行阈值默认 = 基线 code-lines；all-lines / functions 恒为趋势）。容差见
+// `RATCHET_TOLERANCE_PP`，三次同树实测与开闸条件见 docs/DEVELOPER.md §7.4。
 // 基线需要抬升时显式跑 `node scripts/coverage-report.mjs --update-baseline`
 // （或 `npm run coverage:baseline`），不允许静默改写。
 //
@@ -57,7 +60,8 @@ export const METRICS = ['code-lines', 'all-lines', 'functions'];
  */
 export const RATCHET_TOLERANCE_PP = {
   // v0.6.35 收口：**只有 code-lines 把门**，其余两口径只报告。
-  // 实测依据（同一棵树、同一套 34 个套件、重复跑）：
+  // 实测依据（同一棵树、同一套 34 个套件、重复跑；v0.11.1 审计 H-2 在 68 套件上复测：
+  //   三次 code-lines 76.5% / 76.5% / 76.5%，覆盖行 23654 / 23651 / 23649，极差 5 行 = 0.02pp）：
   //   · code-lines 差 ≤0.2pp —— 稳定，可做棘轮；
   //   · all-lines 差 ~0.9pp、functions 差 **3.6pp**（分母里"函数数"会随子进程覆盖数据是否被聚合
   //     而整体漂移，例如 2862 → 3106），拿它做硬闸门只会产生假红；一个会被噪声点红的闸门，
@@ -629,24 +633,25 @@ export function runReport(argv = process.argv.slice(2), io = {}) {
     return { totals, ratchet, perFile, unloaded, srcCount, threshold, baseline: baselineObj, failed: false };
   }
 
-  // v0.6.35：**覆盖率改为只报告，不再判失败**。
+  // v0.6.35：**覆盖率改为只报告，不再判失败**（历史原因，实测不是猜测：同一棵树、同一套
+  // 34 个套件、连续跑三次，code-lines 得到 73.7% / 72.5% / 69.7%（覆盖行数差 760 行）——
+  // 套件 spawn 大量子进程时，子进程的 V8 覆盖数据是否被聚合不稳定。被随机点红的闸门最终
+  // 一定被人关掉，那比没有闸门更糟）。
   //
-  // 原因（实测，不是猜测）：同一棵树、同一套 34 个套件、连续跑三次，code-lines 得到
-  // 73.7% / 72.5% / 69.7%（覆盖行数差 760 行）——因为套件会 spawn 大量子进程，子进程的
-  // V8 覆盖数据是否被聚合**不稳定**。拿这种输入做闸门，结果就是随机点红；而被随机点红的
-  // 闸门最终一定被人关掉，那比没有闸门更糟。
-  //
-  // 现在的定位：**趋势参考 + 人工复核**。重新开闸的条件写在 docs/DEVELOPER.md §7.3：
-  // 让收集确定（固定套件序、等待子进程退出、校验每个套件的覆盖目录都产出），且连续 3 次
-  // 同树测量差 ≤0.2pp。届时把 `COVERAGE_GATE=1` 打开即可（下面的 failed 逻辑仍保留）。
+  // v0.11.1（审计 H-2）：按 docs/DEVELOPER.md §7.4 的三个前置条件复测通过——固定套件顺序
+  // （run-all 的 SUITES 顺序 await）、等子进程退出（每个套件 await close，跑完无残留）、
+  // 每轮独立数据目录（`rm -rf .coverage`，不跨次累积）。同一 HEAD 连续三次 code-lines
+  // 76.5% / 76.5% / 76.5%（23654 / 23651 / 23649 行，极差 5 行 = 0.02pp ≤ 0.2pp）。
+  // 因此 CI 覆盖率腿恢复 `COVERAGE_GATE=1`；本地 `npm run coverage` 仍默认只报告
+  // （COVERAGE_GATE 开关与下面的 failed 逻辑保留，供 CI / 手动收紧使用）。
   let failed = false;
   const regressions = ratchet.filter((r) => !r.ok);
   const gateOn = String(process.env.COVERAGE_GATE || '') === '1';
   if (regressions.length) {
     const msg = `覆盖率棘轮回落（**仅报告**${gateOn ? '' : '，不判失败'}）：${regressions.map((r) => `${r.metric} ${r.current}% < 基线 ${r.baseline}%`).join('；')}`;
     if (gateOn) { failed = true; err(msg); } else log(msg);
-    log('  说明：套件 spawn 子进程导致覆盖数据聚合不稳定（同树三次差达 2.8pp），故默认只报告；' +
-      '要恢复闸门请设 COVERAGE_GATE=1（前提见 docs/DEVELOPER.md §7.3）。');
+    log('  说明：v0.6.35 曾因同树三次差 2.8pp 改为只报告；v0.11.1（H-2）复测三次极差 0.0pp' +
+      '（≤0.2pp），CI 已按 docs/DEVELOPER.md §7.4 恢复 COVERAGE_GATE=1（本地仍默认只报告）。');
   }
   if (code.pct < threshold) {
     if (gateOn) { failed = true; err(`覆盖率低于阈值 ${threshold}%（当前 code-lines ${code.pct}%）`); }

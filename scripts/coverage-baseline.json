@@ -1,26 +1,26 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-05T12:07:54.108Z",
+  "generatedAt": "2026-12-12T05:25:45.722Z",
   "node": "v24.20.0",
   "platform": "darwin arm64",
-  "srcFiles": 94,
-  "note": "v0.7.0 §1.2：app.js 首次真实 import 进入 V8 分母（functions 分母 1828→2294，非回退）；code-lines 68.3→73.9 / all-lines 49.7→53.5；viewmodel 92.3% / app.js 46.9%",
+  "srcFiles": 101,
+  "note": "v0.11.1（审计 H-2）在 cb1d894 上重建：src 94→101、code-lines 72.5→76.5 / all-lines 52.3→53.6 / functions 75.4→82.8；三次同树实测 code-lines 76.5/76.5/76.5（23654/23651/23649 行，极差 0.02pp ≤0.2pp），据此在 CI 恢复 COVERAGE_GATE=1；基线取三次中最低一次（23649/30916）",
   "command": "NODE_V8_COVERAGE=<tmp> node test/run-all.mjs && node scripts/coverage-report.mjs",
   "metrics": {
     "code-lines": {
-      "covered": 19746,
-      "total": 27239,
-      "pct": 72.5
+      "covered": 23649,
+      "total": 30916,
+      "pct": 76.5
     },
     "all-lines": {
-      "covered": 19746,
-      "total": 37761,
-      "pct": 52.3
+      "covered": 23649,
+      "total": 44105,
+      "pct": 53.6
     },
     "functions": {
-      "covered": 2342,
-      "total": 3106,
-      "pct": 75.4
+      "covered": 2166,
+      "total": 2616,
+      "pct": 82.8
     }
   }
 }

@@ -90,9 +90,31 @@ jobs:
         run: npm run bench
       - name: 全量 strict 棘轮（错误数只降不升）
         run: node scripts/strict-ratchet.mjs
-      - name: 覆盖率（趋势参考，不判失败；恢复闸门见 docs/DEVELOPER.md §7.3）
+      - name: 覆盖率（棘轮闸门：code-lines 低于基线即失败；三口径趋势仍全量输出）
+        # v0.11.1（审计 H-2）：v0.6.35 曾因同树三次差 2.8pp 改为只报告；本次按
+        # docs/DEVELOPER.md §7.4 的三个前置条件复测通过后恢复闸门——
+        # 套件顺序固定（test/run-all.mjs 的 SUITES 数组顺序 await）、每个套件等待子进程
+        # close（跑完 `ps` 无残留）、采集前清空 .coverage（数据不跨次累积）。
+        # 同一 HEAD（cb1d894）连续三次 code-lines = 76.5% / 76.5% / 76.5%
+        # （23654 / 23651 / 23649 行），极差 5 行 = 0.02pp ≤ 0.2pp。
+        # 闸门只卡 code-lines（首行阈值默认 = 基线 code-lines）；all-lines / functions 只作趋势，
+        # 它们的分母随子进程覆盖数据聚合而漂移，拿来把门只会产生假红。
         if: runner.os == 'Linux' && matrix.node == 20
-        run: npm run coverage
+        shell: bash
+        env:
+          COVERAGE_GATE: '1'
+        run: |
+          set +e
+          rm -rf .coverage
+          npm run coverage > /tmp/coverage.out 2>&1
+          code=$?
+          cat /tmp/coverage.out
+          if [ $code -ne 0 ]; then
+            msg=$(grep -E '覆盖率|棘轮|基线|阈值' /tmp/coverage.out | tr '\n' ' ' | tr -s ' ' | cut -c1-700)
+            [ -n "$msg" ] || msg=$(tail -c 500 /tmp/coverage.out | tr '\n' ' ')
+            echo "::error title=覆盖率棘轮失败（${{ runner.os }} / node ${{ matrix.node }}）::$msg"
+          fi
+          exit $code
       - name: 端到端：本地 Agent / 同步 / 分享
         shell: bash
         run: |
