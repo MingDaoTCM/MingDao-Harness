@@ -1,0 +1,1700 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MDH UI v2 · 产品级高保真静态设计稿</title>
+<!--
+  ============================================================================
+  MingDao Harness 桌面版 UI v2 —— 产品级高保真静态设计稿（不是实现）
+  ----------------------------------------------------------------------------
+  依据：docs/DESIGN-UI-v2.md（令牌逐字照抄，组件规格按其 §3 / §4）
+  参考：docs/design/ui-preview.html（v1 只借用"信息归位"的布局思路）
+  ----------------------------------------------------------------------------
+  · 零外部依赖：无 CDN、无外链字体、无图片；图标全部为内联 SVG 描边图。
+  · 所有颜色 / 间距 / 字号 / 圆角 / 阴影 / 动效时长都来自 §2 令牌，
+    组件样式里不出现裸色值（十六进制只存在于令牌声明块中）。
+  · 页面纵向 5 屏，每屏一个 1440×900 的"应用窗口"；窗口内容是同一份
+    <template> 克隆出来的（少量原生 JS），保证 5 屏结构绝对一致。
+    <noscript> 时给出提示，不影响令牌与排版本身。
+  · 所有数据均为静态假数据；不请求网络、不读写存储。
+  ============================================================================
+-->
+<style>
+/* ==========================================================================
+   0. 设计令牌 —— 唯一来源 docs/DESIGN-UI-v2.md §2
+      组件样式只允许引用变量；十六进制 / rgba 只允许出现在本节。
+   ========================================================================== */
+:root,
+[data-theme="dark"]{
+  /* 间距（8px 栅格，4 是半格）· §2.1 */
+  --sp-1:4px;  --sp-2:8px;  --sp-3:12px;
+  --sp-4:16px; --sp-5:24px; --sp-6:32px;
+
+  /* 圆角 · §2.1：chip 6 / 按钮输入 10 / 卡片 14 / 面板 20 */
+  --r-1:6px; --r-2:10px; --r-3:14px; --r-4:20px;
+
+  /* 边框 · §2.1 */
+  --line-1:rgba(255,255,255,.08);
+  --line-2:rgba(255,255,255,.14);
+
+  /* 动效 · §2.1 */
+  --dur-1:120ms; --dur-2:180ms; --ease:cubic-bezier(.2,.8,.2,1);
+
+  /* 字体阶（6 阶）· §2.2 */
+  --fs-micro:11px;   --lh-micro:16px;
+  --fs-caption:12px; --lh-caption:18px;
+  --fs-body-s:13px;  --lh-body-s:20px;
+  --fs-body:14px;    --lh-body:22px;
+  --fs-title:16px;   --lh-title:24px;
+  --fs-display:20px; --lh-display:28px;
+  --sans:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace;
+  /* 用色纪律：--fg-3 只用于占位符 / 分隔符 / 装饰性标签，
+     凡是承载信息的文本（含 11–12px 元信息）一律 --fg-2，保证 AA。 */
+
+  /* 颜色 · §2.3（暗色，页面基调用这一套） */
+  --bg-0:#0E0F11;
+  --bg-1:#15171A;
+  --bg-2:#1B1E22;
+  --bg-3:#22262B;
+  --fg-1:#F2F4F7;
+  --fg-2:#A8B0BA;
+  --fg-3:#6E7782;
+  --brand:#34D399;
+  --ok:#34D399;
+  --warn:#F5A524;
+  --err:#F87171;
+  --user-bubble:#24282E;
+
+  /* 品牌底上的前景色（保证 AA；属于令牌，不散落在组件里） */
+  --on-brand:#08130E;
+
+  /* 由令牌派生的半透明层：4% 底 + 焦点环 */
+  --tint-err:color-mix(in srgb, var(--err) 4%, transparent);
+  --tint-warn:color-mix(in srgb, var(--warn) 4%, transparent);
+  --ring:color-mix(in srgb, var(--brand) 40%, transparent);
+
+  /* 阴影与层级 · §2.4 */
+  --e1:0 1px 2px rgba(0,0,0,.24);
+  --e2:0 8px 24px rgba(0,0,0,.35);
+
+  /* 浮层遮罩 */
+  --scrim:rgba(0,0,0,.40);
+}
+
+/* 浅色为同一组令牌名的镜像 · §2.3 / §5 */
+[data-theme="light"]{
+  --bg-0:#FFFFFF;
+  --bg-1:#FAFAFA;
+  --bg-2:#F4F4F5;
+  --bg-3:#EBEBED;
+  --fg-1:#18181B;
+  --fg-2:#52525B;
+  --fg-3:#71717A;
+  --brand:#0E9F6E;
+  --ok:#0E9F6E;
+  --warn:#B45309;
+  --err:#DC2626;
+  --user-bubble:#F4F4F5;
+  --on-brand:#08130E;
+
+  --line-1:rgba(24,24,27,.08);
+  --line-2:rgba(24,24,27,.16);
+
+  --tint-err:color-mix(in srgb, var(--err) 4%, transparent);
+  --tint-warn:color-mix(in srgb, var(--warn) 4%, transparent);
+  --ring:color-mix(in srgb, var(--brand) 40%, transparent);
+
+  --e1:0 1px 2px rgba(24,24,27,.06);
+  --e2:0 12px 32px rgba(24,24,27,.16);
+
+  --scrim:rgba(24,24,27,.32);
+}
+
+/* ==========================================================================
+   1. 基础重置
+   ========================================================================== */
+*,*::before,*::after{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{
+  margin:0;
+  background:var(--bg-0);
+  color:var(--fg-1);
+  font-family:var(--sans);
+  font-size:var(--fs-body);
+  line-height:var(--lh-body);
+  -webkit-font-smoothing:antialiased;
+  -moz-osx-font-smoothing:grayscale;
+}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+input,textarea{font:inherit;color:inherit}
+table{border-collapse:collapse}
+summary{list-style:none;cursor:pointer}
+summary::-webkit-details-marker{display:none}
+summary::marker{content:""}
+::selection{background:color-mix(in srgb,var(--brand) 30%, transparent)}
+
+/* 全站焦点环：2px，不逐个组件写 · §6 */
+:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
+
+.sr-only{
+  position:absolute;width:1px;height:1px;padding:0;margin:-1px;
+  overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0;
+}
+
+/* 内联图标统一规格：16 栅格、1.5 描边 */
+.i{
+  width:16px;height:16px;flex:none;
+  fill:none;stroke:currentColor;stroke-width:1.5;
+  stroke-linecap:round;stroke-linejoin:round;
+}
+.i--xs{width:14px;height:14px}
+.i--sm{width:12px;height:12px}
+
+/* ==========================================================================
+   2. 页面外壳：说明条 + 5 个 1440×900 窗口
+   ========================================================================== */
+.page-note{
+  height:40px;display:flex;align-items:center;gap:var(--sp-2);
+  padding:0 var(--sp-4);
+  background:var(--bg-1);border-bottom:1px solid var(--line-1);
+  font-size:var(--fs-caption);line-height:var(--lh-caption);color:var(--fg-3);
+}
+.page-note .pn-mark{
+  width:16px;height:16px;border-radius:var(--r-1);
+  background:var(--bg-3);color:var(--fg-2);
+  display:grid;place-items:center;font-size:var(--fs-micro);font-weight:800;flex:none;
+}
+.page-note b{color:var(--fg-2);font-weight:600}
+.page-note--flat{border-bottom:0}
+.page-note code{
+  font-family:var(--mono);font-size:var(--fs-micro);
+  color:var(--fg-2);background:var(--bg-2);
+  border:1px solid var(--line-1);border-radius:var(--r-1);padding:0 var(--sp-1);
+}
+.page-note .pn-right{
+  margin-left:auto;font-family:var(--mono);font-size:var(--fs-micro);
+  color:var(--fg-3);letter-spacing:.02em;
+}
+
+.spec{width:1440px;margin:0 auto;padding-bottom:var(--sp-6)}
+.spec-head{
+  height:48px;display:flex;align-items:center;gap:var(--sp-2);
+  padding:0 var(--sp-4);
+}
+.spec-head .idx{
+  font-family:var(--mono);font-size:var(--fs-micro);color:var(--fg-3);
+  font-variant-numeric:tabular-nums;
+}
+.spec-head h2{
+  margin:0;font-size:var(--fs-caption);line-height:var(--lh-caption);
+  font-weight:600;color:var(--fg-2);letter-spacing:.02em;
+}
+.spec-head .hint{
+  margin-left:auto;font-size:var(--fs-micro);color:var(--fg-3);
+  display:flex;align-items:center;gap:var(--sp-2);
+}
+.spec-head .hint .sep{color:var(--line-2)}
+
+.stage{
+  position:relative;width:1440px;height:900px;overflow:hidden;
+  background:var(--bg-0);
+  box-shadow:inset 0 0 0 1px var(--line-1);
+}
+
+/* ==========================================================================
+   3. 应用窗口骨架（1440×900）
+   ========================================================================== */
+.app{
+  width:1440px;height:900px;
+  display:grid;
+  grid-template-columns:256px minmax(0,1fr) 320px;
+  grid-template-rows:56px minmax(0,1fr);
+  grid-template-areas:"top top top" "side main run";
+  background:var(--bg-0);color:var(--fg-1);
+  font-family:var(--sans);font-size:var(--fs-body);line-height:var(--lh-body);
+  overflow:hidden;
+}
+.app--empty{
+  grid-template-columns:256px minmax(0,1fr);
+  grid-template-areas:"top top" "side main";
+}
+.app--empty .runpanel{display:none}
+.app--empty .runbar{display:none}
+
+/* ==========================================================================
+   4. 顶栏 56px · §4.5：只留 Logo / 工作空间 / 会话标题 / ⌘K / 设置 / 主题 / 更新
+   ========================================================================== */
+.topbar{
+  grid-area:top;
+  display:flex;align-items:center;gap:var(--sp-3);
+  padding:0 var(--sp-4);
+  background:var(--bg-1);
+  border-bottom:1px solid var(--line-1);
+  min-width:0;
+}
+.brand{display:flex;align-items:center;gap:var(--sp-2);flex:none}
+.logo{
+  width:24px;height:24px;border-radius:var(--r-1);
+  background:var(--brand);color:var(--on-brand);
+  display:grid;place-items:center;
+  font-size:var(--fs-caption);font-weight:800;line-height:1;flex:none;
+}
+.brand-name{
+  font-size:var(--fs-body);font-weight:600;letter-spacing:-.01em;white-space:nowrap;
+}
+.ws{
+  display:inline-flex;align-items:center;gap:var(--sp-1);
+  height:28px;padding:0 var(--sp-2);margin-left:var(--sp-1);
+  border-radius:var(--r-2);color:var(--fg-2);
+  font-size:var(--fs-body-s);
+  transition:background var(--dur-1) var(--ease),color var(--dur-1) var(--ease);
+}
+.ws:hover{background:var(--bg-2);color:var(--fg-1)}
+.ws .i--xs{color:var(--fg-3)}
+.vsep{width:1px;height:16px;background:var(--line-1);flex:none}
+
+.conv-title{display:flex;align-items:center;gap:var(--sp-1);min-width:0}
+.conv-name{
+  font-size:var(--fs-body);font-weight:500;color:var(--fg-1);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.icon-btn--xs{width:22px;height:22px;opacity:0;transition:opacity var(--dur-1) var(--ease),background var(--dur-1) var(--ease)}
+.conv-title:hover .icon-btn--xs{opacity:1}
+
+.top-actions{margin-left:auto;display:flex;align-items:center;gap:var(--sp-2);flex:none}
+.search-btn{
+  display:inline-flex;align-items:center;gap:var(--sp-2);
+  height:30px;padding:0 var(--sp-2) 0 var(--sp-2);
+  background:var(--bg-2);
+  border:1px solid var(--line-1);border-radius:var(--r-2);
+  color:var(--fg-2);font-size:var(--fs-body-s);
+  transition:border-color var(--dur-1) var(--ease),color var(--dur-1) var(--ease);
+}
+.search-btn:hover{border-color:var(--line-2);color:var(--fg-2)}
+.search-btn .search-label{padding-right:var(--sp-2)}
+.kbd{
+  display:inline-flex;align-items:center;justify-content:center;
+  height:18px;min-width:18px;padding:0 var(--sp-1);
+  font-family:var(--mono);font-size:var(--fs-micro);line-height:1;
+  color:var(--fg-2);background:var(--bg-1);
+  border:1px solid var(--line-1);border-radius:var(--r-1);
+}
+.search-btn .kbd{background:var(--bg-1);color:var(--fg-3)}
+.icon-btn{
+  width:30px;height:30px;border-radius:var(--r-2);
+  display:grid;place-items:center;color:var(--fg-2);
+  transition:background var(--dur-1) var(--ease),color var(--dur-1) var(--ease);
+}
+.icon-btn:hover{background:var(--bg-2);color:var(--fg-1)}
+
+/* ==========================================================================
+   5. 左栏 256px · §3：新对话 / 搜索 / 分组会话
+   ========================================================================== */
+.sidebar{
+  grid-area:side;
+  display:flex;flex-direction:column;min-height:0;min-width:0;
+  background:var(--bg-1);
+  border-right:1px solid var(--line-1);
+}
+.side-top{padding:var(--sp-3) var(--sp-3) 0;flex:none}
+.new-chat{
+  display:flex;align-items:center;justify-content:center;gap:var(--sp-2);
+  width:100%;height:34px;
+  background:var(--brand);color:var(--on-brand);
+  border-radius:var(--r-2);
+  font-size:var(--fs-body-s);font-weight:600;
+  transition:opacity var(--dur-1) var(--ease);
+}
+.new-chat:hover{opacity:.9}
+.new-chat .i--xs{stroke-width:2}
+
+.side-search{
+  display:flex;align-items:center;gap:var(--sp-2);
+  height:30px;margin-top:var(--sp-2);padding:0 var(--sp-2);
+  background:var(--bg-2);
+  border:1px solid var(--line-1);border-radius:var(--r-2);
+  color:var(--fg-3);
+}
+.side-search:focus-within{border-color:var(--line-2)}
+.side-search input{
+  flex:1;min-width:0;height:100%;
+  background:transparent;border:0;outline:none;
+  color:var(--fg-1);font-size:var(--fs-body-s);
+}
+.side-search input::placeholder{color:var(--fg-3)}
+
+.sess-list{
+  flex:1;min-height:0;overflow-y:auto;
+  padding:var(--sp-1) var(--sp-2) var(--sp-4);
+  scrollbar-width:thin;scrollbar-color:var(--bg-3) transparent;
+}
+.sess-list::-webkit-scrollbar{width:8px}
+.sess-list::-webkit-scrollbar-thumb{
+  background:var(--bg-3);border-radius:var(--r-1);border:2px solid transparent;background-clip:content-box;
+}
+.group-label{
+  padding:var(--sp-3) var(--sp-2) var(--sp-1);
+  font-size:var(--fs-micro);line-height:var(--lh-micro);
+  color:var(--fg-2);letter-spacing:.04em;
+}
+.sess{
+  display:block;width:100%;text-align:left;
+  padding:var(--sp-2);
+  border-radius:var(--r-1);
+  color:var(--fg-2);
+  transition:background var(--dur-1) var(--ease),color var(--dur-1) var(--ease);
+}
+.sess:hover{background:var(--bg-2);color:var(--fg-1)}
+.sess.is-active{
+  background:var(--bg-3);color:var(--fg-1);
+  box-shadow:inset 2px 0 0 var(--brand);
+}
+.sess-t{
+  display:block;font-size:var(--fs-body-s);line-height:var(--lh-body-s);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.sess-m{
+  display:flex;align-items:center;gap:var(--sp-1);
+  margin-top:0;
+  font-size:var(--fs-caption);line-height:var(--lh-caption);
+  color:var(--fg-2);font-variant-numeric:tabular-nums;
+}
+.side-foot{
+  flex:none;height:44px;display:flex;align-items:center;gap:var(--sp-2);
+  padding:0 var(--sp-3);
+  border-top:1px solid var(--line-1);
+}
+.avatar{
+  width:22px;height:22px;border-radius:50%;
+  background:var(--bg-3);color:var(--fg-2);
+  display:grid;place-items:center;
+  font-size:var(--fs-micro);font-weight:700;flex:none;
+}
+.uname{font-size:var(--fs-caption);color:var(--fg-2)}
+.ver{margin-left:auto;font-family:var(--mono);font-size:var(--fs-micro);color:var(--fg-3)}
+
+/* ==========================================================================
+   6. 中栏：运行条（sticky 1 行）+ 对话流 + 输入区（sticky 底）
+   ========================================================================== */
+.main{
+  grid-area:main;
+  display:flex;flex-direction:column;min-width:0;min-height:0;
+  background:var(--bg-0);
+}
+.runbar{
+  flex:none;height:32px;
+  border-bottom:1px solid var(--line-1);
+  background:var(--bg-0);
+  position:sticky;top:0;z-index:1;
+}
+.runbar-inner{
+  max-width:860px;margin:0 auto;height:100%;
+  display:flex;align-items:center;gap:var(--sp-2);
+  padding:0 var(--sp-6);
+  font-size:var(--fs-caption);line-height:var(--lh-caption);
+  color:var(--fg-2);
+  font-variant-numeric:tabular-nums;
+}
+.run-state{display:inline-flex;align-items:center;gap:var(--sp-2);color:var(--fg-1);font-weight:600;flex:none}
+.run-dot{
+  width:7px;height:7px;border-radius:50%;background:var(--brand);flex:none;
+}
+.run-sep{color:var(--fg-3);flex:none}
+.run-phase{color:var(--fg-2)}
+.run-num{color:var(--fg-1);font-family:var(--mono);font-size:var(--fs-micro)}
+.run-ctx{display:inline-flex;align-items:center;gap:var(--sp-1);color:var(--fg-2);white-space:nowrap}
+.run-ctx b{color:var(--fg-1);font-weight:500;font-family:var(--mono);font-size:var(--fs-micro)}
+.mini-bar{
+  display:inline-block;width:40px;height:3px;
+  border-radius:var(--r-1);background:var(--bg-3);overflow:hidden;
+}
+.mini-bar i{display:block;height:100%;border-radius:var(--r-1);background:var(--brand)}
+.runbar .stop{
+  margin-left:auto;display:inline-flex;align-items:center;gap:var(--sp-1);
+  height:24px;padding:0 var(--sp-2);
+  border:1px solid var(--line-1);border-radius:var(--r-1);
+  color:var(--fg-2);font-size:var(--fs-micro);
+  transition:background var(--dur-1) var(--ease),color var(--dur-1) var(--ease),border-color var(--dur-1) var(--ease);
+}
+.runbar .stop:hover{background:var(--bg-2);color:var(--fg-1);border-color:var(--line-2)}
+
+.stream{
+  flex:1;min-height:0;overflow-y:auto;
+  scrollbar-width:thin;scrollbar-color:var(--bg-3) transparent;
+}
+.stream::-webkit-scrollbar{width:10px}
+.stream::-webkit-scrollbar-thumb{
+  background:var(--bg-3);border-radius:var(--r-1);border:3px solid transparent;background-clip:content-box;
+}
+.conv{
+  max-width:860px;margin:0 auto;
+  padding:var(--sp-3) var(--sp-6) var(--sp-2);
+}
+
+/* 消息 · §4.3 */
+.msg--user{display:flex;justify-content:flex-end;margin:0 0 var(--sp-3)}
+.bubble{
+  max-width:80%;
+  padding:var(--sp-2) var(--sp-3);
+  background:var(--user-bubble);
+  border:1px solid var(--line-1);
+  border-radius:var(--r-3);
+  font-size:var(--fs-body);line-height:var(--lh-body);
+  color:var(--fg-1);
+}
+.msg--ai{display:flex;flex-direction:column;min-width:0}
+
+.p{
+  margin:0 0 var(--sp-3);
+  font-size:var(--fs-body);line-height:var(--lh-body);
+  color:var(--fg-1);
+}
+.icode{
+  font-family:var(--mono);font-size:var(--fs-body-s);
+  background:var(--bg-2);
+  border:1px solid var(--line-1);border-radius:var(--r-1);
+  padding:0 var(--sp-1);
+  color:var(--fg-1);
+}
+.h3{
+  margin:var(--sp-3) 0 var(--sp-2);
+  font-size:var(--fs-title);line-height:var(--lh-title);
+  font-weight:600;color:var(--fg-1);letter-spacing:-.01em;
+}
+.list{
+  margin:0 0 var(--sp-3);padding-left:var(--sp-5);
+  font-size:var(--fs-body);line-height:var(--lh-body);color:var(--fg-1);
+}
+.list li{margin:0 0 var(--sp-1)}
+.list li::marker{color:var(--fg-3)}
+.list li:last-child{margin-bottom:0}
+
+/* 思考过程（默认折叠）· §4.3 */
+.think{margin:0 0 var(--sp-2)}
+.think>summary{
+  display:inline-flex;align-items:center;gap:var(--sp-1);
+  height:24px;padding:0 var(--sp-2) 0 var(--sp-1);
+  border-radius:var(--r-1);
+  color:var(--fg-2);font-size:var(--fs-caption);line-height:var(--lh-caption);
+  transition:background var(--dur-1) var(--ease),color var(--dur-1) var(--ease);
+}
+.think>summary:hover{background:var(--bg-2);color:var(--fg-1)}
+.think .chev{color:var(--fg-3);transition:transform var(--dur-2) var(--ease)}
+.think[open] .chev{transform:rotate(90deg)}
+.think-meta{
+  color:var(--fg-2);font-family:var(--mono);font-size:var(--fs-micro);
+  margin-left:var(--sp-1);
+}
+.think-body{
+  margin:var(--sp-2) 0 0 var(--sp-1);
+  padding:0 0 0 var(--sp-3);
+  border-left:2px solid var(--line-2);
+  color:var(--fg-2);font-size:var(--fs-body-s);line-height:var(--lh-body-s);
+  max-height:320px;overflow:auto;
+}
+.think-body p{margin:0 0 var(--sp-2)}
+.think-body p:last-child{margin:0}
+
+/* 工具调用行（一行一条）· §4.1 */
+.tools{
+  margin:0 0 var(--sp-3);
+  border:1px solid var(--line-1);border-radius:var(--r-3);
+  background:var(--bg-1);
+  overflow:hidden;
+}
+.trow{border-top:1px solid var(--line-1)}
+.trow:first-child{border-top:0}
+.trow>summary{
+  display:grid;
+  grid-template-columns:8px 56px minmax(0,1fr) 48px 12px;
+  align-items:center;gap:var(--sp-2);
+  height:28px;padding:0 var(--sp-3);
+  color:var(--fg-2);
+  transition:background var(--dur-1) var(--ease);
+}
+.trow>summary:hover{background:var(--bg-3)}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--fg-3);flex:none;justify-self:center}
+.dot--ok{background:var(--ok)}
+.dot--err{background:var(--err)}
+.dot--warn{background:var(--warn)}
+.dot--live{background:var(--brand)}
+.tool{
+  font-family:var(--mono);font-size:var(--fs-body-s);
+  color:var(--fg-1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.args{
+  min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-family:var(--mono);font-size:var(--fs-body-s);color:var(--fg-2);
+}
+.dur{
+  text-align:right;font-family:var(--mono);font-size:var(--fs-micro);
+  color:var(--fg-2);font-variant-numeric:tabular-nums;
+}
+.dur--warn{color:var(--warn)}
+.trow .chev{color:var(--fg-3);justify-self:end;transition:transform var(--dur-2) var(--ease)}
+.trow[open] .chev{transform:rotate(90deg)}
+.trow--err{background:var(--tint-err)}
+.trow--err>summary:hover{background:color-mix(in srgb,var(--err) 7%,transparent)}
+.trow--err .tool{color:var(--err)}
+.trow--err .chev{color:var(--err)}
+.trow-out{
+  margin:0;
+  padding:0 var(--sp-3) var(--sp-2) calc(var(--sp-3) + 8px + var(--sp-2) + 56px + var(--sp-2));
+  font-family:var(--mono);font-size:var(--fs-body-s);line-height:var(--lh-body-s);
+  color:var(--fg-2);white-space:pre-wrap;word-break:break-word;
+}
+.trow-out .err-line{color:var(--err)}
+.tout{
+  margin:0;
+  padding:0 var(--sp-3) var(--sp-2) calc(var(--sp-3) + 8px + var(--sp-2) + 56px + var(--sp-2));
+  max-height:480px;overflow:auto;
+  font-family:var(--mono);font-size:var(--fs-body-s);line-height:var(--lh-body-s);
+  color:var(--fg-2);white-space:pre-wrap;word-break:break-word;
+}
+
+/* 代码块 · §4.3 */
+.codeblock{
+  margin:0 0 var(--sp-3);
+  background:var(--bg-2);
+  border:1px solid var(--line-1);border-radius:var(--r-2);
+  overflow:hidden;
+}
+.code-head{
+  display:flex;align-items:center;gap:var(--sp-2);
+  height:28px;padding:0 var(--sp-2) 0 var(--sp-3);
+  border-bottom:1px solid var(--line-1);
+  font-family:var(--mono);font-size:var(--fs-micro);line-height:var(--lh-micro);
+  color:var(--fg-2);
+}
+.code-head .lang{color:var(--fg-2)}
+.code-head .file{color:var(--fg-2)}
+.code-copy{
+  margin-left:auto;height:20px;padding:0 var(--sp-2);
+  border-radius:var(--r-1);color:var(--fg-2);font-size:var(--fs-micro);
+  transition:background var(--dur-1) var(--ease),color var(--dur-1) var(--ease);
+}
+.code-copy:hover{background:var(--bg-3);color:var(--fg-1)}
+.codeblock pre{
+  margin:0;padding:var(--sp-2) var(--sp-3);
+  overflow-x:auto;
+  font-family:var(--mono);font-size:var(--fs-body-s);line-height:var(--lh-body-s);
+  color:var(--fg-1);
+}
+.codeblock .cm{color:var(--fg-3)}
+
+/* 上游错误卡 · 红 4% 底 + 左 3px 红条 */
+.err-card{
+  margin:0 0 var(--sp-3);
+  padding:var(--sp-3);
+  background:var(--tint-err);
+  border:1px solid var(--line-1);
+  border-left:3px solid var(--err);
+  border-radius:var(--r-3);
+  display:flex;flex-direction:column;gap:var(--sp-1);
+}
+.err-head{
+  display:flex;align-items:center;gap:var(--sp-2);
+  min-height:26px;
+  font-size:var(--fs-body-s);line-height:var(--lh-body-s);font-weight:600;color:var(--fg-1);
+}
+.err-head>.i{color:var(--err)}
+.http{
+  font-family:var(--mono);font-size:var(--fs-micro);line-height:var(--lh-caption);
+  color:var(--err);
+  border:1px solid color-mix(in srgb,var(--err) 34%,transparent);
+  border-radius:var(--r-1);padding:0 var(--sp-1);
+}
+.err-body{
+  margin:0;font-size:var(--fs-body-s);line-height:var(--lh-body-s);
+  color:var(--fg-2);
+}
+.err-acts{display:flex;align-items:center;gap:var(--sp-2);margin-left:auto}
+
+/* 内联确认卡（非模态）· §4.2 */
+.approval{
+  padding:var(--sp-3);
+  background:var(--tint-warn);
+  border:1px solid var(--line-1);
+  border-left:3px solid var(--warn);
+  border-radius:var(--r-3);
+  display:flex;flex-direction:column;gap:var(--sp-2);
+}
+.approval-head{
+  display:flex;align-items:center;gap:var(--sp-2);
+  font-size:var(--fs-body-s);line-height:var(--lh-body-s);font-weight:600;color:var(--fg-1);
+}
+.approval-head>.i{color:var(--warn)}
+.approval-head b{font-weight:600;font-family:var(--mono);font-size:var(--fs-body-s)}
+.apr-count{
+  margin-left:auto;
+  font-family:var(--mono);font-size:var(--fs-caption);
+  color:var(--warn);font-variant-numeric:tabular-nums;font-weight:500;
+}
+.apr-cmd{
+  padding:var(--sp-1) var(--sp-3);
+  background:var(--bg-2);
+  border:1px solid var(--line-1);border-radius:var(--r-1);
+  font-family:var(--mono);font-size:var(--fs-body-s);line-height:var(--lh-body-s);
+  color:var(--fg-1);
+  overflow-x:auto;white-space:nowrap;
+}
+.apr-risk{
+  margin:0;
+  font-size:var(--fs-caption);line-height:var(--lh-caption);color:var(--fg-2);
+}
+.apr-acts{display:flex;align-items:center;gap:var(--sp-2)}
+.apr-btns{display:flex;align-items:center;gap:var(--sp-2);margin-left:auto;flex:none}
+.approval .apr-risk{flex:1;min-width:0}
+.apr-esc{
+  margin-left:var(--sp-2);
+  font-family:var(--mono);font-size:var(--fs-micro);color:var(--fg-3);
+}
+
+/* 按钮 · 圆角 r-2（按钮/输入 10） */
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:var(--sp-1);
+  height:30px;padding:0 var(--sp-3);
+  background:var(--bg-2);
+  border:1px solid var(--line-1);border-radius:var(--r-2);
+  color:var(--fg-1);font-size:var(--fs-body-s);
+  transition:background var(--dur-1) var(--ease),border-color var(--dur-1) var(--ease),opacity var(--dur-1) var(--ease);
+}
+.btn:hover{background:var(--bg-3)}
+.btn--sm{height:26px;padding:0 var(--sp-2);font-size:var(--fs-caption)}
+.btn--primary{background:var(--fg-1);color:var(--bg-0);border-color:transparent;font-weight:600}
+.btn--primary:hover{background:var(--fg-1);opacity:.9}
+.btn--ghost{background:transparent;border-color:transparent;color:var(--fg-2)}
+.btn--ghost:hover{background:var(--bg-2);color:var(--fg-1)}
+
+/* 输入区（sticky 底）· §3 / §4.2 */
+.composer{
+  flex:none;
+  padding:var(--sp-2) 0 var(--sp-3);
+  border-top:1px solid var(--line-1);
+  background:var(--bg-0);
+}
+.composer-inner{max-width:860px;margin:0 auto;padding:0 var(--sp-6)}
+.input-shell{
+  display:flex;align-items:flex-start;
+  padding:var(--sp-2) var(--sp-4);
+  background:var(--bg-2);
+  border:1px solid var(--line-1);border-radius:var(--r-2);
+  transition:border-color var(--dur-1) var(--ease);
+}
+.input-shell:focus-within{border-color:color-mix(in srgb,var(--brand) 40%,var(--line-1))}
+.composer-input{
+  width:100%;height:var(--lh-body);
+  padding:0;margin:0;border:0;outline:none;resize:none;
+  background:transparent;
+  color:var(--fg-1);font-family:var(--sans);
+  font-size:var(--fs-body);line-height:var(--lh-body);
+}
+.composer-input::placeholder{color:var(--fg-3)}
+.chips{
+  display:flex;align-items:center;gap:var(--sp-2);
+  margin-top:var(--sp-2);
+}
+.chip{
+  display:inline-flex;align-items:center;gap:var(--sp-1);
+  height:28px;padding:0 var(--sp-2);
+  border:1px solid var(--line-1);border-radius:var(--r-1);
+  color:var(--fg-2);font-size:var(--fs-caption);line-height:var(--lh-caption);
+  transition:background var(--dur-1) var(--ease),border-color var(--dur-1) var(--ease),color var(--dur-1) var(--ease);
+}
+.chip:hover{background:var(--bg-2);border-color:var(--line-2);color:var(--fg-1)}
+.chip b{font-weight:500;color:var(--fg-1)}
+.chip .scope{
+  padding:0 var(--sp-1);
+  font-size:var(--fs-micro);line-height:var(--lh-micro);
+  color:var(--fg-2);background:var(--bg-3);border-radius:var(--r-1);
+}
+.chip--icon{width:28px;justify-content:center;padding:0}
+.chip .chev{color:var(--fg-3)}
+.chips-spacer{flex:1}
+.send{
+  display:inline-flex;align-items:center;justify-content:center;
+  height:30px;padding:0 var(--sp-4);
+  background:var(--brand);color:var(--on-brand);
+  border-radius:var(--r-2);
+  font-size:var(--fs-body-s);font-weight:600;
+  transition:opacity var(--dur-1) var(--ease);
+}
+.send:hover{opacity:.9}
+
+/* ==========================================================================
+   7. 右栏 320px · §3：本轮运行 / 上下文 / 明细入口 / 会话配置
+   ========================================================================== */
+.runpanel{
+  grid-area:run;
+  display:flex;flex-direction:column;gap:var(--sp-3);
+  min-height:0;overflow:hidden;
+  padding:var(--sp-3) var(--sp-4) var(--sp-4);
+  background:var(--bg-1);
+  border-left:1px solid var(--line-1);
+}
+.rp-card{
+  padding:var(--sp-3);
+  background:var(--bg-2);
+  border:1px solid var(--line-1);border-radius:var(--r-3);
+  display:flex;flex-direction:column;gap:var(--sp-2);
+  box-shadow:var(--e1);
+}
+.rp-card-head{
+  display:flex;align-items:center;justify-content:space-between;
+  font-size:var(--fs-body-s);line-height:var(--lh-body-s);font-weight:600;color:var(--fg-1);
+}
+.rp-card-head .icon-btn{width:22px;height:22px}
+.rp-card-head .icon-btn .i--xs{color:var(--fg-3)}
+.rp-stage{
+  display:flex;align-items:center;gap:var(--sp-2);
+  font-size:var(--fs-body-s);line-height:var(--lh-body-s);color:var(--fg-2);
+}
+.tag{
+  padding:0 var(--sp-1);
+  font-size:var(--fs-micro);line-height:var(--lh-micro);
+  color:var(--fg-2);background:var(--bg-3);border-radius:var(--r-1);
+}
+.rp-stage .tag{margin-left:auto;color:var(--fg-2)}
+.rp-metrics{display:grid;grid-template-columns:1fr 1fr;gap:var(--sp-2);padding-top:var(--sp-2);border-top:1px solid var(--line-1)}
+.rp-metric{display:flex;flex-direction:column;gap:0}
+.rp-label{font-size:var(--fs-micro);line-height:var(--lh-micro);color:var(--fg-2)}
+.rp-val{
+  font-family:var(--mono);font-size:var(--fs-body);line-height:var(--lh-body);
+  font-weight:500;color:var(--fg-1);font-variant-numeric:tabular-nums;
+}
+.rp-sec{padding-top:var(--sp-3);border-top:1px solid var(--line-1);display:flex;flex-direction:column;gap:var(--sp-2)}
+.rp-sec-head{display:flex;align-items:center;justify-content:space-between;font-size:var(--fs-body-s);line-height:var(--lh-body-s);color:var(--fg-1);font-weight:500}
+.rp-sec-head .rp-num{font-family:var(--mono);font-size:var(--fs-caption);color:var(--fg-2)}
+.bar{
+  height:4px;border-radius:var(--r-1);
+  background:var(--bg-3);overflow:hidden;
+}
+.bar i{display:block;height:100%;border-radius:var(--r-1);background:var(--brand)}
+/* 进度值：静态稿里用类表达，避免行内 style（§5 清零 108 处行内 style 的示范） */
+.w62{width:62%}
+.rp-hint{
+  margin:0;font-size:var(--fs-micro);line-height:var(--lh-micro);
+  color:var(--fg-2);font-variant-numeric:tabular-nums;
+}
+.rp-link{
+  display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);
+  height:30px;padding:0 var(--sp-2);margin:0 calc(var(--sp-2) * -1);
+  border-radius:var(--r-1);color:var(--fg-2);
+  font-size:var(--fs-body-s);
+  transition:background var(--dur-1) var(--ease),color var(--dur-1) var(--ease);
+}
+.rp-link:hover{background:var(--bg-2);color:var(--fg-1)}
+.rp-link-l{display:inline-flex;align-items:center;gap:var(--sp-2)}
+.rp-link-l .i--xs{color:var(--fg-3)}
+.rp-link-r{display:inline-flex;align-items:center;gap:var(--sp-1);font-family:var(--mono);font-size:var(--fs-caption);color:var(--fg-2)}
+.rp-link-r .i--sm{color:var(--fg-3)}
+.cfg-row{
+  display:flex;align-items:center;gap:var(--sp-2);
+  height:30px;
+  font-size:var(--fs-body-s);
+}
+.cfg-k{width:28px;flex:none;color:var(--fg-2);font-size:var(--fs-caption)}
+.cfg-v{
+  flex:1;min-width:0;color:var(--fg-1);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.cfg-row .tag{flex:none}
+.rp-foot{
+  margin-top:auto;padding-top:var(--sp-3);
+  border-top:1px solid var(--line-1);
+  font-size:var(--fs-micro);color:var(--fg-3);
+  display:flex;align-items:center;gap:var(--sp-1);
+}
+.rp-foot .kbd{height:16px;min-width:16px;font-size:var(--fs-micro);background:var(--bg-2)}
+
+/* ==========================================================================
+   8. 空态（轻量引导）· §4.7
+   ========================================================================== */
+.empty{
+  display:none;flex:1;min-height:0;
+  flex-direction:column;align-items:center;justify-content:center;
+  gap:var(--sp-5);
+  padding:0 var(--sp-6) var(--sp-6);
+}
+.app--empty .empty{display:flex}
+.app--empty .stream{display:none}
+.empty-title{
+  margin:0;
+  font-size:var(--fs-display);line-height:var(--lh-display);
+  font-weight:600;color:var(--fg-1);letter-spacing:-.01em;
+}
+.examples{
+  display:grid;grid-template-columns:repeat(3,1fr);gap:var(--sp-3);
+  width:100%;max-width:800px;
+}
+.example{
+  display:flex;flex-direction:column;gap:var(--sp-1);
+  padding:var(--sp-3) var(--sp-4);
+  text-align:left;
+  background:var(--bg-1);
+  border:1px solid var(--line-1);border-radius:var(--r-3);
+  transition:background var(--dur-1) var(--ease),border-color var(--dur-1) var(--ease),box-shadow var(--dur-1) var(--ease);
+}
+.example:hover{background:var(--bg-2);border-color:var(--line-2);box-shadow:var(--e1)}
+.ex-cat{font-size:var(--fs-micro);line-height:var(--lh-micro);color:var(--fg-2);letter-spacing:.04em}
+.ex-task{font-size:var(--fs-body-s);line-height:var(--lh-body-s);color:var(--fg-1)}
+.empty-hint{
+  display:flex;align-items:center;gap:var(--sp-1);
+  margin:0;font-size:var(--fs-caption);line-height:var(--lh-caption);color:var(--fg-2);
+}
+.empty-hint .sep{color:var(--line-2);padding:0 var(--sp-1)}
+.empty-hint .i--sm{color:var(--fg-3)}
+
+/* ==========================================================================
+   9. 浮层：命令面板 / 设置抽屉
+   ========================================================================== */
+.overlay{position:absolute;inset:0;z-index:2}
+.overlay .scrim{position:absolute;inset:0;background:var(--scrim);z-index:0}
+
+/* 命令面板 560×420 · §4.6（任务书尺寸） */
+.overlay--palette{display:flex;justify-content:center;align-items:flex-start;padding-top:calc(var(--sp-6) * 4 + var(--sp-1))}
+.palette{
+  position:relative;z-index:1;
+  width:560px;height:420px;
+  display:flex;flex-direction:column;
+  background:var(--bg-1);
+  border:1px solid var(--line-2);border-radius:var(--r-4);
+  box-shadow:var(--e2);
+  overflow:hidden;
+}
+.pal-head{
+  flex:none;height:48px;
+  display:flex;align-items:center;gap:var(--sp-2);
+  padding:0 var(--sp-4);
+  border-bottom:1px solid var(--line-1);
+}
+.pal-head .i{color:var(--fg-3)}
+.pal-query{
+  flex:1;font-size:var(--fs-body);color:var(--fg-3);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.pal-groups{flex:1;padding:var(--sp-2);overflow:hidden}
+.pal-group{
+  padding:var(--sp-2) var(--sp-2) var(--sp-1);
+  font-size:var(--fs-micro);line-height:var(--lh-micro);
+  color:var(--fg-2);letter-spacing:.04em;
+}
+.pal-row{
+  display:flex;align-items:center;gap:var(--sp-2);
+  height:30px;padding:0 var(--sp-2);
+  border-radius:var(--r-1);
+  color:var(--fg-2);font-size:var(--fs-body-s);
+  transition:background var(--dur-1) var(--ease),color var(--dur-1) var(--ease);
+}
+.pal-row:hover{background:var(--bg-2);color:var(--fg-1)}
+.pal-row.is-active{background:var(--bg-3);color:var(--fg-1);box-shadow:inset 2px 0 0 var(--brand)}
+.pal-row .i--xs{color:var(--fg-3)}
+.pal-row.is-active .i--xs{color:var(--fg-1)}
+.pal-title{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pal-meta{font-size:var(--fs-micro);color:var(--fg-2);font-variant-numeric:tabular-nums}
+.pal-row .kbd{background:var(--bg-2)}
+.pal-foot{
+  flex:none;height:36px;
+  display:flex;align-items:center;justify-content:space-between;
+  padding:0 var(--sp-4);
+  border-top:1px solid var(--line-1);
+  font-size:var(--fs-micro);color:var(--fg-2);
+}
+.pal-count{font-variant-numeric:tabular-nums}
+
+/* 设置抽屉 520 宽 · §4.8 */
+.overlay--drawer{display:flex;justify-content:flex-end}
+.drawer{
+  position:relative;z-index:1;
+  width:520px;height:100%;
+  display:flex;flex-direction:column;
+  background:var(--bg-1);
+  border-left:1px solid var(--line-2);
+  border-radius:var(--r-4) 0 0 var(--r-4);
+  box-shadow:var(--e2);
+  overflow:hidden;
+}
+.d-head{
+  flex:none;height:56px;
+  display:flex;align-items:center;gap:var(--sp-2);
+  padding:0 var(--sp-4) 0 var(--sp-5);
+  border-bottom:1px solid var(--line-1);
+}
+.d-title{font-size:var(--fs-title);line-height:var(--lh-title);font-weight:600;color:var(--fg-1)}
+.d-head .icon-btn{margin-left:auto}
+.d-body{flex:1;display:flex;min-height:0}
+.d-nav{
+  flex:none;width:120px;
+  padding:var(--sp-3) var(--sp-2);
+  border-right:1px solid var(--line-1);
+  display:flex;flex-direction:column;gap:0;
+}
+.d-nav-item{
+  height:32px;padding:0 var(--sp-2);
+  border-radius:var(--r-1);
+  text-align:left;color:var(--fg-2);
+  font-size:var(--fs-body-s);
+  transition:background var(--dur-1) var(--ease),color var(--dur-1) var(--ease);
+}
+.d-nav-item:hover{background:var(--bg-2);color:var(--fg-1)}
+.d-nav-item.is-active{background:var(--bg-3);color:var(--fg-1);font-weight:500}
+.d-content{
+  flex:1;min-width:0;min-height:0;
+  padding:var(--sp-4);
+  display:flex;flex-direction:column;
+  overflow-y:auto;
+  scrollbar-width:thin;scrollbar-color:var(--bg-3) transparent;
+}
+.d-content::-webkit-scrollbar{width:8px}
+.d-content::-webkit-scrollbar-thumb{
+  background:var(--bg-3);border-radius:var(--r-1);border:2px solid transparent;background-clip:content-box;
+}
+.d-content .d-title{font-size:var(--fs-title)}
+.d-desc{
+  margin:var(--sp-1) 0 var(--sp-2);
+  font-size:var(--fs-caption);line-height:var(--lh-caption);
+  color:var(--fg-2);
+}
+.cap-table{width:100%;table-layout:fixed}
+.cap-table th{
+  padding:0 0 var(--sp-2);
+  text-align:left;
+  font-size:var(--fs-micro);line-height:var(--lh-micro);
+  font-weight:500;color:var(--fg-2);letter-spacing:.02em;
+  border-bottom:1px solid var(--line-1);
+}
+.cap-table th.c,.cap-table td.c{text-align:center;width:44px}
+.cap-table th.cap{width:34%}
+.cap-table th.last{width:26%}
+.cap-table td{
+  padding:var(--sp-2) 0;
+  border-bottom:1px solid var(--line-1);
+  font-size:var(--fs-caption);line-height:var(--lh-caption);
+  color:var(--fg-2);
+}
+.cap-table td.cap{font-size:var(--fs-body-s);color:var(--fg-1)}
+.cap-table .yes{color:var(--fg-1)}
+.cap-table .no{color:var(--fg-3)}
+.cap-table .note{color:var(--fg-2)}
+/* 设置表单行：label 140 + 控件 + 说明（§4.8） */
+.f-row{display:flex;gap:var(--sp-3);padding:var(--sp-2) 0}
+.f-label{
+  flex:none;width:140px;height:32px;line-height:32px;
+  font-size:var(--fs-caption);color:var(--fg-2);
+}
+.f-field{flex:1;min-width:0;display:flex;flex-direction:column;gap:var(--sp-1)}
+.f-input,.f-select{
+  display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);
+  width:100%;height:32px;padding:0 var(--sp-3);
+  background:var(--bg-2);
+  border:1px solid var(--line-1);border-radius:var(--r-2);
+  color:var(--fg-1);font-size:var(--fs-body-s);
+  text-align:left;
+}
+.f-input:focus,.f-select:focus{border-color:var(--line-2)}
+.f-input[readonly]{color:var(--fg-2);font-family:var(--mono);font-size:var(--fs-body-s)}
+.f-select:hover{background:var(--bg-3);border-color:var(--line-2)}
+.f-select .i--sm{color:var(--fg-2)}
+.f-input-group{display:flex;align-items:center;gap:var(--sp-1)}
+.f-input-group .f-input{flex:1;min-width:0}
+.f-eye{
+  width:32px;height:32px;flex:none;
+  display:grid;place-items:center;
+  background:var(--bg-2);
+  border:1px solid var(--line-1);border-radius:var(--r-2);
+  color:var(--fg-2);
+  transition:background var(--dur-1) var(--ease),color var(--dur-1) var(--ease);
+}
+.f-eye:hover{background:var(--bg-3);color:var(--fg-1)}
+.f-desc{margin:0;font-size:var(--fs-caption);line-height:var(--lh-caption);color:var(--fg-2)}
+.f-link{
+  padding:0;border:0;background:none;
+  color:var(--fg-1);font-size:inherit;line-height:inherit;
+  text-decoration:underline;text-underline-offset:2px;
+}
+.f-link:hover{color:var(--brand)}
+.f-actions{display:flex;align-items:center;gap:var(--sp-2);padding-top:var(--sp-2)}
+.d-divider{height:1px;background:var(--line-1);margin:var(--sp-3) 0}
+
+.d-note{
+  margin:var(--sp-3) 0 0;
+  display:flex;align-items:flex-start;gap:var(--sp-1);
+  font-size:var(--fs-micro);line-height:var(--lh-micro);color:var(--fg-2);
+}
+.d-note .i--sm{color:var(--warn);margin-top:1px}
+
+/* ==========================================================================
+   10. 动效：呼吸只包在 no-preference 里；reduced-motion 下全部静止
+   ========================================================================== */
+@media (prefers-reduced-motion: no-preference){
+  @keyframes mdh-breathe{
+    0%,100%{opacity:1;box-shadow:0 0 0 0 color-mix(in srgb,var(--brand) 45%,transparent)}
+    50%{opacity:.55;box-shadow:0 0 0 4px transparent}
+  }
+  .run-dot{animation:mdh-breathe 2.4s var(--ease) infinite}
+}
+@media (prefers-reduced-motion: reduce){
+  *,*::before,*::after{
+    animation-duration:.001ms !important;
+    animation-iteration-count:1 !important;
+    transition-duration:.001ms !important;
+  }
+  .run-dot{animation:none}
+}
+</style>
+</head>
+<body>
+
+<!-- 页面说明条（不在应用窗口内） -->
+<div class="page-note">
+  <span class="pn-mark" aria-hidden="true">M</span>
+  <span><b>MDH UI v2</b> · 静态设计稿（非实现）· 令牌来自 <code>docs/DESIGN-UI-v2.md</code></span>
+  <span class="pn-right">1440 × 900 · 5 屏</span>
+</div>
+
+<noscript>
+  <div class="page-note page-note--flat">本设计稿用少量原生 JS 把同一份应用窗口克隆到 5 屏；请启用 JavaScript 查看完整效果（排版与令牌仍在 CSS 中）。</div>
+</noscript>
+
+<!--
+  主界面的唯一 DOM 源。JS 会把它克隆并挂到每个 .stage 里，
+  所以 5 屏的结构/文案/令牌完全一致，不会出现"浅色版和暗色版跑偏"。
+-->
+<template id="tpl-app">
+  <div class="app" data-theme="dark">
+    <!-- 顶栏 56 · §4.5 -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="logo" aria-hidden="true">M</span>
+        <span class="brand-name">MingDao Harness</span>
+      </div>
+      <button class="ws" type="button" aria-label="切换工作空间，当前 MingDao">
+        <span>MingDao</span>
+        <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6.2 8 10l4-3.8"/></svg>
+      </button>
+      <span class="vsep" aria-hidden="true"></span>
+      <div class="conv-title">
+        <span class="conv-name">修复登录 5s 超时</span>
+        <button class="icon-btn icon-btn--xs" type="button" aria-label="重命名会话">
+          <svg class="i i--sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M11.2 2.9l1.9 1.9-7.2 7.2-2.4.5.5-2.4z"/></svg>
+        </button>
+      </div>
+      <div class="top-actions">
+        <button class="search-btn" type="button" aria-label="搜索或运行命令">
+          <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7.2" cy="7.2" r="4.3"/><path d="M10.4 10.4 14 14"/></svg>
+          <span class="search-label">搜索</span>
+          <kbd class="kbd">⌘K</kbd>
+        </button>
+        <button class="icon-btn" type="button" aria-label="设置">
+          <svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 5.2h4.1M10.4 5.2h3.1M2.5 10.8h2.6M8.9 10.8h4.6"/><circle cx="8.5" cy="5.2" r="1.5"/><circle cx="7.1" cy="10.8" r="1.5"/></svg>
+        </button>
+        <button class="icon-btn" type="button" aria-label="切换主题">
+          <svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M12.9 9.7A5.4 5.4 0 0 1 6.3 3.1 5.5 5.5 0 1 0 12.9 9.7Z"/></svg>
+        </button>
+        <button class="icon-btn" type="button" aria-label="检查更新">
+          <svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.6v7.1M5.2 7l2.8 2.8L10.8 7M2.8 13.4h10.4"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- 左栏 256 -->
+    <aside class="sidebar" aria-label="会话列表">
+      <div class="side-top">
+        <button class="new-chat" type="button">
+          <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>
+          <span>新对话</span>
+        </button>
+        <label class="side-search">
+          <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7.2" cy="7.2" r="4.3"/><path d="M10.4 10.4 14 14"/></svg>
+          <input type="search" placeholder="搜索会话" aria-label="搜索会话">
+          <kbd class="kbd">/</kbd>
+        </label>
+      </div>
+      <nav class="sess-list" aria-label="最近会话">
+        <div class="group-label">今天</div>
+        <button class="sess is-active" type="button" aria-current="page">
+          <span class="sess-t">修复登录 5s 超时</span>
+          <span class="sess-m">12 步 · 14:32</span>
+        </button>
+        <button class="sess" type="button">
+          <span class="sess-t">重构设置抽屉</span>
+          <span class="sess-m">8 步 · 11:05</span>
+        </button>
+        <button class="sess" type="button">
+          <span class="sess-t">排查 MCP 握手失败</span>
+          <span class="sess-m">5 步 · 09:48</span>
+        </button>
+        <div class="group-label">昨天</div>
+        <button class="sess" type="button">
+          <span class="sess-t">ui-preview v2 评审</span>
+          <span class="sess-m">21 步 · 18:20</span>
+        </button>
+        <button class="sess" type="button">
+          <span class="sess-t">审计报告格式统一</span>
+          <span class="sess-m">7 步 · 15:02</span>
+        </button>
+        <button class="sess" type="button">
+          <span class="sess-t">沙箱权限策略</span>
+          <span class="sess-m">14 步 · 10:31</span>
+        </button>
+        <div class="group-label">更早</div>
+        <button class="sess" type="button">
+          <span class="sess-t">v0.11.0 发布清单</span>
+          <span class="sess-m">9 步 · 11-28</span>
+        </button>
+        <button class="sess" type="button">
+          <span class="sess-t">token 用量统计</span>
+          <span class="sess-m">4 步 · 11-26</span>
+        </button>
+      </nav>
+      <div class="side-foot">
+        <span class="avatar" aria-hidden="true">R</span>
+        <span class="uname">rockie</span>
+        <span class="ver">v0.11.1</span>
+      </div>
+    </aside>
+
+    <!-- 中栏：运行条 / 对话流 / 输入区 -->
+    <main class="main" aria-label="对话">
+      <div class="runbar" role="status" aria-live="polite">
+        <div class="runbar-inner">
+          <span class="run-state"><i class="run-dot" aria-hidden="true"></i>运行中</span>
+          <span class="run-sep" aria-hidden="true">·</span>
+          <span class="run-phase">执行工具</span>
+          <span class="run-sep" aria-hidden="true">·</span>
+          <span class="run-num">2m12s</span>
+          <span class="run-sep" aria-hidden="true">·</span>
+          <span class="run-num">¥0.013</span>
+          <span class="run-sep" aria-hidden="true">·</span>
+          <span class="run-ctx">上下文 <b>62%</b>
+            <span class="mini-bar" aria-hidden="true"><i class="w62"></i></span>
+          </span>
+          <button class="stop" type="button" aria-label="停止本轮运行">
+            <svg class="i i--sm" viewBox="0 0 16 16" aria-hidden="true"><rect x="4.6" y="4.6" width="6.8" height="6.8" rx="1.4" fill="currentColor" stroke="none"/></svg>
+            <span>停止</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="stream">
+        <div class="conv" role="log" aria-live="polite" aria-label="对话内容">
+          <!-- 用户消息 -->
+          <div class="msg--user">
+            <div class="bubble">修一下登录接口 5s 超时的问题，先别动数据库。</div>
+          </div>
+
+          <!-- 助手本轮 -->
+          <div class="msg--ai">
+            <p class="p">超时来自 <code class="icode">refreshSession</code> 的串行等待：TTL 只有 5s，重试又叠了一次。</p>
+
+            <details class="think">
+              <summary>
+                <svg class="i i--sm chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 3.8 10.4 8l-4.2 4.2"/></svg>
+                <span>思考过程</span>
+                <span class="think-meta">12s</span>
+              </summary>
+              <div class="think-body">
+                <p>refresh 是串行的：首个请求超时后队列里还有一次重试，两个 5s 叠加成 10s 以上。</p>
+                <p>应把 TTL 对齐网关的 25s，并让并发请求共用同一个在途 Promise。</p>
+              </div>
+            </details>
+
+            <!-- 工具行 ×4（一行一条） -->
+            <div class="tools" aria-label="工具调用">
+              <details class="trow">
+                <summary>
+                  <span class="dot dot--ok" aria-hidden="true"></span>
+                  <span class="tool">read</span>
+                  <span class="args">src/auth/refresh.js</span>
+                  <span class="dur">0.8s</span>
+                  <svg class="i i--sm chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 3.8 10.4 8l-4.2 4.2"/></svg>
+                </summary>
+                <pre class="tout">1  export async function refreshSession(token) {
+2    if (Date.now() - token.issuedAt &gt; 5_000) return null;
+3    return token;
+4  }</pre>
+              </details>
+
+              <details class="trow">
+                <summary>
+                  <span class="dot dot--ok" aria-hidden="true"></span>
+                  <span class="tool">grep</span>
+                  <span class="args">"refreshSession|REFRESH_TTL" · 6 处</span>
+                  <span class="dur">0.4s</span>
+                  <svg class="i i--sm chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 3.8 10.4 8l-4.2 4.2"/></svg>
+                </summary>
+              </details>
+
+              <details class="trow trow--err" open>
+                <summary>
+                  <span class="dot dot--err" aria-hidden="true"></span>
+                  <span class="tool">bash</span>
+                  <span class="args">npm run migrate -- --scope=session</span>
+                  <span class="dur">2.1s</span>
+                  <svg class="i i--sm chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 3.8 10.4 8l-4.2 4.2"/></svg>
+                </summary>
+                <pre class="trow-out"><span class="err-line">exit 1</span> · bash: line 3: syntax error near unexpected token `then'</pre>
+              </details>
+
+              <details class="trow">
+                <summary>
+                  <span class="dot dot--warn" aria-hidden="true"></span>
+                  <span class="tool">fetch</span>
+                  <span class="args">https://gateway.internal/health</span>
+                  <span class="dur dur--warn">30s</span>
+                  <svg class="i i--sm chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 3.8 10.4 8l-4.2 4.2"/></svg>
+                </summary>
+              </details>
+            </div>
+
+            <!-- 正文：小标题 / 列表 / 代码块 -->
+            <div class="h3">修复方案</div>
+            <ul class="list">
+              <li>把 <code class="icode">REFRESH_TTL</code> 提到 30s，与网关 25s 超时对齐</li>
+              <li>并发刷新共用同一次在途请求，避免重试叠加</li>
+            </ul>
+            <div class="codeblock">
+              <div class="code-head">
+                <span class="lang">js</span>
+                <span class="file">src/auth/refresh.js:14</span>
+                <button class="code-copy" type="button">复制</button>
+              </div>
+<pre><span class="cm">// src/auth/refresh.js:14</span>
+const REFRESH_TTL = 5_000;   <span class="cm">// 早于网关 25s 超时</span>
+const pending = new Map();   <span class="cm">// 复用同一次在途刷新</span></pre>
+            </div>
+
+            <!-- 上游错误卡 -->
+            <div class="err-card" role="alert">
+              <div class="err-head">
+                <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.9 14 13H2Z"/><path d="M8 6.6v3M8 11.5v.01"/></svg>
+                <span>上游拒绝了本回合请求</span>
+                <span class="http">HTTP 400</span>
+                <div class="err-acts">
+                  <button class="btn btn--sm btn--ghost" type="button">复制</button>
+                  <button class="btn btn--sm" type="button">重试</button>
+                  <button class="btn btn--sm btn--ghost" type="button">相关设置</button>
+                </div>
+              </div>
+              <p class="err-body">请求体结构未被上游模板接受；已降级为单轮 query 重试，仍失败时检查「模型与密钥」的 Base URL。</p>
+            </div>
+
+            <!-- 内联确认卡（非模态） -->
+            <div class="approval" role="group" aria-label="需要你确认：bash">
+              <div class="approval-head">
+                <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.1 13 3.9v3.9c0 3.1-2.1 4.9-5 6.1-2.9-1.2-5-3-5-6.1V3.9Z"/></svg>
+                <span>需要你确认：<b>bash</b></span>
+                <span class="apr-count">剩余 01:47</span>
+              </div>
+              <div class="apr-cmd">npm run migrate -- --scope=session --dry-run</div>
+              <div class="apr-acts">
+                <p class="apr-risk">风险：写入本地 SQLite（dry-run 只打印语句），不影响远端数据。</p>
+                <div class="apr-btns">
+                  <button class="btn btn--primary" type="button">本次放行</button>
+                  <button class="btn btn--ghost" type="button">拒绝</button>
+                  <button class="btn btn--ghost" type="button">始终允许本会话</button>
+                  <span class="apr-esc">Esc = 拒绝</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 空态（仅 .app--empty 时显示） · §4.7 -->
+      <div class="empty">
+        <p class="empty-title">开始一轮对话</p>
+        <div class="examples">
+          <button class="example" type="button">
+            <span class="ex-cat">办公</span>
+            <span class="ex-task">把这周的会议记录整理成待办清单</span>
+          </button>
+          <button class="example" type="button">
+            <span class="ex-cat">生活</span>
+            <span class="ex-task">帮我列一周低脂晚餐菜单并生成购物清单</span>
+          </button>
+          <button class="example" type="button">
+            <span class="ex-cat">编程</span>
+            <span class="ex-task">解释 src/agent.js 的主循环</span>
+          </button>
+        </div>
+        <p class="empty-hint">
+          <span>Enter 发送</span>
+          <span class="sep" aria-hidden="true">·</span>
+          <svg class="i i--sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.9 4.2 4.8 9.3a2.2 2.2 0 0 0 3.1 3.1l5.2-5.2a3.4 3.4 0 0 0-4.8-4.8L3 7.7a4.6 4.6 0 0 0 6.5 6.5l4.4-4.4"/></svg>
+          <span>附件</span>
+          <span class="sep" aria-hidden="true">·</span>
+          <kbd class="kbd">⌘K</kbd>
+          <span>命令</span>
+        </p>
+      </div>
+
+      <!-- 输入区（sticky 底） -->
+      <form class="composer" onsubmit="return false">
+        <div class="composer-inner">
+          <div class="input-shell">
+            <textarea class="composer-input" rows="1" placeholder="输入任务…（Enter 发送 · Shift+Enter 换行）" aria-label="输入任务"></textarea>
+          </div>
+          <div class="chips">
+            <button class="chip chip--icon" type="button" aria-label="添加附件">
+              <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.9 4.2 4.8 9.3a2.2 2.2 0 0 0 3.1 3.1l5.2-5.2a3.4 3.4 0 0 0-4.8-4.8L3 7.7a4.6 4.6 0 0 0 6.5 6.5l4.4-4.4"/></svg>
+            </button>
+            <button class="chip" type="button" aria-label="模型：deepseek-v4-flash，本轮生效">
+              <span>模型</span><b>deepseek-v4-flash</b><span class="scope">本轮</span>
+              <svg class="i i--sm chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6.2 8 10l4-3.8"/></svg>
+            </button>
+            <button class="chip" type="button" aria-label="预设：默认，本轮生效">
+              <span>预设</span><b>默认</b><span class="scope">本轮</span>
+              <svg class="i i--sm chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6.2 8 10l4-3.8"/></svg>
+            </button>
+            <button class="chip" type="button" aria-label="权限：询问，全局生效">
+              <span>权限</span><b>询问</b><span class="scope">全局</span>
+              <svg class="i i--sm chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6.2 8 10l4-3.8"/></svg>
+            </button>
+            <span class="chips-spacer" aria-hidden="true"></span>
+            <button class="chip" type="button">
+              <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.2"/><circle cx="8" cy="8" r="1.8"/><path d="M8 1v1.8M8 13.2V15M1 8h1.8M13.2 8H15"/></svg>
+              <span>应用模式</span>
+            </button>
+            <button class="send" type="submit">发送</button>
+          </div>
+        </div>
+      </form>
+    </main>
+
+    <!-- 右栏 320 -->
+    <aside class="runpanel" aria-label="本轮运行">
+      <div class="rp-card">
+        <div class="rp-card-head">
+          <span>本轮运行</span>
+          <button class="icon-btn" type="button" aria-label="收起右栏">
+            <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 3.8 10.4 8l-4.2 4.2"/></svg>
+          </button>
+        </div>
+        <div class="rp-stage">
+          <span class="dot dot--live" aria-hidden="true"></span>
+          <span>执行工具</span>
+          <span class="tag">第 4 轮</span>
+        </div>
+        <div class="rp-metrics">
+          <div class="rp-metric">
+            <span class="rp-label">耗时</span>
+            <b class="rp-val">2m12s</b>
+          </div>
+          <div class="rp-metric">
+            <span class="rp-label">费用</span>
+            <b class="rp-val">¥0.013</b>
+          </div>
+        </div>
+      </div>
+
+      <section class="rp-sec" aria-label="上下文占用">
+        <div class="rp-sec-head"><span>上下文</span><span class="rp-num">62%</span></div>
+        <div class="bar" aria-hidden="true"><i class="w62"></i></div>
+        <p class="rp-hint">79.4K / 128K tokens · 距压缩阈值 13%</p>
+      </section>
+
+      <section class="rp-sec" aria-label="明细入口">
+        <button class="rp-link" type="button">
+          <span class="rp-link-l">
+            <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.2 2.6a3.4 3.4 0 0 0-4.1 4.3L2.5 10.5l3 3 3.6-3.6a3.4 3.4 0 0 0 4.3-4.1L10.9 8.3 7.7 5.1Z"/></svg>
+            工具明细
+          </span>
+          <span class="rp-link-r">7<svg class="i i--sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 3.8 10.4 8l-4.2 4.2"/></svg></span>
+        </button>
+        <button class="rp-link" type="button">
+          <span class="rp-link-l">
+            <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.8 4.6a1.8 1.8 0 0 1 1.8-1.8h6.8a1.8 1.8 0 0 1 1.8 1.8v4.6a1.8 1.8 0 0 1-1.8 1.8H6.8l-3.4 2.6v-2.6h-.6Z"/></svg>
+            子 Agent
+          </span>
+          <span class="rp-link-r">0<svg class="i i--sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 3.8 10.4 8l-4.2 4.2"/></svg></span>
+        </button>
+        <button class="rp-link" type="button">
+          <span class="rp-link-l">
+            <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2 13.8 5 8 7.8 2.2 5ZM2.2 8.2 8 11l5.8-2.8M2.2 11.2 8 14l5.8-2.8"/></svg>
+            交付物
+          </span>
+          <span class="rp-link-r">2<svg class="i i--sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 3.8 10.4 8l-4.2 4.2"/></svg></span>
+        </button>
+      </section>
+
+      <section class="rp-sec" aria-label="会话配置">
+        <div class="rp-sec-head"><span>会话配置</span></div>
+        <div class="cfg-row">
+          <span class="cfg-k">模型</span>
+          <span class="cfg-v">deepseek-v4-flash</span>
+          <span class="tag">本轮</span>
+        </div>
+        <div class="cfg-row">
+          <span class="cfg-k">预设</span>
+          <span class="cfg-v">默认</span>
+          <span class="tag">本轮</span>
+        </div>
+        <div class="cfg-row">
+          <span class="cfg-k">权限</span>
+          <span class="cfg-v">询问</span>
+          <span class="tag">全局</span>
+        </div>
+      </section>
+
+      <div class="rp-foot">
+        <kbd class="kbd">⌘/</kbd><span>查看全部快捷键</span>
+      </div>
+    </aside>
+  </div>
+</template>
+
+<main>
+  <!-- 01 主对话 · 暗色 -->
+  <section class="spec" id="main-dark" aria-labelledby="t-main-dark">
+    <div class="spec-head">
+      <span class="idx">01</span>
+      <h2 id="t-main-dark">主对话 · 暗色</h2>
+      <span class="hint">运行条 / 工具行 / 上游错误卡 / 内联确认<span class="sep" aria-hidden="true">·</span>品牌绿 &lt; 5%</span>
+    </div>
+    <div class="stage" data-mount="dark" aria-label="主对话暗色界面（1440×900）"></div>
+  </section>
+
+  <!-- 02 主对话 · 浅色 -->
+  <section class="spec" id="main-light" aria-labelledby="t-main-light">
+    <div class="spec-head">
+      <span class="idx">02</span>
+      <h2 id="t-main-light">主对话 · 浅色</h2>
+      <span class="hint">同一组令牌的镜像，布局与暗色逐像素同构</span>
+    </div>
+    <div class="stage" data-mount="light" aria-label="主对话浅色界面（1440×900）"></div>
+  </section>
+
+  <!-- 03 空态 · 暗色 -->
+  <section class="spec" id="empty" aria-labelledby="t-empty">
+    <div class="spec-head">
+      <span class="idx">03</span>
+      <h2 id="t-empty">空态 · 暗色</h2>
+      <span class="hint">一行标题 + 三个示例任务，不做编号三步卡</span>
+    </div>
+    <div class="stage" data-mount="dark" data-variant="empty" aria-label="空态界面（1440×900）"></div>
+  </section>
+
+  <!-- 04 命令面板 -->
+  <section class="spec" id="palette" aria-labelledby="t-palette">
+    <div class="spec-head">
+      <span class="idx">04</span>
+      <h2 id="t-palette">命令面板 · 暗色</h2>
+      <span class="hint">560 × 420 · E2 阴影 · 背景压暗 40%</span>
+    </div>
+    <div class="stage" data-mount="dark" aria-label="命令面板界面（1440×900）">
+      <div class="overlay overlay--palette">
+        <div class="scrim" aria-hidden="true"></div>
+        <div class="palette" role="dialog" aria-modal="true" aria-label="命令面板">
+          <div class="pal-head">
+            <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7.2" cy="7.2" r="4.3"/><path d="M10.4 10.4 14 14"/></svg>
+            <span class="pal-query">输入命令，或搜索会话与设置</span>
+            <kbd class="kbd">Esc</kbd>
+          </div>
+          <div class="pal-groups" role="listbox" aria-label="可选命令">
+            <div class="pal-group" role="presentation">命令</div>
+            <div class="pal-row is-active" role="option" aria-selected="true" tabindex="0">
+              <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>
+              <span class="pal-title">新建对话</span>
+              <kbd class="kbd">⌘N</kbd>
+            </div>
+            <div class="pal-row" role="option" aria-selected="false" tabindex="-1">
+              <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7.2" cy="7.2" r="4.3"/><path d="M10.4 10.4 14 14"/></svg>
+              <span class="pal-title">搜索会话</span>
+              <kbd class="kbd">⌘F</kbd>
+            </div>
+            <div class="pal-row" role="option" aria-selected="false" tabindex="-1">
+              <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M12.9 9.7A5.4 5.4 0 0 1 6.3 3.1 5.5 5.5 0 1 0 12.9 9.7Z"/></svg>
+              <span class="pal-title">切换主题</span>
+              <kbd class="kbd">⌘⇧L</kbd>
+            </div>
+            <div class="pal-row" role="option" aria-selected="false" tabindex="-1">
+              <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 5.2h4.1M10.4 5.2h3.1M2.5 10.8h2.6M8.9 10.8h4.6"/><circle cx="8.5" cy="5.2" r="1.5"/><circle cx="7.1" cy="10.8" r="1.5"/></svg>
+              <span class="pal-title">打开设置</span>
+              <kbd class="kbd">⌘,</kbd>
+            </div>
+
+            <div class="pal-group" role="presentation">会话</div>
+            <div class="pal-row" role="option" aria-selected="false" tabindex="-1">
+              <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.6a1.6 1.6 0 0 1 1.6-1.6h6.8A1.6 1.6 0 0 1 13 4.6v4.6a1.6 1.6 0 0 1-1.6 1.6H6.8L3.4 13.4v-2.6H3Z"/></svg>
+              <span class="pal-title">修复登录 5s 超时</span>
+              <span class="pal-meta">14:32</span>
+            </div>
+            <div class="pal-row" role="option" aria-selected="false" tabindex="-1">
+              <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.6a1.6 1.6 0 0 1 1.6-1.6h6.8A1.6 1.6 0 0 1 13 4.6v4.6a1.6 1.6 0 0 1-1.6 1.6H6.8L3.4 13.4v-2.6H3Z"/></svg>
+              <span class="pal-title">重构设置抽屉</span>
+              <span class="pal-meta">11:05</span>
+            </div>
+
+            <div class="pal-group" role="presentation">设置</div>
+            <div class="pal-row" role="option" aria-selected="false" tabindex="-1">
+              <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><circle cx="5.9" cy="9.3" r="2.4"/><path d="M7.6 7.6 13 2.2M10.6 4.6l1.7 1.7M9 6.2l1.5 1.5"/></svg>
+              <span class="pal-title">模型与密钥</span>
+              <span class="pal-meta">设置</span>
+            </div>
+            <div class="pal-row" role="option" aria-selected="false" tabindex="-1">
+              <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 2.6V13H4.4A1.6 1.6 0 0 1 2.8 11.4V4.2A1.6 1.6 0 0 1 4.4 2.6h8.8ZM2.8 11.2h10.4"/></svg>
+              <span class="pal-title">能力与平台</span>
+              <span class="pal-meta">设置</span>
+            </div>
+          </div>
+          <div class="pal-foot">
+            <span>↑↓ 选择 · Enter 执行 · Esc 关闭</span>
+            <span class="pal-count">12 个结果</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 05 设置抽屉 -->
+  <section class="spec" id="settings" aria-labelledby="t-settings">
+    <div class="spec-head">
+      <span class="idx">05</span>
+      <h2 id="t-settings">设置抽屉 · 暗色</h2>
+      <span class="hint">宽 520 · 同屏示意：模型与密钥 + 能力与平台 9 项矩阵</span>
+    </div>
+    <div class="stage" data-mount="dark" aria-label="设置抽屉界面（1440×900）">
+      <div class="overlay overlay--drawer">
+        <div class="scrim" aria-hidden="true"></div>
+        <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="d-drawer-title">
+          <header class="d-head">
+            <h2 class="d-title" id="d-drawer-title">设置</h2>
+            <button class="icon-btn" type="button" aria-label="关闭设置">
+              <svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+            </button>
+          </header>
+          <div class="d-body">
+            <nav class="d-nav" aria-label="设置分组">
+              <button class="d-nav-item is-active" type="button" aria-current="page">模型与密钥</button>
+              <button class="d-nav-item" type="button">外观</button>
+              <button class="d-nav-item" type="button">能力与平台</button>
+              <button class="d-nav-item" type="button">权限与沙箱</button>
+              <button class="d-nav-item" type="button">更新</button>
+              <button class="d-nav-item" type="button">数据</button>
+            </nav>
+            <div class="d-content">
+              <!-- 页 1：模型与密钥（表单行 label 140 + 控件 + 说明 12/fg-2） -->
+              <section class="d-page" aria-labelledby="d-page-models">
+                <div class="d-title" id="d-page-models">模型与密钥</div>
+                <p class="d-desc">模型 ID 以 API 返回为准；密钥只写入本机配置。</p>
+
+                <div class="f-row">
+                  <span class="f-label">模型</span>
+                  <div class="f-field">
+                    <button class="f-select" type="button" aria-label="选择模型，当前 deepseek-v4-flash">
+                      <span>deepseek-v4-flash</span>
+                      <svg class="i i--sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6.2 8 10l4-3.8"/></svg>
+                    </button>
+                    <p class="f-desc">API 返回的模型 ID 优先</p>
+                  </div>
+                </div>
+
+                <div class="f-row">
+                  <span class="f-label">Base URL</span>
+                  <div class="f-field">
+                    <input class="f-input" type="text" value="https://api.deepseek.com/v1" spellcheck="false" aria-label="Base URL">
+                    <p class="f-desc">兼容 OpenAI 协议，末尾不带斜杠</p>
+                  </div>
+                </div>
+
+                <div class="f-row">
+                  <span class="f-label">API Key</span>
+                  <div class="f-field">
+                    <div class="f-input-group">
+                      <input class="f-input" type="password" value="sk-0000000000004f2c" readonly aria-label="API Key，已掩码">
+                      <button class="f-eye" type="button" aria-label="显示密钥">
+                        <svg class="i i--sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.8 8s2.3-4.2 6.2-4.2S14.2 8 14.2 8s-2.3 4.2-6.2 4.2S1.8 8 1.8 8Z"/><circle cx="8" cy="8" r="2"/></svg>
+                      </button>
+                    </div>
+                    <p class="f-desc">已保存 · <button class="f-link" type="button">替换密钥</button></p>
+                  </div>
+                </div>
+
+                <div class="f-actions">
+                  <button class="btn btn--primary" type="button">保存</button>
+                </div>
+              </section>
+
+              <div class="d-divider" role="separator"></div>
+
+              <!-- 页 2：能力与平台 -->
+              <section class="d-page" aria-labelledby="d-page-cap">
+                <div class="d-title" id="d-page-cap">能力与平台</div>
+                <p class="d-desc">CLI / WebUI 接入情况。✓ 可用，— 暂不支持。</p>
+                <table class="cap-table">
+                  <caption class="sr-only">DeepSeek 能力在 CLI 与 WebUI 的可用性矩阵</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col" class="cap">能力</th>
+                      <th scope="col" class="c">CLI</th>
+                      <th scope="col" class="c">WebUI</th>
+                      <th scope="col" class="last">说明</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr><td class="cap">联网搜索</td><td class="c yes">✓</td><td class="c yes">✓</td><td class="note">需密钥</td></tr>
+                    <tr><td class="cap">深度思考搜索</td><td class="c yes">✓</td><td class="c yes">✓</td><td class="note">已接入</td></tr>
+                    <tr><td class="cap">阅读链接</td><td class="c yes">✓</td><td class="c yes">✓</td><td class="note">需联网</td></tr>
+                    <tr><td class="cap">文件输入</td><td class="c yes">✓</td><td class="c no">—</td><td class="note">仅 CLI（--file）</td></tr>
+                    <tr><td class="cap">安全校验</td><td class="c yes">✓</td><td class="c yes">✓</td><td class="note">默认开启</td></tr>
+                    <tr><td class="cap">会话标题</td><td class="c no">—</td><td class="c yes">✓</td><td class="note">自动生成</td></tr>
+                    <tr><td class="cap">latest_reminder</td><td class="c yes">✓</td><td class="c yes">✓</td><td class="note">工具</td></tr>
+                    <tr><td class="cap">ASR</td><td class="c yes">✓</td><td class="c no">—</td><td class="note">仅 CLI（--asr）</td></tr>
+                    <tr><td class="cap">TTS</td><td class="c yes">✓</td><td class="c no">—</td><td class="note">仅 CLI（--tts）</td></tr>
+                  </tbody>
+                </table>
+                <p class="d-note">
+                  <svg class="i i--sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.9 14 13H2Z"/><path d="M8 6.6v3M8 11.5v.01"/></svg>
+                  <span>平台限制：沙箱仅 Linux；Windows / macOS 下以本地进程模式运行，无沙箱隔离。</span>
+                </p>
+              </section>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+/* 少量原生 JS：
+   1) 把 <template> 里的应用窗口克隆到 5 个 .stage（浅色用 data-theme 覆盖令牌，
+      empty 用 data-variant 切换布局）；不产生重复 id，不请求任何资源。
+   2) 支持 #main-dark / #main-light / #empty / #palette / #settings 锚点截图。 */
+(function () {
+  var tpl = document.getElementById('tpl-app');
+  var stages = document.querySelectorAll('[data-mount]');
+  for (var i = 0; i < stages.length; i++) {
+    var stage = stages[i];
+    var app = tpl.content.firstElementChild.cloneNode(true);
+    app.setAttribute('data-theme', stage.getAttribute('data-mount') === 'light' ? 'light' : 'dark');
+    var variant = stage.getAttribute('data-variant');
+    if (variant) app.classList.add('app--' + variant);
+    if (variant === 'empty') {
+      var title = app.querySelector('.conv-name');
+      if (title) title.textContent = '新对话';
+      var active = app.querySelector('.sess.is-active');
+      if (active) {
+        active.classList.remove('is-active');
+        active.removeAttribute('aria-current');
+      }
+      var ren = app.querySelector('.conv-title .icon-btn');
+      if (ren) ren.hidden = true;
+    }
+    stage.insertBefore(app, stage.firstChild);
+  }
+  function jump() {
+    if (!location.hash) return;
+    var target = document.getElementById(location.hash.slice(1));
+    if (target) target.scrollIntoView({ block: 'start' });
+  }
+  jump();
+  window.addEventListener('load', jump);
+  window.addEventListener('hashchange', jump);
+})();
+</script>
+</body>
+</html>
