@@ -10997,7 +10997,14 @@ if (typeof tmp !== 'undefined') safeRmSync(tmp, { recursive: true, force: true }
           "const cp = createRequire(import.meta.url)('node:child_process');",
           'const orig = cp.spawn;',
           'cp.spawn = function (...a) {',
-          "  if (String(a[0]).includes('npm')) { const e = new Error('注入：spawn 同步抛错（等价 Windows 上 .cmd 无 shell 的 EINVAL）'); e.code = 'EINVAL'; throw e; }",
+          // v0.11.1（CI windows 腿首次实跑抓到的**测试可移植性**缺口）：旧判据只看 `a[0]` 是否含
+          // `npm`。POSIX 上 run-all 直接 spawn('npm', ['run','bench']) 能命中；而 Windows 上
+          // run-all 改为 spawn(ComSpec, ['/d','/s','/c','"npm run bench"'])（H-8 去 DEP0190），
+          // a[0] 是 `cmd.exe` 的完整路径、**不含 npm** → 注入不生效、bench 照常跑绿，
+          // 断言反而在 windows 腿失败（本版引入）。判据改为按**整条命令行**匹配被测套件名，
+          // 与平台如何包装命令行无关（POSIX 参数数组 / Windows 单字符串都能命中）。
+          "  const line = a.map((x) => String(x)).join(' ');",
+          "  if (line.includes('bench')) { const e = new Error('注入：spawn 同步抛错（等价 Windows 上 .cmd 无 shell 的 EINVAL）'); e.code = 'EINVAL'; throw e; }",
           '  return orig.apply(this, a);',
           '};',
         ].join('\n')
