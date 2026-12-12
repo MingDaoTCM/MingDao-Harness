@@ -137,13 +137,15 @@ try {
     // 用真实 process.platform 生成：测试所在平台的文案必须包含该平台名（linux 除外）。
     const cur = C.currentPlatform();
     assert.equal(cur, process.platform, 'currentPlatform() 在 node 下必须等于 process.platform');
+    assert.equal(C.currentPlatform({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', platform: 'Win32' }), process.platform,
+      '有 process 时必须优先 process.platform（浏览器 UA 不得覆盖服务端平台）');
     if (process.platform !== 'linux') {
       assert.ok(C.platformLimits(process.platform)[0].includes(process.platform), '平台限制文案必须由 process.platform 生成');
     }
     assert.equal(C.normalizePlatform('WIN32'), 'win32', '平台名归一化为小写（与 process.platform 同一口径）');
     assert.equal(C.normalizePlatform(null), 'unknown', '未知平台不得编造平台名');
     // HTML 不得写死平台名 / 沙箱结论：面板内容必须由 JS 从模块生成。
-    const panelStart = html.indexOf('data-panel="capability"');
+    const panelStart = html.indexOf('<section class="cfg-panel" data-panel="capability">');
     assert.ok(panelStart > 0, '（前置）应有 data-panel="capability" 面板');
     const panel = html.slice(panelStart, html.indexOf('</section>', panelStart));
     for (const token of ['darwin', 'win32', '无沙箱']) {
@@ -161,7 +163,7 @@ try {
     assert.ok(/id="capHeadRow"/.test(html) && /id="capBody"/.test(html) && /id="capLimits"/.test(html), '面板必须有矩阵表头/表体/限制行三个挂载点');
     // 单一真源：9 行数据不得硬编码在面板 HTML 里（否则模块与页面会各说各话）。
     // 注意只看 data-panel="capability" 面板切片——「联网搜索」等词在别处（应用模式按钮 title）有正常用法。
-    const capPanelStart = html.indexOf('data-panel="capability"');
+    const capPanelStart = html.indexOf('<section class="cfg-panel" data-panel="capability">');
     const capPanel = html.slice(capPanelStart, html.indexOf('</section>', capPanelStart));
     for (const r of C.CAPABILITY_ROWS) {
       assert.ok(!capPanel.includes(r.name), `能力行「${r.name}」不得写死在能力与平台面板里（必须来自 capability-matrix.js）`);
@@ -176,6 +178,45 @@ try {
     ok('⑥ 设置页接线：导航/面板/表头表体/单一真源 import/行搜索 data-kw/平台限制渲染');
   }
 
+  // ---------- ⑦ 空态轻量化：DOM 结构（一行标题 + 三张卡 + 一行小字 + 两个 chip） ----------
+  {
+    const esStart = html.indexOf('<div id="emptyState"');
+    assert.ok(esStart > 0, '（前置）应有 #emptyState');
+    const esEnd = html.indexOf('<div id="chat">', esStart);
+    const es = html.slice(esStart, esEnd);
+    assert.ok(/<h2>开始一轮对话<\/h2>/.test(es), '空态标题必须是「开始一轮对话」（不再放大标题）');
+    assert.ok(!/data-step=/.test(es), '空态不得再有编号步骤列表（data-step）——§4.7 要求轻量化');
+    assert.ok(!/empty-steps|empty-step/.test(es), '空态的 .empty-steps / .empty-step 结构必须删除');
+    assert.equal((es.match(/class="es-chip"/g) || []).length, 2, '标题右侧必须恰好两个配置 chip（模型 / 工作空间）');
+    assert.ok(/id="esModelChip"/.test(es), '必须有模型 chip（#esModelChip）');
+    assert.ok(/id="esWsChip"/.test(es), '必须有工作空间 chip（#esWsChip）');
+    const examples = [...es.matchAll(/class="es-ex"[^>]*data-example="([^"]+)"/g)].map((m) => m[1]);
+    assert.equal(examples.length, 3, '必须有三张可点击示例卡（办公/生活/编程）');
+    assert.equal((es.match(/data-cat="/g) || []).length, 3, '三张示例卡必须带 data-cat（渲染时写入 办公/生活/编程）');
+    assert.equal((es.match(/class="es-lead"/g) || []).length, 1, '空态只能有一行小字');
+    assert.ok(/<p class="es-lead">Enter 发送 · 📎 附件 · ⌘K 命令<\/p>/.test(es), '小字必须是「Enter 发送 · 📎 附件 · ⌘K 命令」');
+    ok('⑦ 空态 DOM：一行标题 / 无编号步骤 / 两个 chip / 三张示例卡 / 一行小字');
+  }
+
+  // ---------- ⑧ 空态行为：示例只填不发送、随机池不抖动、缺 Key 红色 chip ----------
+  {
+    const fillSrc = appSrc.slice(appSrc.indexOf('function fillExampleTask('), appSrc.indexOf('function exampleCategoryLabel('));
+    assert.ok(fillSrc.length > 0, '（前置）应能切出 fillExampleTask');
+    assert.ok(!/\bsend\s*\(/.test(fillSrc), '点击示例只能填入输入框，不得自动发送（避免误触发付费调用）');
+    assert.ok(/let emptyExamplesDrawn = false;/.test(appSrc), 'emptyExamplesDrawn 一次性标记必须保留（输入/重绘不抖动随机池）');
+    const rsSrc = appSrc.slice(appSrc.indexOf('function renderEmptyState('), appSrc.indexOf("$('#emptyState').addEventListener"));
+    assert.ok(/pickExamples\(\{ count: 3 \}\)/.test(rsSrc), '示例必须仍由 viewmodel.pickExamples({count:3}) 抽取（v0.8.1 随机池）');
+    assert.ok(/emptyExamplesDrawn = false;/.test(rsSrc), '离开空态必须重置随机池标记（下次新建对话重新抽）');
+    assert.ok(/keyMissing \? '模型：未配置 Key' :/.test(rsSrc), '缺 Key 时模型 chip 必须显示「未配置 Key」（渲染分支，不是注释）');
+    assert.ok(/es-chip-warn/.test(appSrc), '缺 Key 的 chip 必须走红色警示类 .es-chip-warn');
+    assert.ok(/modelKeyReady === false\) openSettingsPanel\('models'\)/.test(appSrc), '缺 Key 时点 chip 必须打开设置 › 模型与端点');
+    assert.ok(/emptyExamplesDrawn = true;/.test(rsSrc), '进入空态必须只抽一次（不抖动）');
+    // CSS：轻量化后的类必须存在，旧的三步卡样式必须退场。
+    assert.ok(/\.empty-examples\{display:grid/.test(html), '示例卡必须是三列网格（不再是胶囊按钮）');
+    assert.ok(/\.es-chip\{/.test(html) && /\.es-chip\.es-chip-warn\{/.test(html), 'chip 与红色警示态必须有样式');
+    assert.ok(!/\.empty-step\{/.test(html), '旧 .empty-step 样式必须删除（避免死样式）');
+    ok('⑧ 空态行为：示例只填不发 / 随机池一次抽取不抖动 / 缺 Key 红色 chip 打开设置');
+  }
   // ---------- ⑨ 搜索元数据：每行关键字都覆盖能力名 + 可用性，且与渲染共用同一函数 ----------
   {
     for (const r of C.CAPABILITY_ROWS) {

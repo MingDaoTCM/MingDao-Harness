@@ -17,11 +17,13 @@ const SEC = () => M.section('155');
 const SEC165 = () => M.section('165');
 
 // ① 对比度回退：分组规则的 color 改回 --faint（关键信息又变回 3.26~4.92:1）
+// 注：v2 M3 空态轻量化后分组末尾从 `.empty-step .es-state` 换成 `.empty-examples .es-ex::before`，
+//     缺陷语义不变（分组不再解析为 --fg-2）。
 M.mutate({
   name: '① 次要文本颜色改回 --faint（对比度修复整体失效）',
   file: 'src/web/index.html',
-  from: '.empty-step .es-state{color:var(--fg-2)}',
-  to: '  .empty-step .es-state{color:var(--fg-3)}',
+  from: '.empty-examples .es-ex::before{color:var(--fg-2)}',
+  to: '  .empty-examples .es-ex::before{color:var(--fg-3)}',
   expect: ['点名选择器的 color 必须解析为 --fg-2'],
   run: SEC,
 });

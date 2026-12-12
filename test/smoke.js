@@ -16598,16 +16598,25 @@ return { runStripView, permissionSourceLabel,
     assert.equal(P.permissionDisplay(undefined, undefined), 'permission=ask（来源：default）', '渲染用权限行必须由 permissionDisplay() 生成（缺省 ask/default）');
   }
 
-  // —— ⑥ 空态三步引导 + 示例任务只填不发送 ——
+  // —— ⑥ 空态轻量化（v2 §4.7 / M3：一行标题 + 三张示例卡 + 一行小字 + 两个配置 chip）+ 示例任务只填不发送 ——
   {
     assert.ok(P.shouldShowEmpty(0, false) === true, '无消息且非生成中必须显示空态');
     assert.equal(P.shouldShowEmpty(1, false), false, '有消息后空态必须消失');
     assert.equal(P.shouldShowEmpty(0, true), false, '生成中不得显示空态（避免盖住流式输出）');
-    const steps = [...htmlSrc149.matchAll(/data-step="([a-z]+)"/g)].map((m) => m[1]);
-    assert.deepEqual(steps, ['model', 'workspace', 'input'], `空态必须三步：选模型 → 选工作空间 → 输入任务，实际：${steps.join(',')}`);
-    const examples = [...htmlSrc149.matchAll(/data-example="([^"]+)"/g)].map((m) => m[1]);
-    assert.ok(examples.length >= 2, `空态必须给 2–3 个示例任务，实际：${examples.length}`);
-    const fillSrc = appSrc149.slice(appSrc149.indexOf('function fillExampleTask('), appSrc149.indexOf('function renderEmptyState('));
+    const esStart = htmlSrc149.indexOf('<div id="emptyState"');
+    assert.ok(esStart > 0, '（前置）应有 #emptyState');
+    const es149 = htmlSrc149.slice(esStart, htmlSrc149.indexOf('<div id="chat">', esStart));
+    assert.ok(/<h2>开始一轮对话<\/h2>/.test(es149), '空态标题必须是「开始一轮对话」（轻量化后不再用「开始第一轮」/放大标题）');
+    assert.ok(!/data-step=/.test(es149), '空态不得再有编号步骤（data-step）；v2 §4.7 要求去掉三步引导');
+    assert.ok(!/empty-steps|empty-step/.test(es149), '空态不得再有 .empty-steps / .empty-step 结构');
+    assert.equal((es149.match(/class="es-chip"/g) || []).length, 2, '标题右侧必须恰好两个配置 chip（模型 / 工作空间）');
+    assert.ok(/id="esModelChip"/.test(es149) && /id="esWsChip"/.test(es149), '两个配置 chip 必须带 id（#esModelChip / #esWsChip）');
+    assert.equal((es149.match(/class="es-lead"/g) || []).length, 1, '空态只能有一行小字');
+    assert.ok(/Enter 发送 · 📎 附件 · ⌘K 命令/.test(es149), '小字必须是「Enter 发送 · 📎 附件 · ⌘K 命令」');
+    const examples = [...es149.matchAll(/data-example="([^"]+)"/g)].map((m) => m[1]);
+    assert.equal(examples.length, 3, `空态必须给三张示例卡（办公/生活/编程各一），实际：${examples.length}`);
+    assert.equal((es149.match(/data-cat="/g) || []).length, 3, '三张示例卡必须带 data-cat（随机池的类别标签）');
+    const fillSrc = appSrc149.slice(appSrc149.indexOf('function fillExampleTask('), appSrc149.indexOf('function exampleCategoryLabel('));
     assert.ok(fillSrc && !/\bsend\s*\(/.test(fillSrc), '示例任务只填入输入框，不得自动发送（避免误触发付费调用）');
     const stubInput = { value: '', focused: false, dispersed: 0, dispatchEvent() { this.dispersed += 1; }, focus() { this.focused = true; }, setSelectionRange() {} };
     const fill = new Function('input', 'Event', 'renderEmptyState', fillSrc + '\nreturn fillExampleTask;')(stubInput, class {}, () => {});
@@ -16675,7 +16684,7 @@ return { runStripView, permissionSourceLabel,
     assert.ok(!/\$\('#workStatus'\)/.test(appSrc149), '旧 #workStatus 仍不得复活');
   }
 
-  ok('v0.6.19 §3.70 P1 界面：工具时间线聚合（前 3 步 + 失败步/失败高亮/长输出行数字节数/节点复用不跳位）+ ⌘K 命令面板（分组构建/过滤/↑↓/Enter/焦点恢复/无 /compact 不列）+ 快捷键表只列 7 项已实现键 + 右栏本轮运行六项与状态条同源（runPanelView→runStripView）+ 会话设置（模型 label/API id 副标题、permission=值（来源））+ 空态三步与示例只填不发 + 设置 10 分组与搜索 hidden + 明暗主题落 localStorage/跟随系统 + 900/1180 断点类名 + P0 三项不回归');
+  ok('v0.6.19 §3.70 P1 界面：工具时间线聚合（前 3 步 + 失败步/失败高亮/长输出行数字节数/节点复用不跳位）+ ⌘K 命令面板（分组构建/过滤/↑↓/Enter/焦点恢复/无 /compact 不列）+ 快捷键表只列 7 项已实现键 + 右栏本轮运行六项与状态条同源（runPanelView→runStripView）+ 会话设置（模型 label/API id 副标题、permission=值（来源））+ 空态轻量化（v2 M3：一行标题 / 两个配置 chip / 三张示例卡 / 示例只填不发） + 设置 11 分组（含能力与平台）与搜索 hidden + 明暗主题落 localStorage/跟随系统 + 900/1180 断点类名 + P0 三项不回归');
 }
 
 
@@ -17527,8 +17536,10 @@ return { traceRoundView, toolStepView, traceSummaryText, traceRoundData, mergeSu
     for (const sel of [
       '.rp-foot .grow', '.ss-src', '.ss-field .ss-scope', '.tp-item .tp-meta', '.sb-item .sb-meta',
       '.tr-sub-meta', '.tr-sub-stats', '.tr-round-no', '.tl-row .tl-dur', '.tl-out-meta',
-      '.empty-step .es-main span', '#emptyState .es-lead', '.tr-empty',
+      '.es-chip', '#emptyState .es-lead', '.empty-examples .es-ex::before', '.tr-empty',
       // v2 M2：#statusBar / #hint 已删除，对比度分组不再点名它们（点名的选择器必须真存在）。
+      // v2 M3：空态三步卡（.empty-step .es-main span / .empty-step .es-state）随 §4.7 轻量化删除，
+      //        改点名 .es-chip（模型/工作空间 chip）与示例卡类别标签（::before）。
       '.rp-kv .rp-src', '.banner:not(.banner-warn)',
     ]) {
       assert.ok(group155.includes(sel), `承载信息的次要文本必须点名 ${sel}`);

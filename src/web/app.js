@@ -1705,6 +1705,8 @@ let currentWorkspaceName = '';
 let modelsCache = [];
 let homeDir = '';
 let workingDirCache = '';
+// /api/state.keyReady 的缓存：空态「模型」chip 缺 Key 时显示红色「未配置 Key」并打开设置。
+let modelKeyReady = true;
 let compactAvailable = false; // Web 端当前没有 /api/compact；为 true 时才显示压缩入口
 let runPanelOpen = false;
 // —— 右栏四标签（§3.82 第二步）：轨迹 / 子Agent / 任务 / 仪表盘 ——
@@ -2595,7 +2597,8 @@ function toggleShortcutSheet() { const m = $('#shortcutMask'); if (!m) return; i
 $('#shortcutClose').onclick = closeShortcutSheet;
 $('#shortcutMask').addEventListener('mousedown', (e) => { if (e.target === $('#shortcutMask')) closeShortcutSheet(); });
 
-// —— 空态三步引导：示例只填入，不发送 ——
+// —— 空态（v2 §4.7 / M3，轻量化）：一行标题「开始一轮对话」+ 三张可点击示例卡 + 一行小字；
+//    配置状态收成标题右侧两个小 chip（模型 / 工作空间），不再有编号步骤列表。
 // v0.8.1：每次「进入」空态抽一次示例（办公/生活/编程各 1 条，随机顺序）。用一次性标记，
 // 保证输入/重绘（renderEmptyState 被频繁调用）时不抖动；离开空态后重置，下次新建对话再抽。
 let emptyExamplesDrawn = false;
@@ -2605,6 +2608,21 @@ function fillExampleTask(text) {
   try { input.focus(); } catch { /* ignore */ }
   try { input.setSelectionRange(input.value.length, input.value.length); } catch { /* ignore */ }
   renderEmptyState();
+}
+/** 示例池 category → 卡片上的中文小标签（随机池本身不变，只影响展示文案）。 */
+function exampleCategoryLabel(category) {
+  const c = String(category || '');
+  if (c === 'office') return '办公';
+  if (c === 'life') return '生活';
+  if (c === 'code') return '编程';
+  return c || '示例';
+}
+/** 写一个空态 chip：文本 / 警示色 / title 一起更新（缺 Key 的红色由 .es-chip-warn 控制）。 */
+function setEmptyChip(id, text, warn, title) {
+  const el = $(id); if (!el) return;
+  el.textContent = text;
+  if (el.classList) el.classList.toggle('es-chip-warn', Boolean(warn));
+  if (title) el.setAttribute('title', title);
 }
 function renderEmptyState() {
   const es = $('#emptyState'); if (!es) return;
@@ -2618,31 +2636,32 @@ function renderEmptyState() {
     for (let i = 0; i < btns.length && i < picks.length; i += 1) {
       btns[i].textContent = picks[i].text;
       btns[i].setAttribute('data-example', picks[i].text);
+      btns[i].setAttribute('data-cat', exampleCategoryLabel(picks[i].category));
     }
   }
   const md = modelDisplay(currentModelEntry());
-  const set = (id, text) => { const n = $(id); if (n) n.textContent = text; };
-  set('#esModel', md.name ? md.label + ' · ' + md.subtitle : '还没有可用模型：在 ⚙ 设置 › 模型与端点填 Key');
-  set('#esWs', currentWorkspaceName ? currentWorkspaceName : '未登记工作空间：点「选择目录…」登记（也可先跳过）');
   const hasModel = Boolean(md.name);
-  const hasWs = Boolean(currentWorkspaceName);
-  const hasInput = Boolean(String(input.value || '').trim());
-  const step = (name) => document.querySelector('#emptyState [data-step="' + name + '"]');
-  const mark = (name, done, stateText) => {
-    const li = step(name); if (li && li.classList) li.classList.toggle('done', Boolean(done));
-    set('#es' + name.charAt(0).toUpperCase() + name.slice(1) + 'State', stateText || (done ? '已就绪' : '待办'));
-  };
-  mark('model', hasModel, hasModel ? '已就绪' : '待办');
-  mark('workspace', hasWs, hasWs ? '已就绪' : '可跳过');
-  mark('input', hasInput, hasInput ? '已填写' : '待办');
+  const keyMissing = modelKeyReady === false || !hasModel;
+  // 模型 chip：缺 Key 时红色「未配置 Key」（点击打开设置 › 模型与端点）；否则显示当前模型 API id。
+  setEmptyChip('#esModelChip',
+    keyMissing ? '模型：未配置 Key' : '模型：' + md.name,
+    keyMissing,
+    keyMissing ? '还没有可用 API Key：点击打开 ⚙ 设置 ›「模型与端点」填 Key' : '模型：点击打开会话设置（模型 / 预设 / 权限）');
+  // 工作空间 chip：未登记时提示选择目录（点击在顶栏下拉里切换 / 登记）。
+  setEmptyChip('#esWsChip',
+    currentWorkspaceName ? '工作空间：' + currentWorkspaceName : '工作空间：未登记（点此选择目录）',
+    false,
+    currentWorkspaceName ? '工作空间：' + currentWorkspaceName : '未登记工作空间：点击后在顶栏下拉里切换，或用系统目录选择器登记');
 }
 $('#emptyState').addEventListener('click', (e) => {
   const ex = e.target.closest ? e.target.closest('[data-example]') : null;
   if (ex) { fillExampleTask(ex.getAttribute('data-example')); return; }
   const act = e.target.closest ? e.target.closest('[data-es-act]') : null;
   if (!act) return;
-  if (act.getAttribute('data-es-act') === 'model') openSessionSheet();
-  else {
+  if (act.getAttribute('data-es-act') === 'model') {
+    if (modelKeyReady === false) openSettingsPanel('models');
+    else openSessionSheet();
+  } else {
     const sel = $('#wsSel');
     if (sel) { try { sel.focus(); } catch { /* ignore */ } }
     renderBanner({ text: '工作空间在顶栏下拉里切换；点「＋ 新建工作空间…」可用系统目录选择器登记。' });
@@ -3027,6 +3046,7 @@ async function init(){
     }
     if(!(j.models||[]).length){ const o=document.createElement('option'); o.value=j.model; o.textContent=j.model; ms.appendChild(o); }
     modelsCache=Array.isArray(j.models)?j.models:[];
+    modelKeyReady=j.keyReady!==false;
     homeDir=String(j.home||'');
     workingDirCache=String(j.workingDir||'');
     compactAvailable=Boolean(j.compact||j.compactEndpoint||j.capabilities&&j.capabilities.compact);
@@ -3365,6 +3385,7 @@ async function reloadModels(){
     }
     if(!(j.models||[]).length){ const o=document.createElement('option'); o.value=j.model; o.textContent=j.model; ms.appendChild(o); }
     modelsCache=Array.isArray(j.models)?j.models:[];
+    modelKeyReady=j.keyReady!==false;
     homeDir=String(j.home||homeDir);
     workingDirCache=String(j.workingDir||workingDirCache);
     compactAvailable=Boolean(j.compact||j.compactEndpoint||j.capabilities&&j.capabilities.compact);
@@ -3378,6 +3399,7 @@ async function reloadModels(){
     applyAppModeUI(j.appMode);
     renderWorkStatus();
     renderSessionSettings();
+    renderEmptyState();
   }catch(e){}
 }
 async function refreshModelsCfg(){

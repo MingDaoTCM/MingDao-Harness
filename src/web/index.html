@@ -677,23 +677,20 @@ body.run-open #sessSheet{right:318px}
 #sessSettingsBtn b{overflow:hidden;text-overflow:ellipsis}
 #sessSettingsBtn .sep{color:var(--fg-3)}
 
-/* —— 空态三步引导 —— */
+/* —— 空态轻量化（v2 §4.7 / M3）—— */
 #emptyState{max-width:720px;margin:18px auto 6px;padding:0 18px;display:flex;flex-direction:column;gap:var(--sp-3);color:var(--fg-1)}
-#emptyState h2{font-size:var(--fs-display);margin:0;font-weight:700}
-#emptyState .es-lead{font-size:var(--fs-caption);color:var(--fg-3);margin:0}
-.empty-steps{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:var(--sp-2)}
-.empty-step{display:flex;align-items:center;gap:10px;border:1px solid var(--border);border-radius:var(--r-card);background:var(--bg-1);padding:9px var(--sp-3)}
-.empty-step .es-no{width:22px;height:22px;border-radius:50%;background:var(--bg-3);color:var(--fg-2);display:flex;align-items:center;justify-content:center;font-size:var(--fs-caption);font-weight:700;flex:none}
-.empty-step.done .es-no{background:var(--brand);color:var(--on-brand)}
-.empty-step .es-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
-.empty-step .es-main b{font-size:var(--fs-body-s);color:var(--fg-1)}
-.empty-step .es-main span{font-size:var(--fs-micro);color:var(--fg-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.empty-step .es-act{padding:3px 9px;font-size:var(--fs-micro);flex:none}
-.empty-step .es-state{font-size:var(--fs-micro);color:var(--fg-3);flex:none;min-width:32px;text-align:right}
-.empty-step.done .es-state{color:var(--brand)}
-.empty-examples{display:flex;flex-wrap:wrap;gap:7px}
-.empty-examples .es-ex{border:1px solid var(--border);background:var(--bg-1);color:var(--fg-2);border-radius:var(--r-full);padding:5px 11px;font-size:var(--fs-caption);text-align:left;max-width:100%}
-.empty-examples .es-ex:hover{border-color:var(--border);color:var(--fg-1)}
+#emptyState h2{font-size:var(--fs-title);line-height:var(--lh-title);margin:0;font-weight:600}
+#emptyState .es-lead{font-size:var(--fs-micro);color:var(--fg-2);margin:0}
+.es-head{display:flex;align-items:center;gap:var(--sp-3);flex-wrap:wrap}
+.es-chips{display:flex;gap:6px;flex-wrap:wrap;margin-left:auto}
+.es-chip{display:inline-flex;align-items:center;gap:4px;max-width:260px;padding:3px 9px;border:1px solid var(--border);border-radius:var(--r-full);background:var(--bg-1);color:var(--fg-2);font-size:var(--fs-caption);line-height:var(--lh-caption);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.es-chip:hover{color:var(--fg-1);border-color:var(--fg-3)}
+.es-chip.es-chip-warn{color:var(--err);border-color:var(--err)}
+.empty-examples{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--sp-2)}
+.empty-examples .es-ex{display:block;text-align:left;min-height:62px;padding:9px 11px;border:1px solid var(--border);border-radius:var(--r-card);background:var(--bg-1);color:var(--fg-2);font-size:var(--fs-caption);line-height:var(--lh-caption)}
+.empty-examples .es-ex::before{content:attr(data-cat);display:block;margin-bottom:2px;font-size:var(--fs-micro);color:var(--fg-2)}
+.empty-examples .es-ex:hover{border-color:var(--fg-3);color:var(--fg-1);background:var(--bg-2)}
+@media (max-width:900px){.empty-examples{grid-template-columns:1fr}}
 
 /* —— 设置分组 + 搜索 —— */
 .cfg-search{display:flex;gap:var(--sp-2);align-items:center;margin:0 0 var(--sp-2);flex:none}
@@ -827,8 +824,8 @@ body.run-open #sessSheet{right:318px}
 .dr .c,
 .tr-empty,
 #emptyState .es-lead,
-.empty-step .es-main span,
-.empty-step .es-state{color:var(--fg-2)}
+.es-chip,
+.empty-examples .es-ex::before{color:var(--fg-2)}
 
 /* ============================================================================
    v0.6.24 §3.88 左侧栏（设计稿三栏的标志性部分）
@@ -1191,22 +1188,25 @@ textarea.fld{resize:vertical}
       <button id="rsStop" class="rs-stop" type="button" title="停止本轮（与右栏「停止」同一个出口）" disabled>■ 停止</button>
     </div>
   </div>
-  <!-- P1-6 空态三步引导（v0.6.19 §3.70）：无会话 / 无消息时显示；示例任务只填入输入框，不自动发送。 -->
+  <!-- v2 §4.7 / M3 空态轻量化：一行标题「开始一轮对话」+ 三张可点击示例卡（办公/生活/编程，保留
+       v0.8.1 随机池）+ 一行小字。配置状态收成标题右侧两个 chip（模型 / 工作空间），不再有编号步骤列表。
+       示例任务只填输入框、不发送（fillExampleTask 语义不变）；渲染见 app.js#renderEmptyState。 -->
   <div id="emptyState" hidden>
-    <h2>开始第一轮</h2>
-    <p class="es-lead">三步开始：选模型 → 选工作空间 → 输入任务。示例任务只会填进输入框，不会自动发送（避免误触发付费调用）。</p>
-    <ol class="empty-steps">
-      <li class="empty-step" data-step="model"><span class="es-no">①</span><span class="es-main"><b>选模型</b><span id="esModel">正在读取模型…</span></span><button class="es-act" data-es-act="model" type="button">选择模型…</button><span class="es-state" id="esModelState">待办</span></li>
-      <li class="empty-step" data-step="workspace"><span class="es-no">②</span><span class="es-main"><b>选工作空间</b><span id="esWs">未登记工作空间时，点「选择目录…」登记</span></span><button class="es-act" data-es-act="workspace" type="button">选择目录…</button><span class="es-state" id="esWsState">待办</span></li>
-      <li class="empty-step" data-step="input"><span class="es-no">③</span><span class="es-main"><b>输入任务</b><span>Enter 发送 · Shift+Enter 换行 · ⌘K 命令面板</span></span><span class="es-state" id="esInputState">待办</span></li>
-    </ol>
+    <div class="es-head">
+      <h2>开始一轮对话</h2>
+      <span class="es-chips">
+        <button class="es-chip" id="esModelChip" type="button" data-es-act="model" title="模型：点击打开会话设置；缺 Key 时打开设置 › 模型与端点">模型：—</button>
+        <button class="es-chip" id="esWsChip" type="button" data-es-act="workspace" title="工作空间：点击在顶栏下拉里切换；未登记时先选择目录">工作空间：—</button>
+      </span>
+    </div>
     <div class="empty-examples" aria-label="示例任务">
       <!-- v0.8.1：初始文案只是首屏占位；renderEmptyState() 每次进入空态会用 viewmodel.pickExamples()
-           随机抽三类（办公/生活/编程各 1 条）覆盖 textContent + data-example。 -->
-      <button class="es-ex" data-example="把这周的会议记录整理成待办清单" type="button">把这周的会议记录整理成待办清单</button>
-      <button class="es-ex" data-example="帮我列一周低脂晚餐菜单并生成购物清单" type="button">帮我列一周低脂晚餐菜单并生成购物清单</button>
-      <button class="es-ex" data-example="解释 src/agent.js 的主循环" type="button">解释 src/agent.js 的主循环</button>
+           随机抽三类（办公/生活/编程各 1 条）覆盖 textContent + data-example + data-cat。 -->
+      <button class="es-ex" data-cat="办公" data-example="把这周的会议记录整理成待办清单" type="button">把这周的会议记录整理成待办清单</button>
+      <button class="es-ex" data-cat="生活" data-example="帮我列一周低脂晚餐菜单并生成购物清单" type="button">帮我列一周低脂晚餐菜单并生成购物清单</button>
+      <button class="es-ex" data-cat="编程" data-example="解释 src/agent.js 的主循环" type="button">解释 src/agent.js 的主循环</button>
     </div>
+    <p class="es-lead">Enter 发送 · 📎 附件 · ⌘K 命令</p>
   </div>
   <div id="chat"></div>
   <!-- §3.73：窄屏（<1100）右栏收起时，轨迹/子Agent 落在对话流末尾的这一个可折叠区块里，
