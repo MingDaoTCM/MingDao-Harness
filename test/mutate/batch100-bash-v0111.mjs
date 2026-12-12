@@ -27,7 +27,11 @@ M.mutate({
   file: BASH,
   from: '        ok: false,',
   to: '        ok: true, // 变异：forceTimer 兜底（退出码不可知）仍报成功',
-  expect: ['管道被孙进程持有、由 forceTimer 兜底收尾时必须 ok:false'],
+  // v0.11.1（CI windows 腿首次实跑）：Windows 上"管道被孙进程持有"的构造会先让**普通超时**
+  // 用例（tools-hardening ①）观测到 ok:true —— 同一变异（forceTimer 出口退回成功）先被
+  // 「超时强杀必须 ok:false」抓到，还没走到 forceTimer 那条专用断言。两条文案都验的是同一缺陷，
+  // 故都列入 expect；POSIX 上仍由 forceTimer 专用断言命中（不弱化任何一条断言）。
+  expect: ['管道被孙进程持有、由 forceTimer 兜底收尾时必须 ok:false', '超时强杀必须 ok:false'],
   run: TOOLS_SUITE,
 });
 
@@ -51,7 +55,11 @@ M.mutate({
   file: BASH,
   from: '      ? spawn(command, { ...childBaseOpts, ...spawnOpts({ piped: true }), shell: true })',
   to: '      ? spawn(spawnCmd, spawnArgs, { ...childBaseOpts, ...spawnOpts({ piped: true }) }) // 变异：Windows 退回参数数组',
-  expect: ['Windows 分支必须用'],
+// v0.11.1（CI windows 腿首次实跑）：Windows 上这条变异**先**打坏 runBash 的启动路径
+// （退回参数数组后 cmd.exe 拒绝该命令行 → 拿不到超时结果），于是 tools-hardening ① 的
+// 「超时结果必须带 timedOut:true」先红，还没走到结构守卫那条专用断言。两条文案都指向
+// 同一处 Windows 分支缺陷，故都列入 expect；POSIX 上仍由结构断言命中（不弱化任何断言）。
+  expect: ['Windows 分支必须用', '超时结果必须带 timedOut:true'],
   run: TOOLS_SUITE,
 });
 

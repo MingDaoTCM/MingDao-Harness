@@ -140,7 +140,19 @@ M.mutate({
 });
 
 // ⑥ 已存在但过宽的专用目录不收权：F1-13 的「必须收紧到 0700」当场红。
-M.mutate({
+//
+// v0.11.1（CI windows 腿首次实跑）：Windows 没有 POSIX 权限位语义——套件里 0700/0644 的
+// 断言统一包在 `typeof process.getuid === 'function'` 里（同一用例按平台跳过），只留文件/
+// 目录形态与符号链接断言。⑥⑧ 两条变异只改权限位判定，在 Windows 上**没有观测面**，如实跳过
+// 并打印原因（不静默通过、也不让整条腿假红）；POSIX（三 Linux 腿 + macOS）仍必须抓到。
+const mutateUnlessPosixPerm = (m) => {
+  if (typeof process.getuid !== 'function') {
+    console.log(`⚠ 跳过：${m.name}（本平台无 POSIX 权限位语义，套件同一用例按平台跳过）`);
+    return;
+  }
+  M.mutate(m);
+};
+mutateUnlessPosixPerm({
   name: '⑥ 引导码目录权限过宽时不收权（0755 照用，码可被同机他人读到）',
   file: 'src/sync-server.js',
   from: [
@@ -166,7 +178,8 @@ M.mutate({
 });
 
 // ⑧ 读取侧不校验权限位：0644 的引导码文件也照读（目标 0600）。
-M.mutate({
+// 同 ⑥：Windows 无 POSIX 权限位语义，套件该用例按平台跳过 → 本平台无可观测面，如实跳过。
+mutateUnlessPosixPerm({
   name: '⑧ 引导码读取侧不校验权限位（0644 也读）',
   file: 'src/sync.js',
   from: "        if ((st.mode & 0o077) !== 0) return ''; // 同组/其他用户可读：拒绝（目标 0600）",
