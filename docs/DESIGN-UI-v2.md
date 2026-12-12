@@ -376,13 +376,15 @@ E0 无 · E1 0 1px 2px rgba(0,0,0,.24)（卡片）· E2 0 8px 24px rgba(0,0,0,.3
 | **§13.1 消息复制/编辑重发** | ✅ 完成 | `735ec4b` | hover 工具条；编辑就地展开 + 截断提示；`/api/session/truncate` + 10s 撤销 `/api/session/restore` |
 | **§13.2 右键菜单** | ✅ 完成 | `46fb9ed` | 复制 / 复制为 Markdown / 复制代码（仅 `<pre>`，否则禁用）/ 全选 / 搜索选中 → ⌘K |
 | **§13.3 交付物** | ✅ 完成 | `1824f83` | `GET /api/artifact`（realpath 围栏 / ≤8MB / `.svg` 按 text）；右栏列表 + `⋯` 菜单 + 720 预览抽屉（md/csv/代码/图片/文本）；桌面 `fileActions` + 浏览器回落 |
-| **M3 边路** | ⏳ 未做 | — | ⌘K 分组、设置抽屉（含能力矩阵）、空态示例池接入 |
+| **M3 边路** | ✅ 完成 | `7468d67` / `48aaebe` | 设置新增「能力与平台」页：9 行能力矩阵由单一真源 `src/web/capability-matrix.js` 渲染（CLI 列每个 ✓ 带源码证据、测试 `readFileSync` 逐条复核；WebUI 列 — 为弱断言钉住"前端无入口"；平台限制由 `platformLimits` 生成、HTML 不写死平台），行带 `.cfg-searchable` 复用设置搜索；空态轻量化（去掉三步编号卡 → 一行「开始一轮对话」+ 三张可点击示例卡 + 一行小字 + 标题右侧模型/工作空间两个 chip，缺 Key 红色「未配置 Key」点击打开设置；示例仍只填不发送、随机池一次抽取不抖动）；⌘K 面板设置组补「能力与平台」入口 |
 | **M4 打磨** | ⏳ 未做 | — | 1100–1280 右栏图标条、>200 条虚拟化、动效细化、窄屏 |
 
-**门禁（`46fb9ed` 实测）**：typecheck/strict 0 · preflight ✓ · doc-lint ✓ · smoke 156 ✓ ·
-run-all **72/72** · 变异 **987 条 4/4 片全中** · 截图暗/亮各 5 张。
+**门禁（`48aaebe` 实测）**：typecheck/strict 0 · preflight ✓ · doc-lint ✓ · smoke 191 ✓ ·
+run-all **73/73** · 变异 **1008 条 4/4 片全中** · 截图暗/亮各 5 张 + M3 真机渲染（能力页 / 空态 暗亮 + 搜索过滤）。
 
 **已知边界**：
 - `/api/artifact` 围栏以 `process.cwd()`（WebUI 工作空间根）为界，工作空间在启动目录外时返回 400（浏览器端另存为走 `<a download>`）；
 - 桌面专属按钮（打开文件夹/用默认应用打开）在浏览器里隐藏；桌面 IPC 未在真桌面壳点验；
 - Windows 仅纯函数覆盖（路径校验）。
+- 能力矩阵的 WebUI — 是**弱断言**（只保证 `src/web/app.js` 无该能力参数/端点字面量，无法覆盖动态拼 URL 的否定命题）；
+- 平台名：node 取 `process.platform`；浏览器/Electron 渲染进程无 `process`（本轮不改后端注入字段），按 UA 归一到 `process.platform` 同名集合（darwin/linux/win32）。
