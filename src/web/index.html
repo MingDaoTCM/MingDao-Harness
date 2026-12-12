@@ -1063,6 +1063,24 @@ textarea.fld{resize:vertical}
 /* 文本预览里 200 行截断的提示条 */
 .pv-trunc{color:var(--warn);font-size:var(--fs-caption);margin-bottom:var(--sp-2)}
 
+/* @uiv2-13.1-begin */
+/* —— 13.1 用户消息：hover 工具条 + 就地编辑 —— */
+.msg-user{position:relative;display:flex;justify-content:flex-end}
+.msg-bar{position:absolute;top:-12px;right:0;display:flex;gap:var(--sp-1);padding:2px;background:var(--bg-2);border:1px solid var(--border);border-radius:var(--r-control);box-shadow:var(--shadow-msgbar);opacity:0;pointer-events:none;transition:opacity var(--dur-1) var(--ease);z-index:2}
+.msg-user:hover>.msg-bar,.msg-user:focus-within>.msg-bar{opacity:1;pointer-events:auto}
+.msg-user.editing .msg-bar{display:none}
+.msg-bar button{height:22px;padding:0 var(--sp-2);display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-micro);line-height:var(--lh-micro);background:none;color:var(--fg-2);border:none;border-radius:var(--r-chip);cursor:pointer;white-space:nowrap}
+.msg-bar button:hover{background:var(--bg-3);color:var(--fg-1)}
+.edit-wrap{display:flex;flex-direction:column;gap:var(--sp-2);min-width:320px;max-width:100%}
+.edit-hint{font-size:var(--fs-caption);line-height:var(--lh-caption);color:var(--warn);text-align:left}
+.edit-hint.plain{color:var(--fg-2)}
+.edit-ta{width:100%;min-height:66px;max-height:320px;resize:vertical;padding:var(--sp-2) var(--sp-3);background:var(--bg-0);color:var(--fg-1);border:1px solid var(--border);border-radius:var(--r-control);font:var(--fs-body)/var(--lh-body) var(--sans);white-space:pre-wrap}
+.edit-actions{display:flex;justify-content:flex-end;gap:var(--sp-2)}
+.edit-actions .edit-cancel{background:none;border:1px solid var(--border);color:var(--fg-2);border-radius:var(--r-control);height:28px;padding:0 var(--sp-3);font-size:var(--fs-caption);cursor:pointer}
+.edit-actions .edit-send{background:var(--ctl-primary-bg);border:1px solid transparent;color:var(--ctl-primary-fg);border-radius:var(--r-control);height:28px;padding:0 var(--sp-3);font-size:var(--fs-caption);cursor:pointer;font-weight:600}
+.edit-actions .edit-send:disabled{opacity:.5;cursor:not-allowed}
+
+/* @uiv2-13.1-end */
 /* ⋯ 行内菜单（交付物行）复用同一套视觉，但宽度自适应 */
 #popMenu{position:fixed;min-width:168px;z-index:90;padding:var(--sp-1);background:var(--bg-2);border:1px solid var(--border);border-radius:var(--r-control);box-shadow:var(--shadow-pop)}
 #popMenu .cm-item{display:flex;align-items:center;height:30px;padding:0 var(--sp-2);border-radius:var(--r-chip);color:var(--fg-1);font-size:var(--fs-body-s);cursor:pointer;white-space:nowrap}

@@ -5,7 +5,7 @@ import { enqueueMessage, dequeueMessage, shouldDrainQueue, queueView, QUEUE_MAX,
 // v0.6.41（§1.1 B1）：SSE 序号跳号 → 整窗重取（resync），不逐帧续接
 import { seqContinuity, resyncPlan, seqBanner } from './viewmodel.js';
 // UI v2 §13：交付物预览 / 编辑重发的纯计算层（类型判定 / CSV / Markdown 最小渲染 / 截断 / keep）
-import { absoluteArtifactPath, artifactKindOf, artifactRowView, baseName, codeLines, csvPreview, fmtBytes, markdownMini, previewLines } from './preview.js';
+import { absoluteArtifactPath, artifactKindOf, artifactRowView, baseName, codeLines, csvPreview, fmtBytes, markdownMini, previewLines, truncateKeepFor, UNDO_WINDOW_MS } from './preview.js';
 
 // 访问令牌（P1-3）：地址带 ?token= 时记入 sessionStorage 并从地址栏移除（防截图/历史外泄），
 // 之后所有同源请求统一附加 X-MingDao-Token 头；无令牌时行为与旧版一致。
@@ -573,7 +573,16 @@ function renderAppCitations(msg, list, scrollFn){
   try{ scrollFn&&scrollFn(); }catch{}
 }
 
-function addUser(text, ts){ const el=document.createElement('div'); el.className='msg-user'; const t=msgTimeText(ts); el.innerHTML='<div class="bubble">'+esc(text)+(t?'<span class="msg-time">'+esc(t)+'</span>':'')+'</div>'; chatEl.appendChild(el); renderEmptyState(); scrollBottom(); }
+// UI v2 §13.1：用户消息的气泡里同时记下**Markdown 源文本**（`_mdSource`）——「复制」复制的是它，
+// 不是渲染后的 DOM；hover 才出现的工具条由 attachUserBar 挂上（不占常驻空间）。
+function addUser(text, ts, source){
+  const el=document.createElement('div'); el.className='msg-user';
+  el._mdSource = String(source === undefined || source === null ? text : source);
+  const t=msgTimeText(ts); el.innerHTML='<div class="bubble">'+esc(text)+(t?'<span class="msg-time">'+esc(t)+'</span>':'')+'</div>';
+  // ui-sessions 会把本函数抽成独立脚本执行（不带其余模块）：工具条不可用时静默跳过
+  if (typeof attachUserBar === 'function') attachUserBar(el);
+  chatEl.appendChild(el); renderEmptyState(); scrollBottom(); return el;
+}
 
 const runningTools = new Map();
 // P1-1 工具时间线（v0.6.19 §3.70）保留为**右栏轨迹详情**的渲染原语（toolStepNode/paintToolStep）；
@@ -1070,7 +1079,8 @@ async function send(){
   if(attachments.length) payload.attachments=attachments;
   const sentAttachments=attachments;
   attachments=[]; renderAttachments();
-  addUser(text||(sentAttachments.map(a=>(a.type==='image'?'🖼 ':'📄 ')+a.name).join(' ')), new Date().toISOString());
+  const userDisplay = text||(sentAttachments.map(a=>(a.type==='image'?'🖼 ':'📄 ')+a.name).join(' '));
+  addUser(userDisplay, new Date().toISOString(), text||userDisplay);
   const msg=newAiMsg(new Date().toISOString()); let content=aiContent(msg); let raw='';
   activeAiMsg=msg; msg._traj=[]; msg._steps=0; msg._round=++turnSeq; msg._startedAt=Date.now(); msg._endedAt=null; pendingSubagent=null; curSteps=0; curWorkT0=Date.now();
   // P0-1：本轮开始 → 运行状态条归零（上一轮的费用/首帧/工具数不许泄漏到本轮；上下文基数保留）
@@ -1331,6 +1341,10 @@ async function send(){
         // 这里再在消息下方留一条——用户滚动回看时不必去翻日志才知道"这轮为什么停了"。
         if(ev.stalled){ const d=document.createElement('div'); d.className='errline u-warn'; d.textContent='⏹ 本轮因长时间无进展已中止（不是步数上限 capped、也不是你点的停止 aborted）——'+(ev.note||'详情见上方告警条。'); msg.appendChild(d); }
         else if(ev.note){ const d=document.createElement('div'); d.className='errline u-warn'; d.textContent=ev.note; msg.appendChild(d); }
+        // §13.1：首条用户消息编辑重发时 keep=0 → 会话被截成空文件；服务端 /api/chat 对「空会话」
+        // 按新会话处理（`if (loaded.messages.length) session = loaded`，协议不改），于是会另建一个
+        // 会话文件。这里把「重发产生的新会话名」记到 resendTracker 上，撤销时才能精确清理它。
+        if(resendTracker && resendTracker.strayFile === null && ev.session && ev.session !== resendTracker.file) resendTracker.strayFile = String(ev.session);
         currentSession=ev.session; update(); refreshSessions(); updateTasksPanel(); }
     };
     await handleEvents(resp.body, onEvent);
@@ -4077,6 +4091,250 @@ if ($('#pvReveal')) $('#pvReveal').onclick = () => { if (pvCurrent) revealArtifa
 if ($('#pvDefaultApp')) $('#pvDefaultApp').onclick = () => { if (pvCurrent) openArtifactDefault(pvCurrent.item); };
 if ($('#pvSaveAs')) $('#pvSaveAs').onclick = () => { if (pvCurrent) saveArtifactAs(pvCurrent.item); };
 
+// @uiv2-13.1-begin
+// ============================================================================
+// §13.1 用户消息：hover 工具条（复制 / 编辑重发）+ 就地编辑 + 10s 撤销
+// ============================================================================
+
+/** 正在编辑的用户消息元素（同一时刻只允许一条）。 */
+let editingUserMsg = null;
+/** 最近一次重发的追踪：{file, backupId, startedAt, strayFile}（撤销时用来清理「空会话→新会话」的副产物）。 */
+let resendTracker = null;
+
+/**
+ * 给一条用户消息挂 hover 工具条。源文本（Markdown）存在元素的 `_mdSource` 上——
+ * 复制的是**源文本**而不是渲染后的 DOM。
+ * @param {HTMLElement} el
+ */
+function attachUserBar(el) {
+  const bar = document.createElement('div');
+  bar.className = 'msg-bar';
+  bar.setAttribute('role', 'toolbar');
+  bar.setAttribute('aria-label', '消息操作');
+  const copy = document.createElement('button');
+  copy.type = 'button';
+  copy.textContent = '⧉ 复制';
+  copy.title = '复制该消息的 Markdown 源文本';
+  copy.onclick = (e) => {
+    e.stopPropagation();
+    copyToClipboard(String(el._mdSource || '')).then(
+      () => toast('已复制消息', { ms: 3000 }),
+      () => toast('复制失败：剪贴板不可用', { error: true })
+    );
+  };
+  const edit = document.createElement('button');
+  edit.type = 'button';
+  edit.textContent = '✎ 编辑重发';
+  edit.title = '从这一条起重跑（10 秒内可撤销）';
+  edit.onclick = (e) => { e.stopPropagation(); startEditUserMessage(el); };
+  bar.appendChild(copy);
+  bar.appendChild(edit);
+  el.appendChild(bar);
+}
+
+/** 取消编辑：把气泡内容恢复成原来的渲染结果。 */
+function cancelEditUserMessage() {
+  const el = editingUserMsg;
+  editingUserMsg = null;
+  if (!el) return;
+  const bubble = el.querySelector('.bubble');
+  if (bubble && typeof el._editSnapshot === 'string') bubble.innerHTML = el._editSnapshot;
+  el._editSnapshot = null;
+  el.classList.remove('editing');
+}
+
+/**
+ * 就地进入编辑态（§13.1）：textarea（最少 3 行、自适应高度）+ 顶部提示 + 底部取消/重新发送。
+ * @param {HTMLElement} el
+ */
+function startEditUserMessage(el) {
+  if (editingUserMsg === el) return;
+  if (generating) { toast('本轮仍在生成，结束后再编辑重发', { error: true }); return; }
+  if (!currentSession) { toast('当前没有会话文件，无法定位重发位置', { error: true }); return; }
+  if (editingUserMsg) cancelEditUserMessage();
+  const bubble = el.querySelector('.bubble');
+  if (!bubble) return;
+  const src = String(el._mdSource || '');
+  el._editSnapshot = bubble.innerHTML;
+  el.classList.add('editing');
+  editingUserMsg = el;
+  bubble.innerHTML = '';
+  const wrap = document.createElement('div');
+  wrap.className = 'edit-wrap';
+  const hint = document.createElement('div');
+  hint.className = 'edit-hint';
+  // 提示是固定文案（不含用户内容），可以用 innerHTML 做强调
+  hint.innerHTML = '编辑后将<b>从这一条起</b>重跑；该条之后的对话与工具结果会被移除（已产生的文件改动不会回滚）';
+  // 设计 §13.1：编辑的是最后一条用户消息时没有内容会被移除——降级为中性说明（不吓人）
+  if (!el.nextElementSibling) {
+    hint.classList.add('plain');
+    hint.textContent = '这是最后一条消息：以新内容重发会替换这一条（其后没有对话会被移除）。';
+  }
+  const ta = document.createElement('textarea');
+  ta.className = 'edit-ta';
+  ta.value = src;
+  ta.setAttribute('aria-label', '编辑消息内容');
+  ta.rows = 3;
+  const autoSize = () => {
+    ta.style.height = 'auto';
+    ta.style.height = Math.min(320, Math.max(66, ta.scrollHeight)) + 'px';
+  };
+  ta.addEventListener('input', autoSize);
+  const actions = document.createElement('div');
+  actions.className = 'edit-actions';
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.className = 'edit-cancel';
+  cancel.textContent = '取消 (Esc)';
+  cancel.onclick = () => cancelEditUserMessage();
+  const sendBtn2 = document.createElement('button');
+  sendBtn2.type = 'button';
+  sendBtn2.className = 'edit-send';
+  sendBtn2.textContent = '重新发送 (⌘/Ctrl+Enter)';
+  sendBtn2.onclick = () => { resendEditedUserMessage(el, ta.value); };
+  ta.addEventListener('keydown', (e) => {
+    if (e.isComposing) return;
+    if (e.key === 'Escape') { e.preventDefault(); cancelEditUserMessage(); return; }
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); resendEditedUserMessage(el, ta.value); }
+  });
+  actions.appendChild(cancel);
+  actions.appendChild(sendBtn2);
+  wrap.appendChild(hint);
+  wrap.appendChild(ta);
+  wrap.appendChild(actions);
+  bubble.appendChild(wrap);
+  ta.focus();
+  ta.setSelectionRange(ta.value.length, ta.value.length);
+  autoSize();
+}
+
+/**
+ * 编辑后重发（§13.1 的完整链路）：
+ *   ① 从服务端取当前会话 messages，按「界面上的第 k 条用户消息」算出 truncate 的 keep
+ *      （`truncateKeepFor`，纯函数已测）；
+ *   ② `POST /api/session/truncate {file, keep}` —— 成功才继续（失败原样保留，toast 说明原因）；
+ *   ③ 移除该条及其后的 DOM，把新文本交给**现有发送流程**（send()），不另造一条发送路径；
+ *   ④ 10 秒撤销 toast：`POST /api/session/restore {file, backupId}` 后刷新会话视图。
+ * `file` 来自 `currentSession`（服务端 done 事件里的会话文件名），不自己拼路径。
+ * @param {HTMLElement} el
+ * @param {string} newText
+ */
+async function resendEditedUserMessage(el, newText) {
+  const text = String(newText || '').trim();
+  if (!text) { toast('内容不能为空', { error: true }); return; }
+  const file = currentSession;
+  if (!file) { toast('当前没有会话文件，无法重发', { error: true }); return; }
+  const users = Array.from(chatEl.querySelectorAll('.msg-user'));
+  const ordinal = users.indexOf(el) + 1;
+  if (ordinal < 1) { toast('无法定位该消息在会话里的位置，已取消', { error: true }); return; }
+
+  // ① 取会话 messages（只读一次；用户点「重新发送」才发生，不是轮询）
+  /** @type {any} */
+  let messages;
+  try {
+    const r = await fetch('/api/session?file=' + encodeURIComponent(file), { cache: 'no-store' });
+    const j = await r.json().catch(() => null);
+    if (!r.ok || !j || !Array.isArray(j.messages)) throw new Error(String((j && j.error) || ('HTTP ' + r.status)));
+    messages = j.messages;
+  } catch (e) {
+    toast('读取会话失败，未做任何改动：' + String((e && e.message) || '网络错误'), { error: true });
+    return;
+  }
+  const keep = truncateKeepFor(messages, ordinal);
+  if (keep < 0) {
+    toast('该消息不在当前会话文件里（可能刚被改动），已取消重发', { error: true });
+    return;
+  }
+
+  // ② 服务端原子截断（先备份再整份重写；失败 = 原样）
+  let backupId = null;
+  let changed = false;
+  try {
+    const r = await fetch('/api/session/truncate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ file, keep }),
+    });
+    const j = await r.json().catch(() => null);
+    if (!r.ok || !j || j.ok !== true) throw new Error(String((j && j.error) || ('HTTP ' + r.status)));
+    changed = Boolean(j.changed);
+    backupId = j.backupId ? String(j.backupId) : null;
+  } catch (e) {
+    toast('截断失败，未重发：' + String((e && e.message) || '网络错误'), { error: true });
+    return;
+  }
+
+  // ③ 本地视图：该条及其后的 DOM 全部移除（截断后它们已不属于会话），再走现有发送流程
+  cancelEditUserMessage();
+  /** @type {Element[]} */
+  const remove = [];
+  for (let n = el; n; n = n.nextElementSibling) remove.push(n);
+  for (const n of remove) n.remove();
+  input.value = text;
+  input.style.height = '44px';
+  send().catch(() => {});
+
+  // ④ 撤销窗口（10s）：恢复原对话（截断前备份）
+  const tracker = { file, backupId: changed ? backupId : null, startedAt: Date.now(), strayFile: null };
+  resendTracker = tracker;
+  // 撤销窗口过去后清掉追踪（之后的正常轮次不得把新会话误记成「重发副产物」）
+  setTimeout(() => { if (resendTracker === tracker) resendTracker = null; }, UNDO_WINDOW_MS + 2000);
+  if (changed && backupId) {
+    toast('已按新内容重发', {
+      actionLabel: '撤销',
+      ms: UNDO_WINDOW_MS,
+      onAction: () => undoResend(file, backupId),
+    });
+  } else {
+    toast('已按新内容重发（该条之后原本就没有对话被移除）', { ms: 4000 });
+  }
+}
+
+/**
+ * 撤销重发：用截断备份恢复原会话并刷新视图。失败必须说明原因（备份是一次性的、10 秒后过期）。
+ * @param {string} file
+ * @param {string} backupId
+ */
+async function undoResend(file, backupId) {
+  if (generating) {
+    toast('本轮仍在生成，无法撤销——请先停止本轮，再点「撤销」', { error: true, ms: 8000 });
+    return;
+  }
+  const tracker = resendTracker && resendTracker.backupId === backupId ? resendTracker : null;
+  try {
+    const r = await fetch('/api/session/restore', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ file, backupId }),
+    });
+    const j = await r.json().catch(() => null);
+    if (!r.ok || !j || j.ok !== true) throw new Error(String((j && j.error) || ('HTTP ' + r.status)));
+    // 首条消息重发会因「空会话 = 新会话」另建一个会话文件：撤销 = 丢弃那次重发的全部产物。
+    // 只在**本次重发自己记录下来的** strayFile 上动手（不猜、不扫、不动用户其它会话）。
+    if (tracker && tracker.strayFile && tracker.strayFile !== file) {
+      try {
+        await fetch('/api/session', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'delete', file: tracker.strayFile }),
+        });
+      } catch { /* 删除失败不阻断恢复：会话历史里多一条，比恢复不了好 */ }
+    }
+    if (tracker) resendTracker = null;
+    // 无条件刷新到被恢复的那个会话（重发可能已把 currentSession 换成新会话）
+    const loaded = await loadSession(file);
+    refreshSessions();
+    if (!loaded) {
+      toast('已恢复原对话，但刷新视图失败——请手动刷新页面', { error: true, ms: 8000 });
+      return;
+    }
+    toast('已恢复原对话', { ms: 4000 });
+  } catch (e) {
+    toast('撤销失败：' + String((e && e.message) || '网络错误'), { error: true, ms: 8000 });
+  }
+}
+
+// @uiv2-13.1-end
 
 if('serviceWorker' in navigator){ navigator.serviceWorker.register('/sw.js').catch(()=>{}); }
 // §3.88：左栏先接线（读折叠偏好 + 渲染一次）；init() 里的 refreshSessions 会再次用最新数据刷新。
