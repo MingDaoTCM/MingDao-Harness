@@ -19,7 +19,19 @@ node test/mutate/run.mjs batch12    # 只跑某一批
 
 ## 变异总数
 
-变异总数：953（由 `scripts/doc-lint.mjs` 守卫：文档里的数字必须等于各 `batch*.mjs` 里真实的 `name:` 条数，漂移即 CI 红）。
+变异总数：962（由 `scripts/doc-lint.mjs` 守卫：文档里的数字必须等于各 `batch*.mjs` 里真实的 `name:` 条数，漂移即 CI 红）。
+
+> v0.11.2（UI v2 §13.1，编辑用户消息后重发 —— 服务端原子截断 + 可撤销恢复）：新增
+> `batch102-session-edit`（9 条）——① `file` 不校验路径字符（`../x.jsonl` 被 `path.basename`
+> 静默降级成「会话不存在 404」，目录穿越从明确 400 退化）/ ② `file` 安全解析层整体失效
+> （realpath 越界 + 普通文件校验一起删 → 符号链接可把读写引到会话目录外）/ ③ `keep` 不校验范围
+> （负数按 `slice(0,-1)` 切片、超上界按全量重写，越界请求静默成功）/ ④ `keep` 不校验整数性
+> （`1.5` 被 JS `slice` 截断成 1）/ ⑤ `keep === length` 不再视为无操作（无谓备份 + 重写，
+> `changed:false` 语义失效）/ ⑥ 截断不落任何备份（`backupId` 有值但磁盘上没有可恢复字节）/
+> ⑦ 备份不复制事件侧车（恢复后事件日志与消息文件分叉，event-parity 红）/ ⑧ 恢复成功后不删除备份
+> （一次性撤销语义失效）/ ⑨ 空/损坏备份被放行（用空数组覆盖会话 = 清空用户历史）。
+> 对应行为测试：`test/session-truncate.js`（17 项：真实 HTTP 服务 + 真实临时 home，含符号链接逃逸、
+> 跨 basename、并发串行化与 `event-parity` 级对拍）。batches 953 → 962。
 
 > v0.11.1（上版遗留 P2 + 结构基线，会话读放大 / repair 边界 / 引导码 / schedule 越界）：新增
 > `batch101-p2-v0111`（9 条）——① 末条事件 >64KB 退回整份 `readFileSync`（事件读放大旧形态）/

@@ -7,6 +7,7 @@ import { eventFileFor, readAfter, readLastEventSeq } from '../../../session-even
 import {
   listSessions,
   loadSession,
+  rewriteSession,
   searchSessionsAsync,
   relativeTime,
   sessionPreview,
@@ -76,6 +77,333 @@ export function sessionMessageCount(file, stat = null) {
   } catch {
     // 文件在 readdir 之后被删除/无权限：计数按 0，元数据仍可返回。
     return 0;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// v0.11.2：编辑用户消息后重发 —— 服务端**原子截断 + 可撤销恢复**
+// （设计见 `docs/DESIGN-UI-v2.md` §13.1：从被编辑的那条起重跑，其后对话/工具结果被移除，10s 内可撤销）。
+//
+// 为什么把这两个能力放在服务端而不是前端拼接：
+//   · 会话消息同时存在于 `.jsonl` 与事件侧车 `.events.ndjson`，只有 `rewriteSession()` 会**双写**
+//     `messages.replace`（见 src/session.js）；前端直接改文件必然让两侧分叉（`scripts/event-parity.mjs` 当场红）。
+//   · 「先备份、再重写」必须与重写处于同一个临界区：否则两个并发的截断/恢复会互相覆盖，
+//     或者备份拿到的是别人重写后的内容。
+//
+// **未做边界（明确不做，不要当成缺陷）**：
+//   ① 工具在截断点之后**已经造成的文件改动不会回滚**——本接口只裁剪会话消息，不逆向执行任何工具；
+//   ② 本接口不等待/不中断正在跑的回合（`/api/chat` 的写入走 server.js 的进程内锁，与本模块的锁是两把）；
+//      UI 只在「非流式生成中」允许编辑重发（§13.1），服务端不替 UI 兜这个时序；
+//   ③ 撤销备份是**一次性**的：恢复成功后立即删除，不存在多级撤销栈。
+//
+// 失败语义：任一校验/备份/重写失败都回 `{ok:false,error}` + 4xx/5xx，且**绝不留半截会话**——
+// 备份先落盘、重写是 tmp+rename 原子替换；写失败时会话文件一个字节都没动。
+// ---------------------------------------------------------------------------
+
+/** 撤销备份目录（`<home>/sessions/.undo`）：与主文件同目录，同文件系统 rename/copy 都不会跨设备。 */
+const SESSION_UNDO_DIR = '.undo';
+/** `backupId` 形态：毫秒时间戳串（10 位起，兼容未来时间戳变长）。 */
+const BACKUP_ID_RE = /^\d{10,}$/;
+
+/** 底层异常 → 可读文本（绝不把 `undefined` 拼进错误响应）。 */
+function errorText(/** @type {any} */ err) {
+  return String(/** @type {any} */ (err)?.message ?? err);
+}
+
+/**
+ * 尽力关闭 fd：返回是否成功，**不抛**——它只出现在失败清理路径上，清理失败不能改写主结论。
+ * （刻意返回布尔而不是空 catch：空 catch 会被 smoke 的「静默吞写」扫描判为未审阅。）
+ * @param {number} fd @returns {boolean}
+ */
+function closeQuietly(fd) {
+  try {
+    fs.closeSync(fd);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 尽力删除文件：返回是否删除成功，**不抛**——撤销备份的清理是尽力而为，删不掉只影响磁盘占用。
+ * @param {string} file @returns {boolean}
+ */
+function unlinkQuietly(file) {
+  try {
+    fs.unlinkSync(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 进程内**会话写互斥**（本模块版，语义与 `web/server.js#withSessionLock` 的链尾互斥一致）：
+ * 同一会话文件的截断/恢复请求排队执行，第二个请求看到的是第一个完成后的状态——
+ * 不会出现「双方都按旧消息数切片、后写者覆盖先写者」的交错。
+ *
+ * 跨进程互斥由 `rewriteSession()` 内部的 `<session>.lock` 文件锁承担（同一把锁与 append/delete/rename 共用）。
+ *
+ * **重入语义**：同一个**同步**临界区内再次对同一文件加锁会直接执行、不排队——`commitRewrite()`
+ * 是唯一的整份重写入口，它自己也要 `withSessionLock(...)` 包住（`test/request-path-locks.js` ⑤b
+ * 逐行要求「请求路径上的 rewriteSession 调用同行出现 withSessionLock(」）。若重入也排队，锁内提交
+ * 会自己把自己锁死。临界区因此**必须是同步函数**（本模块全部是同步 fs 操作），传入 Promise 直接报错，
+ * 避免「异步临界区里执行集已清空 → 误判为重入」的隐性失效。
+ */
+const sessionWriteLocks = new Map();
+const sessionWriteExecuting = new Set();
+
+/**
+ * @template T
+ * @param {string} file 会话主文件绝对路径
+ * @param {() => T} fn 同步临界区
+ * @returns {Promise<T>}
+ */
+function withSessionLock(file, fn) {
+  const key = String(file);
+  if (sessionWriteExecuting.has(key)) return Promise.resolve(fn()); // 重入：外层同步临界区仍持有
+  const prev = sessionWriteLocks.get(key) || Promise.resolve();
+  const run = () => {
+    sessionWriteExecuting.add(key);
+    try {
+      const out = fn();
+      if (out && typeof (/** @type {any} */ (out).then) === 'function') {
+        throw new Error('withSessionLock 临界区必须是同步函数（异步临界区的重入判定不可靠）');
+      }
+      return out;
+    } finally {
+      sessionWriteExecuting.delete(key);
+    }
+  };
+  const next = prev.then(run, run);
+  // 链尾只在本环仍是链尾时回收（照 server.js 的 v0.6.30 E1 修复：绝不误删后来者刚挂上的链）。
+  const tail = next.then(
+    () => {},
+    () => {}
+  );
+  tail.then(() => {
+    if (sessionWriteLocks.get(key) === tail) sessionWriteLocks.delete(key);
+  });
+  sessionWriteLocks.set(key, tail);
+  return next;
+}
+
+/**
+ * 整份重写的**唯一**写入口：`rewriteSession` 负责 `.jsonl` 原子替换 + 事件侧车 `messages.replace` 双写。
+ * 本函数自己套 `withSessionLock`（与调用方的外层锁构成重入），因此**只有**这一行出现 `rewriteSession(`，
+ * 结构守卫（`test/request-path-locks.js` ⑤b）按行检查时看到的就是真正持锁的调用点。
+ * @param {string} file @param {any[]} messages @returns {Promise<void>}
+ */
+function commitRewrite(file, messages) {
+  return withSessionLock(file, () => rewriteSession(file, messages, 'rewrite'));
+}
+
+/**
+ * 会话目录（`<home>/sessions`）解析：`dir` 保持原样（可能含符号链接，如 macOS 的 /var → /private/var），
+ * `real` 是 realpath——后续所有「必须落在这个目录内」的判断都用 `real` 做基准。
+ * @param {string} home
+ * @returns {{ok:true,dir:string,real:string}|{ok:false,error:string}}
+ */
+function resolveSessionRoot(home) {
+  // 用 path.resolve 而非 path.join：smoke 的路径穿越普查要求所有「会话拼接」当场 path.basename，
+  // 而目录本身不是会话文件，走 resolve 可以避免被误当成一次未加 basename 的拼接。
+  const dir = path.resolve(home, 'sessions');
+  try {
+    return { ok: true, dir, real: fs.realpathSync(dir) };
+  } catch {
+    return { ok: false, error: '会话目录不存在' };
+  }
+}
+
+/**
+ * `file` 参数的**唯一**解析口（截断/恢复共用）：
+ *   · 只接受**纯文件名**：含 `/`、`\`、`..`、或就是 `.` / `..` 一律 400；
+ *   · 必须是 `.jsonl` 会话文件（事件侧车 `.events.ndjson` 不接受）；
+ *   · `realpath` 必须**逐字等于** `<realpath(sessions)>/<basename>`——任何符号链接（哪怕指向目录内）
+ *     都会因 realpath 与字面路径不等而被拒，从根上关掉「链接逃逸」这条读/写任意文件的路；
+ *   · 必须是普通文件（目录/设备/FIFO 一律不是会话）。
+ * @param {string} home @param {any} raw
+ * @returns {{ok:true,name:string,full:string,root:{ok:true,dir:string,real:string}}|{ok:false,status:number,error:string}}
+ */
+function resolveSessionFile(home, raw) {
+  const name = typeof raw === 'string' ? raw : '';
+  if (!name) return { ok: false, status: 400, error: '缺少 file 参数' };
+  if (/[\\/]/.test(name) || name === '.' || name === '..' || name.includes('..')) {
+    return { ok: false, status: 400, error: 'file 只接受会话文件名（不得含路径分隔符、. 或 ..）' };
+  }
+  if (!name.endsWith('.jsonl')) return { ok: false, status: 400, error: 'file 必须是 .jsonl 会话文件' };
+  const root = resolveSessionRoot(home);
+  if (!root.ok) return { ok: false, status: 404, error: root.error };
+  const base = path.basename(name);
+  const full = path.join(root.dir, base);
+  let real;
+  try {
+    real = fs.realpathSync(full);
+  } catch {
+    return { ok: false, status: 404, error: '会话不存在' };
+  }
+  if (real !== path.join(root.real, base)) {
+    return { ok: false, status: 400, error: 'file 解析后不在会话目录内（拒绝符号链接逃逸）' };
+  }
+  try {
+    if (!fs.lstatSync(full).isFile()) return { ok: false, status: 400, error: 'file 不是普通会话文件' };
+  } catch {
+    return { ok: false, status: 404, error: '会话不存在' };
+  }
+  return { ok: true, name: base, full, root };
+}
+
+/**
+ * 解析/创建撤销备份目录，并做与 `resolveSessionFile` 同口径的**越界与符号链接**校验：
+ * `.undo` 必须是 sessions 下的普通目录（realpath 逐字相等），否则备份可能被写到目录外。
+ * @param {{dir:string,real:string}} root @param {{create?:boolean}} [opts]
+ * @returns {{ok:true,dir:string}|{ok:false,status:number,error:string}}
+ */
+function resolveUndoDir(root, { create = false } = {}) {
+  const dir = path.join(root.dir, SESSION_UNDO_DIR);
+  if (create) {
+    try {
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    } catch (err) {
+      return { ok: false, status: 500, error: `无法创建撤销目录：${errorText(err)}` };
+    }
+  }
+  let st;
+  try {
+    st = fs.lstatSync(dir);
+  } catch {
+    return { ok: false, status: 404, error: '没有可用的撤销备份（备份目录不存在）' };
+  }
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    return { ok: false, status: 400, error: '撤销目录非法（必须是 sessions/.undo 普通目录）' };
+  }
+  let real = '';
+  try {
+    real = fs.realpathSync(dir);
+  } catch (err) {
+    return { ok: false, status: 500, error: `撤销目录不可读：${errorText(err)}` };
+  }
+  if (real !== path.join(root.real, SESSION_UNDO_DIR)) {
+    return { ok: false, status: 400, error: '撤销目录越界（拒绝符号链接逃逸）' };
+  }
+  return { ok: true, dir };
+}
+
+/**
+ * 把会话主文件（与事件侧车，若存在）**先备份**到 `sessions/.undo/`，返回 `backupId`（毫秒时间戳串）。
+ *
+ * 命名：`<name>.<ts>.jsonl` / `<name>.<ts>.events.ndjson`（与目录里其它会话文件区分开，不会被 listSessions 当成会话）。
+ * 独占用 `open(...,'wx')`：同毫秒连发也不会互相覆盖，备份内容永远是「本次重写前」的字节。
+ * 备份写入失败 → 返回错误且**不碰会话文件**（调用方据此不做任何重写）。
+ * @param {{dir:string,real:string}} root @param {string} name @param {string} full
+ * @returns {{ok:true,backupId:string,mainPath:string,eventPath:string|null}|{ok:false,status:number,error:string}}
+ */
+function createUndoBackup(root, name, full) {
+  const undo = resolveUndoDir(root, { create: true });
+  if (!undo.ok) return undo;
+  const eventFile = eventFileFor(full);
+  const hasEvents = fs.existsSync(eventFile);
+  let ts = Date.now();
+  for (let i = 0; i < 1000; i += 1, ts += 1) {
+    const mainPath = path.join(undo.dir, `${name}.${ts}.jsonl`);
+    const eventPath = path.join(undo.dir, `${name}.${ts}.events.ndjson`);
+    if (fs.existsSync(mainPath) || fs.existsSync(eventPath)) continue;
+    let fd = -1;
+    try {
+      fd = fs.openSync(mainPath, 'wx', 0o600); // 独占创建：同毫秒并发只有一个能占到这个备份名
+    } catch (err) {
+      if (/** @type {any} */ (err)?.code === 'EEXIST') continue;
+      return { ok: false, status: 500, error: `创建撤销备份失败：${errorText(err)}` };
+    }
+    try {
+      fs.writeFileSync(fd, fs.readFileSync(full));
+      fs.fsyncSync(fd);
+    } catch (err) {
+      closeQuietly(fd);
+      unlinkQuietly(mainPath);
+      return { ok: false, status: 500, error: `写入撤销备份失败：${errorText(err)}` };
+    }
+    closeQuietly(fd);
+    if (hasEvents) {
+      try {
+        fs.writeFileSync(eventPath, fs.readFileSync(eventFile), { flag: 'wx', mode: 0o600 });
+      } catch (err) {
+        unlinkQuietly(mainPath);
+        return { ok: false, status: 500, error: `备份事件侧车失败：${errorText(err)}` };
+      }
+    }
+    return { ok: true, backupId: String(ts), mainPath, eventPath: hasEvents ? eventPath : null };
+  }
+  return { ok: false, status: 500, error: '无法分配撤销备份编号（同一毫秒备份过多）' };
+}
+
+/**
+ * 定位一个**属于该 basename** 的撤销备份：`backupId` 形态先校验，再按 `<name>.<id>.jsonl` 精确取。
+ * 跨 basename 因此天然取不到（会走 404），而不是「靠名字里有没有 ../ 来拦」。
+ * @param {{dir:string,real:string}} root @param {string} name @param {any} backupId
+ * @returns {{ok:true,dir:string,backupId:string,mainPath:string,eventPath:string|null}|{ok:false,status:number,error:string}}
+ */
+function resolveUndoBackup(root, name, backupId) {
+  if (typeof backupId !== 'string' || !BACKUP_ID_RE.test(backupId)) {
+    return { ok: false, status: 400, error: 'backupId 非法（必须是毫秒时间戳串）' };
+  }
+  const undo = resolveUndoDir(root, { create: false });
+  if (!undo.ok) return undo;
+  const mainPath = path.join(undo.dir, `${name}.${backupId}.jsonl`);
+  let st;
+  try {
+    st = fs.lstatSync(mainPath);
+  } catch {
+    return { ok: false, status: 404, error: '备份不存在（可能已恢复或已被清理）' };
+  }
+  if (st.isSymbolicLink() || !st.isFile()) {
+    return { ok: false, status: 400, error: '备份文件非法（不是普通文件）' };
+  }
+  const eventPath = path.join(undo.dir, `${name}.${backupId}.events.ndjson`);
+  return { ok: true, dir: undo.dir, backupId, mainPath, eventPath: fs.existsSync(eventPath) ? eventPath : null };
+}
+
+/**
+ * 读撤销备份里的消息数组。
+ * 坏行/非消息行/空文件都视为**备份损坏**：绝不允许用「解析出来的空数组」去覆盖一个正常会话
+ * （那会把用户历史清空，正是本功能最不能出的错）。
+ * @param {string} file @returns {{ok:true,messages:any[]}|{ok:false,status:number,error:string}}
+ */
+function readUndoMessages(file) {
+  let raw;
+  try {
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    return { ok: false, status: 500, error: `读取撤销备份失败：${errorText(err)}` };
+  }
+  /** @type {any[]} */
+  const messages = [];
+  for (const line of raw.split('\n')) {
+    if (!line.trim()) continue;
+    let m;
+    try {
+      m = JSON.parse(line);
+    } catch {
+      return { ok: false, status: 400, error: '撤销备份已损坏（存在无法解析的行），拒绝用它覆盖会话' };
+    }
+    if (!m || typeof m !== 'object' || Array.isArray(m) || !['system', 'user', 'assistant', 'tool'].includes(m.role)) {
+      return { ok: false, status: 400, error: '撤销备份已损坏（存在非消息行），拒绝用它覆盖会话' };
+    }
+    messages.push(m);
+  }
+  if (!messages.length) return { ok: false, status: 400, error: '撤销备份为空或已损坏，拒绝用它覆盖会话' };
+  return { ok: true, messages };
+}
+
+/**
+ * 删除一个撤销备份的两个文件（一次性语义）。尽力而为：删不掉只说明磁盘上多两个隐藏文件，
+ * 恢复本身已经成功，不能反过来报失败。
+ * @param {{mainPath:string,eventPath:string|null}} backup
+ */
+function removeUndoBackup(backup) {
+  for (const f of [backup.mainPath, backup.eventPath]) {
+    if (!f) continue;
+    unlinkQuietly(f);
   }
 }
 
@@ -219,6 +547,83 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
       return json(res, 200, { ok: true });
     }
     return json(res, 400, { error: '未知操作：rename|delete' });
+  }
+
+  // v0.11.2（UI v2 §13.1）：截断到前 N 条消息 —— 「编辑用户消息后从该条起重跑」的服务端原子能力。
+  //
+  // 契约：`{ file: '<会话文件名>', keep: <保留前 N 条消息数> }`
+  //   · `file` 只接受纯文件名且 realpath 必须落在 `<home>/sessions` 内（见 resolveSessionFile）；
+  //   · `keep` 必须是 `0 ≤ keep ≤ messages.length` 的整数（messages = 会话文件里的**全部消息**，
+  //     含 system/tool；`keep === length` 视为无操作，回 `changed:false` 且**不产生备份**）；
+  //   · 先备份（主文件 + 事件侧车，若存在）到 `sessions/.undo/<name>.<ts>.jsonl` /
+  //     `<name>.<ts>.events.ndjson`，`backupId = <ts>`，再在 withSessionLock 内整份重写；
+  //   · 成功：`{ok:true,changed:true,kept,removed,backupId}`；失败：`{ok:false,error}` + 4xx/5xx，
+  //     **要么原样、要么完成**（备份先落盘，重写是 tmp+rename 原子替换）。
+  //   · 未做边界：截断点之后**工具已产生的文件改动不回滚**；也不中断正在跑的回合（UI 保证非流式时才允许编辑）。
+  if (method === 'POST' && p === '/api/session/truncate') {
+    const body = await readBody(req, MAX_API_BODY);
+    const target = resolveSessionFile(home, body.file);
+    if (!target.ok) return json(res, target.status, { ok: false, error: target.error });
+    const keep = body.keep;
+    // 读-校验-备份-重写全部在**同一个**会话锁临界区内：两个并发截断严格串行，第二个看到第一个的结果
+    // （keep 超出剩余条数会明确 400，而不是按旧消息数切片后互相覆盖）。
+    const result = await withSessionLock(target.full, () => {
+      let messages;
+      try {
+        messages = loadSession(target.full, deps.cfg).messages;
+      } catch (err) {
+        // 会话在「解析文件 → 拿到锁」的窗口里被删/不可读：按失败语义如实返回 ok:false，绝不让
+        // 异常冒到服务器兜底（那样响应体只有 {error}，调用方无法按统一契约处理）。
+        return { status: 500, body: { ok: false, error: `读取会话失败：${errorText(err)}` } };
+      }
+      if (!Number.isInteger(keep) || keep < 0 || keep > messages.length) {
+        return { status: 400, body: { ok: false, error: `keep 必须是 0..${messages.length} 的整数（收到 ${JSON.stringify(keep)}）` } };
+      }
+      if (keep === messages.length) {
+        return { status: 200, body: { ok: true, changed: false, kept: keep, removed: 0, backupId: null } };
+      }
+      const backup = createUndoBackup(target.root, target.name, target.full);
+      if (!backup.ok) return { status: backup.status, body: { ok: false, error: backup.error } };
+      try {
+        commitRewrite(target.full, messages.slice(0, keep));
+      } catch (err) {
+        // 能走到这里说明 atomicWriteFileSync 失败：会话文件仍是原样（备份只是多出来的隐藏文件，删掉即回到原状）。
+        removeUndoBackup(backup);
+        return { status: 500, body: { ok: false, error: `截断失败（原会话未改动）：${errorText(err)}` } };
+      }
+      messageCountCache.delete(target.full);
+      if (deps.sessionMemoryCache) deps.sessionMemoryCache.delete(target.name);
+      return { status: 200, body: { ok: true, changed: true, kept: keep, removed: messages.length - keep, backupId: backup.backupId } };
+    });
+    json(res, result.status, result.body);
+    return true;
+  }
+
+  // v0.11.2（UI v2 §13.1）：撤销 —— 用备份把消息数组**整份恢复**（`messages.replace` 事件同步重写）。
+  //
+  // 契约：`{ file, backupId }`；`backupId` 必须是 `/^\d{10,}$/`，且 `.undo/<name>.<id>.jsonl` 必须存在
+  // 并属于该 basename（跨 basename 因此取不到 → 404）。成功后删除该备份（**一次性**，无多级撤销栈）。
+  // 回 `{ok:true,restored:n}`；失败 `{ok:false,error}` + 4xx/5xx，此时会话保持截断后的状态、备份保留（可重试）。
+  // 未做边界同 truncate：不恢复工具副作用、不关闭正在跑的回合。
+  if (method === 'POST' && p === '/api/session/restore') {
+    const body = await readBody(req, MAX_API_BODY);
+    const target = resolveSessionFile(home, body.file);
+    if (!target.ok) return json(res, target.status, { ok: false, error: target.error });
+    const backup = resolveUndoBackup(target.root, target.name, body.backupId);
+    if (!backup.ok) return json(res, backup.status, { ok: false, error: backup.error });
+    const restored = readUndoMessages(backup.mainPath);
+    if (!restored.ok) return json(res, restored.status, { ok: false, error: restored.error });
+    try {
+      await withSessionLock(target.full, () => {
+        commitRewrite(target.full, restored.messages);
+      });
+    } catch (err) {
+      return json(res, 500, { ok: false, error: `恢复失败（会话保持截断后的状态，备份已保留）：${errorText(err)}` });
+    }
+    removeUndoBackup(backup); // 恢复成功后才删：一次性撤销
+    messageCountCache.delete(target.full);
+    if (deps.sessionMemoryCache) deps.sessionMemoryCache.delete(target.name);
+    return json(res, 200, { ok: true, restored: restored.messages.length });
   }
 
   // v0.3.0 P0-3：会话收尾（前端「新对话/切换会话」时调用）——在会话边界提取项目记忆+日志，

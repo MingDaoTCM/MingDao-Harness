@@ -122,6 +122,8 @@ const SUITES = [
   ['session-read-path', 'node', ['test/session-read-path.js']],
   // v0.10.1（报告2 M-06）：删除/改名必须原子清理/搬迁全部侧车（事件日志/两把锁/任务检查点）
   ['session-sidecars', 'node', ['test/session-sidecars.js']],
+  // v0.11.2（UI v2 §13.1）：编辑用户消息后重发——服务端原子截断 + 可撤销恢复（真实 HTTP 服务）
+  ['session-truncate', 'node', ['test/session-truncate.js']],
   ['turn-outcome', 'node', ['test/turn-outcome.js']],
   ['model-discovery-parallel', 'node', ['test/model-discovery-parallel.js']],
   ['sse-backpressure', 'node', ['test/sse-backpressure.js']],
