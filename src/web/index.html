@@ -704,6 +704,17 @@ body.run-open #sessSheet{right:318px}
 .cfg-row[hidden],.cfg-searchable[hidden],.cfg-hint[hidden]{display:none!important}
 .cfg-row.search-hit,.cfg-searchable.search-hit{outline:1px solid var(--fg-3);outline-offset:2px;border-radius:var(--r-control)}
 
+/* —— 设置 › 能力与平台（v2 §4.8 / M3）：9 行矩阵 + 平台限制 —— */
+.cap-table{width:100%;border-collapse:collapse;margin-top:var(--sp-2);font-size:var(--fs-caption);line-height:var(--lh-caption)}
+.cap-table th{text-align:left;font-weight:600;font-size:var(--fs-micro);color:var(--fg-2);padding:6px 8px;border-bottom:1px solid var(--border)}
+.cap-table td{padding:7px 8px;border-bottom:1px solid var(--border-weak);color:var(--fg-1);vertical-align:top}
+.cap-table tr.cap-row:hover td{background:var(--bg-2)}
+.cap-table td.cap-cell{width:56px;font-family:var(--mono)}
+.cap-table td.cap-note{color:var(--fg-2)}
+.cap-table .cap-yes{color:var(--ok);font-weight:700}
+.cap-table .cap-no{color:var(--fg-3)}
+#capLimits{margin-top:var(--sp-2);color:var(--fg-2)}
+
 /* —— 诊断 / 日志路径 —— */
 .diag-modal{width:min(560px,94vw)}
 .diag-row{display:flex;align-items:flex-start;gap:var(--sp-2);border-bottom:1px solid var(--border);padding:7px 0;font-size:var(--fs-caption)}
@@ -1465,6 +1476,7 @@ textarea.fld{resize:vertical}
       <button class="cfg-nav-btn" data-panel="runtime" data-group="runtime">⏱️ 运行与超时</button>
       <button class="cfg-nav-btn" data-panel="permissions" data-group="permission">🛡️ 权限与沙箱</button>
       <button class="cfg-nav-btn" data-panel="appearance" data-group="appearance">🎨 外观</button>
+      <button class="cfg-nav-btn" data-panel="capability" data-group="capability">📊 能力与平台</button>
       <button class="cfg-nav-btn" data-panel="workspace" data-group="workspace">📁 工作空间</button>
       <button class="cfg-nav-btn" data-panel="schedule" data-group="automation">⏰ 调度队列</button>
       <button class="cfg-nav-btn" data-panel="sync" data-group="sync">☁️ 云同步与协作</button>
@@ -1560,6 +1572,18 @@ textarea.fld{resize:vertical}
     <div class="cfg-row" data-kw="快捷键 keyboard shortcut ⌘K 命令面板"><label>快捷键</label>
       <div class="cfg-hint">⌘K / Ctrl+K 命令面板 · ⌘/ / Ctrl+/ 快捷键表 · Esc 分层关闭 / 停止本轮。答"实际实现了哪些"以快捷键表为准。</div>
     </div>
+      </section>
+    <section class="cfg-panel" data-panel="capability">
+    <h4 class="cfg-h4">能力与平台（DeepSeek 能力 × CLI / WebUI 可用性）</h4>
+    <div class="cfg-hint">数据来自单一真源 <code>src/web/capability-matrix.js</code>（渲染 / 搜索 / 测试同一份）；CLI 列的 ✓ 均有源码证据（测试逐条断言），WebUI 的 — 为前端未接线。</div>
+    <!-- 矩阵行（含表头）由 app.js 的 renderCapabilityMatrix() 从 CAPABILITY_ROWS 渲染；
+         每个数据行带 .cfg-searchable + data-kw，复用设置搜索（不匹配行由 applySettingsFilter 加 hidden）。 -->
+    <table class="cap-table" aria-label="能力与平台可用性矩阵">
+      <thead><tr id="capHeadRow"></tr></thead>
+      <tbody id="capBody"></tbody>
+    </table>
+    <!-- 平台限制：由 capability-matrix.js#platformLimits(process.platform 同源平台名) 生成，HTML 里不写死平台。 -->
+    <div id="capLimits" class="cfg-hint cfg-searchable" data-kw="平台 限制 沙箱 Linux 应用模式 API Key"></div>
       </section>
     <section class="cfg-panel" data-panel="schedule">
     <hr class="cfg-sep">

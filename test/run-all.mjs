@@ -128,6 +128,9 @@ const SUITES = [
   ['artifact-api', 'node', ['test/artifact-api.js']],
   // v0.11.2（UI v2 §13.3/§13.1）：预览/CSV/Markdown/XSS/keep 计算的纯函数层（零 DOM 直测）
   ['preview', 'node', ['test/preview.js']],
+  // UI v2 §4.8/§4.7（M3）：设置 ›「能力与平台」9 行矩阵单一真源（CLI 证据 readFileSync 复核 +
+  // WebUI 缺口弱断言 + 平台限制随 process.platform 变化）与空态轻量化 DOM 守卫（零 DOM 直测）
+  ['capability-matrix', 'node', ['test/capability-matrix.js']],
   ['turn-outcome', 'node', ['test/turn-outcome.js']],
   ['model-discovery-parallel', 'node', ['test/model-discovery-parallel.js']],
   ['sse-backpressure', 'node', ['test/sse-backpressure.js']],

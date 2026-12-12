@@ -95,7 +95,7 @@ MingDao 是一个「模型循环 + 工具 + 权限」内核，纯 Node.js ≥ 18
 - `net-policy.js` —— 出网白名单策略：纯函数，不碰 IO、不改全局状态，便于单测与文档化 —— 命中哪条规则、拦还是放，判定只此一份。
 - `net-guard.js` —— 出网闸门：在 `globalThis.fetch` 收口做出口判定 + 记账，`guardEgress()` 供 `node:http(s)` 路径（safe-fetch、sync 的 rawRequest）复用 —— **默认不安装**（未配置 `config.net` 时完全不介入）；只覆盖内核自己发起的请求，不代表整机不出网。
 
-### 2.4 会话 / 记忆 / 任务（11）
+### 2.4 会话 / 记忆 / 任务（12）
 
 - `session.js` —— 会话持久化：`<home>/sessions/<时间戳>-<随机>.jsonl` 每轮追加，`--continue` 载入最近一次，`--resume` 打开选择器 —— 会话文件是消息结构的唯一权威，检查点等旁挂状态另存侧车文件。
 - `session-events.js` —— 会话事件日志（v0.7.0 §1.1 切片 A / B2-a）：`<session>.events.ndjson` 追加 13 类事件 `{seq,time,type,data}`（session/turn/step/tool/message/usage/compact/messages.replace/interrupt/checkpoint）—— **seq 是唯一关联键**：跨进程短临界区锁内「读尾行 last+1」、单次 append 后回读校验（单条事件超过尾窗时回退整文件校验最后一行）；读侧跳过 torn 行/未知 type 并返回 `skipped`（可忽略性：旧读者遇到新类型只当它不存在）；`replayToMessages()` 是纯函数（`message.append` 提供消息本体、`compact`/`messages.replace` 重置基线、`interrupt` 延迟补 tool 占位），由事件流重放的消息数组必须与原消息数组逐字节等价；事件文件是**旁路**：`loadSession` 仅在事件源模式（v0.7.0 起默认）读它、对拍不一致即回退消息数组，`rewriteSession` 只在会话写盘成功后追加 `messages.replace`（写失败只 warn，不改变重写结果），`cfg.eventLog=false` 或 `MINGDAO_EVENT_LOG=0` 可整体回滚；切片 B1 起新增两个纯函数供传输层使用——`readAfter(eventFile, afterSeq)` 只读游标读取（`seq > after`，返回 `{ok,events,lastSeq,skipped}`，文件不存在按空窗口）与 `continuityOf(seqs)` 连续性自检（`{ok,gaps:[{after,before}]}`，seq 必须从 1 起逐条 +1）——仅 `GET /api/events?file=&after=` 与 `GET /api/session` 的 `lastEventSeq` 读事件文件，SSE 帧/UI 仍不读。
@@ -122,7 +122,7 @@ MingDao 是一个「模型循环 + 工具 + 权限」内核，纯 Node.js ≥ 18
 - `sync.js` —— 云同步客户端：会话 JSONL 跨设备同步，配置在 `config.json` 的 `sync`（无秘密），凭证在 `credentials.json` 的 `sync`（600）—— 冲突规则绝不丢数据：push 前先把远端备份为 `.server-<时间戳>.jsonl`，pull 时本地不动、远端写 `.remote-<时间戳>.jsonl`；`auto` 静默推送失败不影响对话。
 - `sync-server.js` —— 云同步服务端（零依赖 `node:http/https`）：账号 + 设备 token + 会话存储，数据布局 `<DATA_DIR>/users.json`、`devices.json`、`data/<用户名>/sessions/` —— 密码存 `sha256(salt:password)`，设备 token 只存哈希；注册开关 `open` / `invite` / `closed`。
 
-### 2.7 Web 层（16）
+### 2.7 Web 层（21）
 
 - `web/server.js` —— WebUI 服务器：零依赖 `node:http` + SSE，复用 `createAgent` + `createPermission` + `createWebIO` —— 非回环绑定强制访问令牌（参数/配置/本次随机生成，`timingSafeEqual` 比对）；Host 白名单防 DNS rebinding；同一会话并发回合由进程级 `busySessions` 串行化；SSE 每帧带**按 task 从 1 起**的单调 `streamSeq` 与 `id:` 行（心跳 progress 同样带），供客户端跳号检测/断线续订；**双游标**：`streamSeq`（每 task，漏帧检测）与事件日志 seq（每会话跨轮，`lastEventSeq` / `/api/events?after=`）互不推导；帧上既有的 `seq` 是工具卡片配对号（toolStart↔tool 同号），不属于这两套游标。
 - `web/auth.js`（v0.7.0 §1.5）—— WebUI 访问控制的**纯函数层**（从 `server.js` 逐字切出）：`resolveWebToken`（参数 > 配置 > 非回环随机生成）、`extractRequestToken`（`?token=` > `X-MingDao-Token` > `Authorization: Bearer`）、`resolveAuthDecision`（放行/拒绝 + `via` 通道）、`tokenEquals`（`timingSafeEqual`，长度不等直接 false）、`isTrustedHost`（Host 白名单防 DNS rebinding）、`authStartupNotice`（启动文案）—— **不读全局、不写 `res`**；401/403 仍由 `routes/api.js` 唯一写入。
@@ -144,6 +144,7 @@ MingDao 是一个「模型循环 + 工具 + 权限」内核，纯 Node.js ≥ 18
 - `web/viewmodel.js`（v0.7.0 §1.2）—— 前端的**纯计算层**：`sideNavLayout`（三档断点下的左栏形态）、`errCardParts`（错误卡文案分解）、`runStripView`（状态条六字段）、`traceRoundView`（轨迹一轮的视图模型）以及它们依赖的格式化助手。**不读 DOM、不读全局**，因此可以被 node 直测；`app.js` 只负责把结果渲染到 DOM。
   为什么抽出来：此前 `app.js` 3252 行、可执行覆盖 0%，只靠源码正则守卫——UI 改动的"绿"等于"文本没变"。
 - `web/preview.js`（v0.11.2，UI v2 §13.3/§13.1）—— 交付物预览与「编辑重发」的**纯计算层**：`artifactKindOf`/`extOf`/`artifactMime`（类型判定与服务端 `/api/artifact` 共用同一份扩展名表，`.svg` 归文本）、`csvPreview`（引号/逗号/换行/CRLF/BOM）、`markdownMini`（**先转义再转换**，标题/列表/粗体/行内代码/代码块/表格/链接，XSS 安全）、`previewLines`/`codeLines`（200 行截断与行号数据）、`truncateKeepFor`（UI 用户消息次序 → 会话 messages 下标 = truncate 的 keep）、`artifactRowView`/`fmtBytes`/`fmtArtifactTime`（列表行）。**不读 DOM、不读全局、不 import util.js**（util.js 依赖 document，且被 tsconfig.full 排除），因此可被 node 直测、也可被服务端 import。
+- `web/capability-matrix.js`（v0.11.2，UI v2 §4.8 / M3）—— 设置 ›「能力与平台」9 行矩阵的**单一真源**：`CAPABILITY_ROWS`（能力 / CLI / WebUI / 说明 + `evidence` 源码证据）/ `CAPABILITY_COLUMNS` / `cellMark` / `rowSearchText`（设置搜索的 `data-kw`）/ `platformLimits`（平台限制文案，随平台名变化、模块内不写死平台）/ `currentPlatform`（node 取 `process.platform`，浏览器无 `process` 时按 UA 归一到同名集合）。**不读 DOM**：`app.js#renderCapabilityMatrix` 只负责渲染；`test/capability-matrix.js` 用 `readFileSync` 断言每个 CLI ✓ 的参数/接线真实存在（矩阵不得变成宣传），WebUI — 只做弱断言（前端无该入口字面量）。
 - `web/util.js` / `web/app.js` —— 前端：`util.js` 是零状态工具（选择器/转义/Markdown/格式化），`app.js` 是页面主脚本（消息渲染与轨迹、设置面板、自绘气泡与模态框）—— 地址带 `?token=` 时记入 `sessionStorage` 并从地址栏移除，此后请求统一附加 `X-MingDao-Token`。
 
 ### 2.8 CLI 层（14）
@@ -185,8 +186,8 @@ MingDao 是一个「模型循环 + 工具 + 权限」内核，纯 Node.js ≥ 18
 - `help.js` —— 帮助文本的唯一来源：CLI 与 REPL 各用 `variant` 声明自己多出来的那几行 —— 两个入口的差异必须是显式的，不允许各存一份正文。
 - `index.js` —— 库公共 API：导出 `@stable`（minor 内向后兼容）与 `@experimental` 两组能力，契约与示例见 DEVELOPER.md。
 
-模块计数核对：7 + 8 + 13 + 11 + 4 + 2 + 16 + 13 + 19 = **93** 个条目（含合并条目；`find src -name '*.js' | wc -l` = **94**），其中 §2.7 的
-`web/util.js` / `web/app.js` 一条覆盖 2 个文件、`web/viewmodel.js` 与 `web/preview.js` 单列，故条目覆盖 **102** 个 `src/**/*.js`（每版本以 `find` 实测为准），
+模块计数核对：7 + 10 + 13 + 12 + 4 + 2 + 21 + 14 + 19 = **102** 个条目（含合并条目；`find src -name '*.js' | wc -l` = **103**），其中 §2.7 的
+`web/util.js` / `web/app.js` 一条覆盖 2 个文件、`web/viewmodel.js` / `web/preview.js` / `web/capability-matrix.js` 单列，故条目覆盖 **103** 个 `src/**/*.js`（每版本以 `find` 实测为准），
 与 `find src -name '*.js' | wc -l` 的结果一致。
 
 ## 3. 数据流：一次 `runTurn` 的关键路径

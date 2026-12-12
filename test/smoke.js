@@ -16620,8 +16620,8 @@ return { runStripView, permissionSourceLabel,
   // —— ⑦ 设置搜索过滤（不匹配项带 hidden）+ 分组数 ——
   {
     const groups = [...htmlSrc149.matchAll(/data-group="([a-z]+)"/g)].map((m) => m[1]);
-    assert.equal(groups.length, 10, `设置分组数应为 10（模型与端点/运行与超时/权限与沙箱/外观/工作空间/调度/同步/记忆/MCP/技能），实际：${groups.length}`);
-    for (const g of ['model', 'runtime', 'permission', 'appearance']) {
+    assert.equal(groups.length, 11, `设置分组数应为 11（模型与端点/运行与超时/权限与沙箱/外观/能力与平台/工作空间/调度/同步/记忆/MCP/技能），实际：${groups.length}`);
+    for (const g of ['model', 'runtime', 'permission', 'appearance', 'capability']) {
       assert.ok(groups.includes(g), `设置必须有「${g}」分组（按用户任务分组）`);
     }
     assert.ok(/id="cfgSearch"/.test(htmlSrc149), '设置顶部必须有搜索框');
@@ -19029,7 +19029,8 @@ return { traceRoundView, toolStepView, traceSummaryText, traceRoundData, mergeSu
     assert.deepEqual(paletteFilter163([{ label: '模型 A', group: '模型' }, { label: '设置', group: '设置' }], '模型').map((c) => c.label), ['模型 A'], '命令面板过滤必须仍可用');
     const buildPalette163 = new Function(fn163('buildPaletteCommands') + '\nreturn buildPaletteCommands;')();
     const settingCmds163 = buildPalette163({}, {}).filter((c) => c.group === '设置');
-    assert.equal(settingCmds163.length, 4, '设置入口（⌘K 的 4 个设置分组）必须仍可构建');
+    // v2 M3：设置项新增「能力与平台」，⌘K 设置组由 4 → 5（分组本身不变，不新增分组）。
+    assert.equal(settingCmds163.length, 5, '设置入口（⌘K 的 5 个设置分组，含能力与平台）必须仍可构建');
     const iStrip163 = html163.indexOf('id="runStrip"');
     assert.ok(iStrip163 >= 0, '（前置）运行条 #runStrip 必须仍在');
     const strip163 = html163.slice(iStrip163, html163.indexOf('</div>', iStrip163));

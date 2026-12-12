@@ -6,6 +6,9 @@ import { enqueueMessage, dequeueMessage, shouldDrainQueue, queueView, QUEUE_MAX,
 import { seqContinuity, resyncPlan, seqBanner } from './viewmodel.js';
 // UI v2 §13：交付物预览 / 编辑重发的纯计算层（类型判定 / CSV / Markdown 最小渲染 / 截断 / keep）
 import { absoluteArtifactPath, artifactKindOf, artifactRowView, baseName, codeLines, csvPreview, fmtBytes, markdownMini, previewLines, truncateKeepFor, UNDO_WINDOW_MS } from './preview.js';
+// UI v2 §4.8 / M3：设置 ›「能力与平台」矩阵的单一真源（9 行数据 + CLI 证据 + 平台限制文案）。
+// 与 test/capability-matrix.js 读同一份数据；本文件只负责把结果渲染到 DOM。
+import { CAPABILITY_COLUMNS, CAPABILITY_ROWS, cellMark, currentPlatform, platformLimitSearchText, platformLimits, rowSearchText } from './capability-matrix.js';
 
 // 访问令牌（P1-3）：地址带 ?token= 时记入 sessionStorage 并从地址栏移除（防截图/历史外泄），
 // 之后所有同源请求统一附加 X-MingDao-Token 头；无令牌时行为与旧版一致。
@@ -1557,7 +1560,7 @@ function buildPaletteCommands(src, act) {
   add('命令', '诊断与日志路径', { hint: '排障', keywords: 'diagnostics logs 日志 诊断', run: a.openDiagnostics });
   // 诚实边界：Web 端没有 /api/compact（只有 CLI 的 /compact）——没有就隐藏，不造新后端。
   if (s.compactAvailable) add('命令', '压缩上下文（/compact）', { hint: '压缩', keywords: 'compact 压缩 上下文', run: a.compact });
-  const settings = [['模型与端点', 'model'], ['运行与超时', 'runtime'], ['权限与沙箱', 'permissions'], ['外观', 'appearance']];
+  const settings = [['模型与端点', 'model'], ['运行与超时', 'runtime'], ['权限与沙箱', 'permissions'], ['外观', 'appearance'], ['能力与平台', 'capability']];
   for (const [label, panel] of settings) {
     add('设置', label, { hint: '打开设置', scope: '设置', keywords: 'settings 设置 ' + panel, run: () => a.openSettings && a.openSettings(panel) });
   }
@@ -2647,6 +2650,40 @@ $('#emptyState').addEventListener('click', (e) => {
 });
 input.addEventListener('input', () => renderEmptyState());
 
+// —— 设置 ›「能力与平台」：从 capability-matrix.js 的单一真源渲染 9 行矩阵 + 平台限制 ——
+// 行带 .cfg-searchable + data-kw，复用设置搜索（collectSettingRows / applySettingsFilter）。
+function renderCapabilityMatrix() {
+  const head = $('#capHeadRow'); const body = $('#capBody'); if (!head || !body) return;
+  head.textContent = '';
+  for (const col of CAPABILITY_COLUMNS) {
+    const th = document.createElement('th'); th.textContent = col; head.appendChild(th);
+  }
+  body.textContent = '';
+  for (const row of CAPABILITY_ROWS) {
+    const tr = document.createElement('tr');
+    tr.className = 'cfg-searchable cap-row';
+    tr.setAttribute('data-kw', rowSearchText(row));
+    const nameTd = document.createElement('td'); nameTd.textContent = row.name; tr.appendChild(nameTd);
+    for (const available of [row.cli, row.webui]) {
+      const td = document.createElement('td');
+      td.className = 'cap-cell ' + (available ? 'cap-yes' : 'cap-no');
+      td.textContent = cellMark(available);
+      td.setAttribute('aria-label', available ? '可用' : '未接入');
+      tr.appendChild(td);
+    }
+    const noteTd = document.createElement('td'); noteTd.className = 'cap-note'; noteTd.textContent = row.note; tr.appendChild(noteTd);
+    // CLI ✓ 的源码证据挂在 title 上，用户悬停即可核对（测试另做逐条断言）。
+    if (row.evidence && row.evidence.label) tr.setAttribute('title', row.evidence.label);
+    body.appendChild(tr);
+  }
+  const limits = platformLimits(currentPlatform());
+  const box = $('#capLimits');
+  if (box) {
+    box.textContent = limits.join(' · ');
+    box.setAttribute('data-kw', platformLimitSearchText(currentPlatform()));
+  }
+}
+
 // —— 设置搜索：输入即过滤字段（不匹配项带 hidden），命中项高亮 ——
 function collectSettingRows() {
   return [...document.querySelectorAll('#cfgModal .cfg-row, #cfgModal .cfg-hint, #cfgModal .cfg-searchable')].map((el) => ({ el, text: settingsRowSearchText(el) }));
@@ -3036,6 +3073,7 @@ async function init(){
     if(dj.text){ input.value=dj.text; input.style.height=Math.min(input.scrollHeight,200)+'px'; input.focus(); }
   }catch(e){}
   renderSessionSettings();
+  renderCapabilityMatrix();
   renderEmptyState();
   renderRunPanel();
   renderTracePanels();
