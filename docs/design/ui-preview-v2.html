@@ -430,11 +430,11 @@ summary::marker{content:""}
 }
 .conv{
   max-width:860px;margin:0 auto;
-  padding:var(--sp-3) var(--sp-6) var(--sp-2);
+  padding:var(--sp-3) var(--sp-6) 0;
 }
 
 /* 消息 · §4.3 */
-.msg--user{display:flex;justify-content:flex-end;margin:0 0 var(--sp-3)}
+.msg--user{display:flex;justify-content:flex-end;margin:0 0 var(--sp-2)}
 .bubble{
   max-width:80%;
   padding:var(--sp-2) var(--sp-3);
@@ -447,7 +447,7 @@ summary::marker{content:""}
 .msg--ai{display:flex;flex-direction:column;min-width:0}
 
 .p{
-  margin:0 0 var(--sp-3);
+  margin:0 0 var(--sp-2);
   font-size:var(--fs-body);line-height:var(--lh-body);
   color:var(--fg-1);
 }
@@ -459,12 +459,12 @@ summary::marker{content:""}
   color:var(--fg-1);
 }
 .h3{
-  margin:var(--sp-3) 0 var(--sp-2);
+  margin:var(--sp-2) 0 var(--sp-2);
   font-size:var(--fs-title);line-height:var(--lh-title);
   font-weight:600;color:var(--fg-1);letter-spacing:-.01em;
 }
 .list{
-  margin:0 0 var(--sp-3);padding-left:var(--sp-5);
+  margin:0 0 var(--sp-2);padding-left:var(--sp-5);
   font-size:var(--fs-body);line-height:var(--lh-body);color:var(--fg-1);
 }
 .list li{margin:0 0 var(--sp-1)}
@@ -1026,6 +1026,226 @@ summary::marker{content:""}
 .d-note .i--sm{color:var(--warn);margin-top:1px}
 
 /* ==========================================================================
+   9b. §13 三项交互增强：消息操作 / 右键菜单 / 交付物
+   ========================================================================== */
+
+/* ---- 13.1 用户消息 hover 工具条（浮层，不占常驻空间） ---- */
+.msg--user{position:relative}
+.msg-tools{
+  position:absolute;right:0;top:-30px;
+  display:flex;align-items:center;gap:var(--sp-1);
+  opacity:0;transform:translateY(2px);
+  transition:opacity var(--dur-1) var(--ease),transform var(--dur-1) var(--ease);
+}
+.msg--user.is-hover .msg-tools,
+.msg--user:focus-within .msg-tools{opacity:1;transform:none}
+.msg-tool{
+  display:inline-flex;align-items:center;gap:var(--sp-1);
+  height:28px;padding:0 var(--sp-2);
+  background:var(--bg-2);
+  border:1px solid var(--line-1);border-radius:var(--r-1);
+  box-shadow:var(--e1);
+  color:var(--fg-2);font-size:var(--fs-caption);line-height:var(--lh-caption);
+  transition:background var(--dur-1) var(--ease),color var(--dur-1) var(--ease),border-color var(--dur-1) var(--ease);
+}
+.msg-tool:hover{background:var(--bg-3);color:var(--fg-1);border-color:var(--line-2)}
+.msg-tool .i--xs{color:var(--fg-2)}
+
+/* ---- 13.1 内联编辑态 ---- */
+.msg--user.is-editing{display:block}
+.editcard{
+  padding:var(--sp-3);
+  background:var(--bg-1);
+  border:1px solid var(--line-2);border-radius:var(--r-3);
+  display:flex;flex-direction:column;gap:var(--sp-2);
+}
+.edit-hint{
+  display:flex;align-items:flex-start;gap:var(--sp-1);
+  margin:0;
+  font-size:var(--fs-caption);line-height:var(--lh-caption);
+  color:var(--warn);
+}
+.edit-hint .i--sm{flex:none;margin-top:2px}
+.edit-hint b{font-weight:600}
+.edit-cmd{font-family:var(--mono);color:var(--warn)}
+.edit-input{
+  display:block;width:100%;min-height:74px;resize:none;
+  padding:var(--sp-2) var(--sp-3);
+  background:var(--bg-2);
+  border:1px solid var(--line-1);border-radius:var(--r-2);
+  color:var(--fg-1);font-family:var(--sans);
+  font-size:var(--fs-body);line-height:var(--lh-body);
+}
+.edit-acts{display:flex;align-items:center;gap:var(--sp-2)}
+.edit-acts .btn .kbd{background:var(--bg-1);color:var(--fg-2)}
+.edit-acts .btn--primary .kbd{background:var(--bg-2);color:var(--fg-2)}
+.removed-block{
+  display:flex;align-items:center;gap:var(--sp-2);
+  padding:var(--sp-2) var(--sp-3);
+  border:1px dashed var(--line-2);border-radius:var(--r-2);
+  color:var(--fg-2);font-size:var(--fs-caption);line-height:var(--lh-caption);
+}
+.removed-block .i--sm{color:var(--fg-2)}
+.removed-ghost{opacity:.45}
+.trow-like{
+  display:grid;grid-template-columns:8px 56px minmax(0,1fr) 48px;
+  align-items:center;gap:var(--sp-2);
+  height:28px;padding:0 var(--sp-3);
+  color:var(--fg-2);
+}
+.trow-like .dot{justify-self:center}
+
+/* ---- toast（撤销 / 成功） ---- */
+.toast-layer{position:absolute;left:0;right:0;display:flex;justify-content:center;z-index:3;pointer-events:none}
+.toast-layer--top{top:calc(56px + var(--sp-2));justify-content:flex-end;padding:0 var(--sp-4)}
+.toast-layer--corner{top:auto;bottom:var(--sp-5);justify-content:flex-end;padding:0 var(--sp-5)}
+.toast{
+  display:inline-flex;align-items:center;gap:var(--sp-2);
+  height:36px;padding:0 var(--sp-3);
+  background:var(--bg-2);
+  border:1px solid var(--line-1);border-radius:var(--r-2);
+  box-shadow:var(--e2);
+  color:var(--fg-1);font-size:var(--fs-caption);line-height:var(--lh-caption);
+  pointer-events:auto;
+}
+.toast .i--sm{color:var(--fg-2)}
+.toast-sep{color:var(--line-2)}
+.toast-timer{color:var(--fg-2);font-family:var(--mono);font-size:var(--fs-micro)}
+.undo{color:var(--fg-1);text-decoration:underline;text-underline-offset:2px;font-size:inherit}
+.undo:hover{color:var(--brand)}
+
+/* ---- 13.2 文本选中 + 右键菜单 ---- */
+.sel{background:color-mix(in srgb,var(--brand) 20%,transparent);border-radius:var(--r-1);color:var(--fg-1)}
+.ctx-menu{
+  display:none;position:absolute;z-index:4;
+  width:224px;padding:var(--sp-1);
+  background:var(--bg-1);
+  border:1px solid var(--line-2);border-radius:var(--r-2);
+  box-shadow:var(--e2);
+}
+.stage[data-variant="context-menu"] .ctx-menu{display:block}
+.menu-item{
+  display:flex;align-items:center;gap:var(--sp-2);width:100%;
+  height:32px;padding:0 var(--sp-2);
+  border-radius:var(--r-1);
+  color:var(--fg-1);font-size:var(--fs-body-s);text-align:left;
+}
+.menu-item:hover{background:var(--bg-3)}
+.menu-item .i--xs{color:var(--fg-2);flex:none}
+.menu-label{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.menu-key{font-family:var(--mono);font-size:var(--fs-micro);color:var(--fg-2);flex:none}
+.menu-item[disabled]{color:var(--fg-3);cursor:not-allowed}
+.menu-item[disabled] .i--xs,.menu-item[disabled] .menu-key{color:var(--fg-3)}
+.menu-sep{height:1px;background:var(--line-1);margin:var(--sp-1) var(--sp-2)}
+
+/* ---- 13.3 交付物列表 / ⋯ 菜单 ---- */
+.rp-link--deliv .rp-link-r .i--sm{transition:transform var(--dur-2) var(--ease)}
+.app--deliverables .rp-link--deliv .rp-link-r .i--sm{transform:rotate(90deg)}
+.rp-deliv{
+  display:none;flex-direction:column;gap:0;
+  margin:0 calc(var(--sp-2) * -1);
+  padding-left:var(--sp-1);
+}
+.app--deliverables .rp-deliv{display:flex}
+.deliv-row{
+  position:relative;
+  display:flex;align-items:center;gap:var(--sp-2);
+  padding:var(--sp-1) var(--sp-2);
+  border-radius:var(--r-1);
+}
+.deliv-row:hover,.deliv-row.is-hover{background:var(--bg-2)}
+.deliv-ico{
+  width:26px;height:26px;flex:none;
+  display:grid;place-items:center;
+  background:var(--bg-3);border-radius:var(--r-1);
+  color:var(--fg-2);
+}
+.deliv-main{flex:1;min-width:0;display:flex;flex-direction:column}
+.deliv-name{font-size:var(--fs-body-s);line-height:var(--lh-body-s);color:var(--fg-1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.deliv-meta{font-size:var(--fs-micro);line-height:var(--lh-micro);color:var(--fg-2);font-variant-numeric:tabular-nums}
+.deliv-acts{display:none;align-items:center;gap:var(--sp-1);flex:none}
+.deliv-row:hover .deliv-acts,.deliv-row.is-hover .deliv-acts{display:flex}
+.deliv-btn{
+  height:24px;padding:0 var(--sp-2);
+  display:inline-flex;align-items:center;gap:var(--sp-1);
+  background:var(--bg-2);
+  border:1px solid var(--line-1);border-radius:var(--r-1);
+  color:var(--fg-1);font-size:var(--fs-micro);
+}
+.deliv-btn:hover{background:var(--bg-3)}
+.deliv-btn--more{width:24px;padding:0;justify-content:center;font-size:var(--fs-body-s);color:var(--fg-2)}
+.deliv-menu{
+  position:absolute;right:var(--sp-2);top:calc(100% + var(--sp-1));z-index:5;
+  width:224px;padding:var(--sp-1);
+  background:var(--bg-1);
+  border:1px solid var(--line-2);border-radius:var(--r-2);
+  box-shadow:var(--e2);
+}
+.deliv-menu .menu-item .i--xs{color:var(--fg-2)}
+.deliv-menu .menu-item.is-active{background:var(--bg-3)}
+
+/* ---- 13.3 预览抽屉 720 ---- */
+.overlay--preview .scrim--conv{
+  position:absolute;left:256px;right:320px;top:56px;bottom:0;
+  background:var(--scrim);z-index:0;
+}
+.preview{
+  position:absolute;right:320px;top:56px;bottom:0;width:720px;z-index:1;
+  display:flex;flex-direction:column;
+  background:var(--bg-1);
+  border-left:1px solid var(--line-2);
+  border-radius:var(--r-4) 0 0 var(--r-4);
+  box-shadow:var(--e2);
+  overflow:hidden;
+}
+.preview-head{
+  flex:none;height:52px;display:flex;align-items:center;gap:var(--sp-2);
+  padding:0 var(--sp-4) 0 var(--sp-5);
+  border-bottom:1px solid var(--line-1);
+}
+.preview-head>.i{color:var(--fg-2)}
+.preview-name{font-size:var(--fs-body-s);font-weight:600;color:var(--fg-1);white-space:nowrap}
+.preview-meta{font-size:var(--fs-caption);color:var(--fg-2)}
+.preview-head .icon-btn{margin-left:auto}
+.preview-body{flex:1;min-height:0;overflow-y:auto;padding:var(--sp-5)}
+.md h1{font-size:var(--fs-display);line-height:var(--lh-display);font-weight:600;color:var(--fg-1);margin:0 0 var(--sp-1)}
+.md .md-meta{font-size:var(--fs-caption);line-height:var(--lh-caption);color:var(--fg-2);margin:0 0 var(--sp-4)}
+.md h2{font-size:var(--fs-title);line-height:var(--lh-title);font-weight:600;color:var(--fg-1);margin:var(--sp-4) 0 var(--sp-2)}
+.md p{font-size:var(--fs-body);line-height:var(--lh-body);color:var(--fg-1);margin:0 0 var(--sp-3)}
+.md .codeblock{margin:0 0 var(--sp-4)}
+.md-table{width:100%;margin:0 0 var(--sp-2);border-collapse:collapse}
+.md-table th{
+  text-align:left;font-weight:500;
+  font-size:var(--fs-caption);line-height:var(--lh-caption);color:var(--fg-2);
+  padding:var(--sp-1) var(--sp-2);
+  border-bottom:1px solid var(--line-2);
+}
+.md-table td{
+  font-size:var(--fs-caption);line-height:var(--lh-caption);color:var(--fg-1);
+  padding:var(--sp-2);
+  border-bottom:1px solid var(--line-1);
+  font-variant-numeric:tabular-nums;
+}
+.md-table td:first-child{color:var(--fg-2)}
+.preview-foot{
+  flex:none;height:56px;display:flex;align-items:center;gap:var(--sp-2);
+  padding:0 var(--sp-4);
+  border-top:1px solid var(--line-1);
+}
+.preview-foot .btn--primary{margin-left:auto}
+
+/* ---- 变体：这三屏不需要运行条 ---- */
+.app--msg-actions .runbar,
+.app--deliverables .runbar{display:none}
+.app--msg-actions .conv{
+  display:flex;flex-direction:column;justify-content:flex-end;
+  min-height:100%;
+  padding-top:var(--sp-5);
+  padding-bottom:var(--sp-3);
+}
+.app--msg-actions .conv>.msg--user{margin-bottom:var(--sp-3)}
+
+/* ==========================================================================
    10. 动效：呼吸只包在 no-preference 里；reduced-motion 下全部静止
    ========================================================================== */
 @media (prefers-reduced-motion: no-preference){
@@ -1411,13 +1631,61 @@ const pending = new Map();   <span class="cm">// 复用同一次在途刷新</sp
           </span>
           <span class="rp-link-r">0<svg class="i i--sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 3.8 10.4 8l-4.2 4.2"/></svg></span>
         </button>
-        <button class="rp-link" type="button">
+        <button class="rp-link rp-link--deliv" type="button">
           <span class="rp-link-l">
             <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2 13.8 5 8 7.8 2.2 5ZM2.2 8.2 8 11l5.8-2.8M2.2 11.2 8 14l5.8-2.8"/></svg>
             交付物
           </span>
           <span class="rp-link-r">2<svg class="i i--sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 3.8 10.4 8l-4.2 4.2"/></svg></span>
         </button>
+
+        <!-- 交付物展开列表（仅 08 屏显示） -->
+        <div class="rp-deliv" aria-label="交付物列表">
+          <div class="deliv-row is-hover">
+            <span class="deliv-ico" aria-hidden="true">
+              <svg class="i i--xs" viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4z"/><path d="M9 2.5v3h3"/></svg>
+            </span>
+            <span class="deliv-main">
+              <span class="deliv-name">登录超时排查报告.md</span>
+              <span class="deliv-meta">12.4 KB · 14:31</span>
+            </span>
+            <span class="deliv-acts">
+              <button class="deliv-btn" type="button">预览</button>
+              <button class="deliv-btn deliv-btn--more" type="button" aria-label="登录超时排查报告.md 的更多操作" aria-haspopup="menu">⋯</button>
+            </span>
+            <div class="deliv-menu" role="menu" aria-label="交付物操作">
+              <button class="menu-item" type="button" role="menuitem">
+                <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5h4l1.2 1.5h5.8v6.5h-11z"/></svg>
+                <span class="menu-label">打开所在文件夹</span>
+              </button>
+              <button class="menu-item is-active" type="button" role="menuitem">
+                <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.6" y="5.6" width="7.8" height="7.8" rx="1.8"/><path d="M10.4 5.6V4.4a1.8 1.8 0 0 0-1.8-1.8H4.4a1.8 1.8 0 0 0-1.8 1.8v4.2a1.8 1.8 0 0 0 1.8 1.8h1.2"/></svg>
+                <span class="menu-label">复制路径</span>
+              </button>
+              <button class="menu-item" type="button" role="menuitem">
+                <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.6v7.1M5.2 7l2.8 2.8L10.8 7M2.8 13.4h10.4"/></svg>
+                <span class="menu-label">另存为…</span>
+              </button>
+              <button class="menu-item" type="button" role="menuitem">
+                <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 3.5h4v4M13.5 3.5 8.2 8.8M6.2 4H3.5v8.5H12V9.8"/></svg>
+                <span class="menu-label">用默认应用打开</span>
+              </button>
+            </div>
+          </div>
+          <div class="deliv-row">
+            <span class="deliv-ico" aria-hidden="true">
+              <svg class="i i--xs" viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4z"/><path d="M9 2.5v3h3"/></svg>
+            </span>
+            <span class="deliv-main">
+              <span class="deliv-name">session-patch.diff</span>
+              <span class="deliv-meta">3.1 KB · 14:30</span>
+            </span>
+            <span class="deliv-acts">
+              <button class="deliv-btn" type="button">预览</button>
+              <button class="deliv-btn deliv-btn--more" type="button" aria-label="session-patch.diff 的更多操作" aria-haspopup="menu">⋯</button>
+            </span>
+          </div>
+        </div>
       </section>
 
       <section class="rp-sec" aria-label="会话配置">
@@ -1443,6 +1711,90 @@ const pending = new Map();   <span class="cm">// 复用同一次在途刷新</sp
         <kbd class="kbd">⌘/</kbd><span>查看全部快捷键</span>
       </div>
     </aside>
+  </div>
+</template>
+
+<!-- 06 屏的对话内容（用户消息 hover + 内联编辑 + 将被移除的内容） -->
+<template id="tpl-conv-msg-actions">
+  <div class="msg--user is-hover">
+    <div class="msg-tools" role="toolbar" aria-label="消息操作">
+      <button class="msg-tool" type="button">
+        <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.6" y="5.6" width="7.8" height="7.8" rx="1.8"/><path d="M10.4 5.6V4.4a1.8 1.8 0 0 0-1.8-1.8H4.4a1.8 1.8 0 0 0-1.8 1.8v4.2a1.8 1.8 0 0 0 1.8 1.8h1.2"/></svg>
+        复制
+      </button>
+      <button class="msg-tool" type="button">
+        <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M11.2 2.9l1.9 1.9-7.2 7.2-2.4.5.5-2.4z"/></svg>
+        编辑重发
+      </button>
+    </div>
+    <div class="bubble">把 refresh 的超时阈值改成 30s，并补一条回归用例。</div>
+  </div>
+
+  <div class="msg--ai">
+    <p class="p">已把 <code class="icode">REFRESH_TTL</code> 提到 30s，并在 <code class="icode">test/auth.test.js</code> 补了并发刷新用例。</p>
+    <div class="tools" aria-label="工具调用">
+      <details class="trow">
+        <summary>
+          <span class="dot dot--ok" aria-hidden="true"></span>
+          <span class="tool">read</span>
+          <span class="args">src/auth/refresh.js</span>
+          <span class="dur">0.6s</span>
+          <svg class="i i--sm chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 3.8 10.4 8l-4.2 4.2"/></svg>
+        </summary>
+      </details>
+      <details class="trow">
+        <summary>
+          <span class="dot dot--ok" aria-hidden="true"></span>
+          <span class="tool">bash</span>
+          <span class="args">npm test -- test/auth.test.js</span>
+          <span class="dur">3.4s</span>
+          <svg class="i i--sm chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.2 3.8 10.4 8l-4.2 4.2"/></svg>
+        </summary>
+      </details>
+    </div>
+  </div>
+
+  <div class="msg--user is-editing">
+    <div class="editcard" role="group" aria-label="编辑用户消息">
+      <p class="edit-hint">
+        <svg class="i i--sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.9 14 13H2Z"/><path d="M8 6.6v3M8 11.5v.01"/></svg>
+        <span>编辑后将<b>从这一条起</b>重跑；该条之后的对话与工具结果会被移除（已产生的文件改动不会回滚）。</span>
+      </p>
+      <div class="edit-field">
+        <textarea class="edit-input" rows="3" aria-label="编辑这条消息的内容">把 refresh 的超时阈值改成 30s，并补两条回归用例：并发刷新只触发一次、超时重试不再叠加。</textarea>
+      </div>
+      <div class="edit-acts">
+        <button class="btn btn--ghost btn--sm" type="button">取消<kbd class="kbd">Esc</kbd></button>
+        <button class="btn btn--primary btn--sm" type="button">重新发送<kbd class="kbd">⌘↵</kbd></button>
+      </div>
+    </div>
+  </div>
+
+  <div class="removed-block" aria-hidden="true">
+    <svg class="i i--sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.5-3.5M13.2 2.6v2.9h-2.9"/></svg>
+    <span>此后的 1 轮回复、3 个工具结果将被移除</span>
+  </div>
+
+  <div class="msg--ai removed-ghost" aria-hidden="true">
+    <p class="p">已补上 <code class="icode">test/auth.timeout.test.js</code>，并跑通了本地回归。</p>
+    <div class="tools">
+      <div class="trow">
+        <div class="trow-like">
+          <span class="dot dot--ok"></span>
+          <span class="tool">read</span>
+          <span class="args">test/auth.timeout.test.js</span>
+          <span class="dur">0.4s</span>
+        </div>
+      </div>
+      <div class="trow">
+        <div class="trow-like">
+          <span class="dot dot--ok"></span>
+          <span class="tool">bash</span>
+          <span class="args">npm test -- test/auth.timeout.test.js</span>
+          <span class="dur">2.8s</span>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -1657,6 +2009,130 @@ const pending = new Map();   <span class="cm">// 复用同一次在途刷新</sp
       </div>
     </div>
   </section>
+  <!-- 06 用户消息操作 -->
+  <section class="spec" id="ui-msg-actions" aria-labelledby="t-msg-actions">
+    <div class="spec-head">
+      <span class="idx">06</span>
+      <h2 id="t-msg-actions">用户消息操作 · 暗色</h2>
+      <span class="hint">hover 工具条（浮层）<span class="sep" aria-hidden="true">·</span>内联编辑<span class="sep" aria-hidden="true">·</span>撤销 toast</span>
+    </div>
+    <div class="stage" data-mount="dark" data-variant="msg-actions" aria-label="用户消息操作界面（1440×900）">
+      <div class="toast-layer toast-layer--corner">
+        <div class="toast" role="status">
+          <svg class="i i--sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.2 8.4 6.4 11.6 12.8 4.6"/></svg>
+          <span>已按新内容重发</span>
+          <span class="toast-sep" aria-hidden="true">·</span>
+          <button class="undo" type="button">撤销</button>
+          <span class="toast-timer">10s</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 07 右键菜单 -->
+  <section class="spec" id="ui-context-menu" aria-labelledby="t-context-menu">
+    <div class="spec-head">
+      <span class="idx">07</span>
+      <h2 id="t-context-menu">文本右键菜单 · 暗色</h2>
+      <span class="hint">选中文本 · 自定义上下文菜单 · 宽 224 / 行高 32</span>
+    </div>
+    <div class="stage" data-mount="dark" data-variant="context-menu" aria-label="文本选中与右键菜单界面（1440×900）">
+      <div class="ctx-menu" role="menu" aria-label="选中文本操作">
+        <button class="menu-item" type="button" role="menuitem">
+          <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.6" y="5.6" width="7.8" height="7.8" rx="1.8"/><path d="M10.4 5.6V4.4a1.8 1.8 0 0 0-1.8-1.8H4.4a1.8 1.8 0 0 0-1.8 1.8v4.2a1.8 1.8 0 0 0 1.8 1.8h1.2"/></svg>
+          <span class="menu-label">复制</span>
+          <span class="menu-key">⌘C</span>
+        </button>
+        <button class="menu-item" type="button" role="menuitem">
+          <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h5l3 3v8H4z"/><path d="M9 2.5v3h3"/></svg>
+          <span class="menu-label">复制为 Markdown</span>
+        </button>
+        <button class="menu-item" type="button" role="menuitem" disabled aria-disabled="true">
+          <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 5 2.8 8l2.7 3M10.5 5l2.7 3-2.7 3"/></svg>
+          <span class="menu-label">复制代码</span>
+          <span class="menu-key">仅代码块内可用</span>
+        </button>
+        <button class="menu-item" type="button" role="menuitem">
+          <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="2" stroke-dasharray="2 2"/><path d="M5.2 8.2 7 10l3.8-4"/></svg>
+          <span class="menu-label">全选</span>
+          <span class="menu-key">⌘A</span>
+        </button>
+        <div class="menu-sep" role="separator" aria-hidden="true"></div>
+        <button class="menu-item" type="button" role="menuitem">
+          <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7.2" cy="7.2" r="4.3"/><path d="M10.4 10.4 14 14"/></svg>
+          <span class="menu-label">搜索选中内容…</span>
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 08 交付物 -->
+  <section class="spec" id="ui-deliverables" aria-labelledby="t-deliverables">
+    <div class="spec-head">
+      <span class="idx">08</span>
+      <h2 id="t-deliverables">交付物 · 暗色</h2>
+      <span class="hint">右栏展开 + ⋯ 菜单<span class="sep" aria-hidden="true">·</span>720 预览抽屉<span class="sep" aria-hidden="true">·</span>成功 toast</span>
+    </div>
+    <div class="stage" data-mount="dark" data-variant="deliverables" aria-label="交付物预览界面（1440×900）">
+      <div class="overlay overlay--preview">
+        <div class="scrim scrim--conv" aria-hidden="true"></div>
+        <div class="preview" role="dialog" aria-modal="true" aria-label="预览 登录超时排查报告.md">
+          <header class="preview-head">
+            <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5h5l3 3v8H4z"/><path d="M9 2.5v3h3"/></svg>
+            <span class="preview-name">登录超时排查报告.md</span>
+            <span class="preview-meta">Markdown · 12.4 KB</span>
+            <button class="icon-btn" type="button" aria-label="关闭预览">
+              <svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+            </button>
+          </header>
+          <div class="preview-body md">
+            <h1>登录超时排查报告</h1>
+            <p class="md-meta">生成于 14:31 · 4 个来源 · 只读预览</p>
+            <p>登录接口的 5s 超时来自 <code class="icode">refreshSession</code> 的串行等待：网关超时 25s，客户端阈值只有 5s，失败重试又叠加了一次请求，最终在登录页表现为 10s 以上的白屏。</p>
+            <h2>时间线</h2>
+            <p>14:28 首次复现，14:30 定位到 TTL 常量，14:31 生成修复建议与回归用例；共读取 3 个文件、执行 2 条命令。</p>
+            <div class="codeblock">
+              <div class="code-head">
+                <span class="lang">js</span>
+                <span class="file">src/auth/refresh.js:14</span>
+                <button class="code-copy" type="button">复制</button>
+              </div>
+<pre><span class="cm">// 与网关 25s 超时对齐，留 5s 余量</span>
+const REFRESH_TTL = 30_000;
+const pending = new Map();   <span class="cm">// 复用同一次在途刷新</span></pre>
+            </div>
+            <h2>参数对比</h2>
+            <table class="md-table">
+              <thead>
+                <tr><th>参数</th><th>旧值</th><th>新值</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>REFRESH_TTL</td><td>5_000 ms</td><td>30_000 ms</td></tr>
+                <tr><td>重试策略</td><td>串行重试</td><td>共用在途请求</td></tr>
+                <tr><td>登录页白屏</td><td>10s+</td><td>≤ 1.2s</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <footer class="preview-foot">
+            <button class="btn btn--sm" type="button">打开所在文件夹</button>
+            <button class="btn btn--sm" type="button">复制路径</button>
+            <button class="btn btn--sm" type="button">另存为…</button>
+            <button class="btn btn--sm btn--primary" type="button">
+              用默认应用打开
+              <svg class="i i--xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 3.5h4v4M13.5 3.5 8.2 8.8M6.2 4H3.5v8.5H12V9.8"/></svg>
+            </button>
+          </footer>
+        </div>
+      </div>
+      <div class="toast-layer toast-layer--top">
+        <div class="toast" role="status">
+          <svg class="i i--sm" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.2 8.4 6.4 11.6 12.8 4.6"/></svg>
+          <span>已复制路径</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
 </main>
 
 <script>
@@ -1684,7 +2160,40 @@ const pending = new Map();   <span class="cm">// 复用同一次在途刷新</sp
       var ren = app.querySelector('.conv-title .icon-btn');
       if (ren) ren.hidden = true;
     }
+    if (variant === 'msg-actions') {
+      var conv = app.querySelector('.conv');
+      var tplConv = document.getElementById('tpl-conv-msg-actions');
+      if (conv && tplConv) conv.replaceChildren(tplConv.content.cloneNode(true));
+      var rpStage = app.querySelector('.rp-stage');
+      if (rpStage) {
+        var spans = rpStage.querySelectorAll('span');
+        if (spans.length > 1) {
+          spans[0].className = 'dot';
+          spans[1].textContent = '等待发送';
+        }
+      }
+    }
+    if (variant === 'context-menu') {
+      var para = app.querySelector('.conv .p');
+      if (para) {
+        var target = 'TTL 只有 5s，重试又叠了一次。';
+        if (para.innerHTML.indexOf(target) !== -1) {
+          para.innerHTML = para.innerHTML.replace(target, '<mark class="sel">' + target + '</mark>');
+        }
+      }
+    }
     stage.insertBefore(app, stage.firstChild);
+    if (variant === 'context-menu') {
+      var mark = app.querySelector('.sel');
+      var menu = stage.querySelector('.ctx-menu');
+      if (mark && menu) {
+        var sr = stage.getBoundingClientRect();
+        var mr = mark.getBoundingClientRect();
+        var left = Math.min(Math.round(mr.left - sr.left + 32), 1440 - 224 - 24);
+        menu.style.left = left + 'px';
+        menu.style.top = Math.round(mr.bottom - sr.top + 6) + 'px';
+      }
+    }
   }
   function jump() {
     if (!location.hash) return;
