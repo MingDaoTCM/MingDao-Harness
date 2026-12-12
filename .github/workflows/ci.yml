@@ -1052,6 +1052,78 @@ jobs:
             echo "::error title=app-mode-roundtrip 失败（${{ runner.os }} / node ${{ matrix.node }})::$msg"
           fi
           exit $code
+      # ── v0.12.0（UI v2）：补齐 run-all 里此前不在任何 workflow 的 5 个新套件 ──
+      # 为什么：run-all 是本地/发版口径。只进 run-all 而 CI 不跑，等于「号称全量、实际漏 5 套」——
+      # v0.11.0（7 套）与 v0.11.1（3 套）都因为同一个缺口被审计点过，这次新套件从进
+      # run-all 的那一刻起就一起进 CI，不重犯。全部挂**非 macOS 腿**（Linux ×3 + Windows，
+      # 与 app-mode / app-mode-roundtrip 同一口径）：五个套件都离线（临时目录 / 回环 HTTP），
+      # 不依赖 electron、不需要图形环境；符号链接用例经 `_link-support.js` 探测，
+      # Windows 非管理员上显式打印「跳过」而不是误红。失败用注解暴露断言原文。
+      - name: 交付物预览纯函数层（v0.12.0 UI v2 §13.1/§13.3：类型/MIME/CSV/Markdown 转义/截断/keep 计算）
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          set +e
+          node test/preview.js > /tmp/t.out 2>&1; code=$?
+          cat /tmp/t.out
+          if [ $code -ne 0 ]; then
+            msg=$(grep -A6 -m1 -E 'AssertionError|Error:|✗' /tmp/t.out | tr '\n' ' ' | tr -s ' ' | cut -c1-700)
+            [ -n "$msg" ] || msg=$(tail -c 500 /tmp/t.out | tr '\n' ' ')
+            echo "::error title=preview 失败（${{ runner.os }} / node ${{ matrix.node }})::$msg"
+          fi
+          exit $code
+      - name: 交付物只读预览端点（v0.12.0 UI v2 §13.3：GET /api/artifact 围栏/截断/raw 头/错误不回显路径）
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          set +e
+          node test/artifact-api.js > /tmp/t.out 2>&1; code=$?
+          cat /tmp/t.out
+          if [ $code -ne 0 ]; then
+            msg=$(grep -A6 -m1 -E 'AssertionError|Error:|✗' /tmp/t.out | tr '\n' ' ' | tr -s ' ' | cut -c1-700)
+            [ -n "$msg" ] || msg=$(tail -c 500 /tmp/t.out | tr '\n' ' ')
+            echo "::error title=artifact-api 失败（${{ runner.os }} / node ${{ matrix.node }})::$msg"
+          fi
+          exit $code
+      - name: 能力与平台矩阵（v0.12.0 UI v2 §4.7/§4.8：单一真源 + CLI 列源码证据 + 空态结构）
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          set +e
+          node test/capability-matrix.js > /tmp/t.out 2>&1; code=$?
+          cat /tmp/t.out
+          if [ $code -ne 0 ]; then
+            msg=$(grep -A6 -m1 -E 'AssertionError|Error:|✗' /tmp/t.out | tr '\n' ' ' | tr -s ' ' | cut -c1-700)
+            [ -n "$msg" ] || msg=$(tail -c 500 /tmp/t.out | tr '\n' ' ')
+            echo "::error title=capability-matrix 失败（${{ runner.os }} / node ${{ matrix.node }})::$msg"
+          fi
+          exit $code
+      - name: 编辑重发原子截断（v0.12.0 UI v2 §13.1：truncate/restore 契约 + 事件对拍 + 并发串行）
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          set +e
+          node test/session-truncate.js > /tmp/t.out 2>&1; code=$?
+          cat /tmp/t.out
+          if [ $code -ne 0 ]; then
+            msg=$(grep -A6 -m1 -E 'AssertionError|Error:|✗' /tmp/t.out | tr '\n' ' ' | tr -s ' ' | cut -c1-700)
+            [ -n "$msg" ] || msg=$(tail -c 500 /tmp/t.out | tr '\n' ' ')
+            echo "::error title=session-truncate 失败（${{ runner.os }} / node ${{ matrix.node }})::$msg"
+          fi
+          exit $code
+      - name: 桌面交付物文件操作（v0.12.0 UI v2 §13.3：resolveInside 拒绝矩阵 + 主进程接线顺序 + preload 暴露面）
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          set +e
+          node test/desktop-file-actions.js > /tmp/t.out 2>&1; code=$?
+          cat /tmp/t.out
+          if [ $code -ne 0 ]; then
+            msg=$(grep -A6 -m1 -E 'AssertionError|Error:|✗' /tmp/t.out | tr '\n' ' ' | tr -s ' ' | cut -c1-700)
+            [ -n "$msg" ] || msg=$(tail -c 500 /tmp/t.out | tr '\n' ' ')
+            echo "::error title=desktop-file-actions 失败（${{ runner.os }} / node ${{ matrix.node }})::$msg"
+          fi
+          exit $code
       - name: 文档守卫（链接 / 命令表 / kind / 模型 id / 架构覆盖 / API 表 / 变异总数）
         # v0.6.8（文档审计 §7.7）：把"文档与代码不一致"变成 CI 红——此前全靠人肉复查，
         # 结果 ARCHITECTURE 停在 v0.1.x、PACK-API 列了未实现的 kind、README 的 CI 矩阵与模型 id 过时。
