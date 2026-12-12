@@ -984,6 +984,99 @@ textarea.fld{resize:vertical}
 .u-end{margin-left:auto}
 .u-empty-lg{padding:10px}
 .u-offscreen{position:fixed;left:-9999px}
+
+/* ============================================================================
+   UI v2 §13 三项交互：交付物预览（13.3）/ 消息复制与编辑重发（13.1）/ 右键菜单（13.2）
+   —— 只引用上面的令牌，不写裸色值/字号/圆角/栅格。
+   ============================================================================ */
+
+/* —— 13.3 右栏「交付物」列表 —— */
+.dv-list{display:flex;flex-direction:column;gap:2px;max-height:200px;overflow-y:auto}
+.dv-row{display:flex;align-items:center;gap:var(--sp-2);padding:var(--sp-1) var(--sp-2);border-radius:var(--r-control);position:relative}
+.dv-row:hover{background:var(--bg-3)}
+.dv-ico{flex:none;width:18px;text-align:center;font-size:var(--fs-body-s)}
+.dv-main{display:flex;flex-direction:column;min-width:0;flex:1}
+.dv-name{color:var(--fg-1);font-size:var(--fs-body-s);line-height:var(--lh-body-s);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dv-meta{color:var(--fg-3);font-size:var(--fs-micro);line-height:var(--lh-micro);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* hover 才出现的行内操作（Linear 式密度：不占常驻空间） */
+.dv-acts{display:none;gap:var(--sp-1);flex:none}
+.dv-row:hover .dv-acts,.dv-row:focus-within .dv-acts{display:flex}
+.dv-btn{height:22px;padding:0 var(--sp-2);font-size:var(--fs-micro);line-height:var(--lh-micro);background:var(--bg-2);color:var(--fg-2);border:1px solid var(--border);border-radius:var(--r-chip);cursor:pointer}
+.dv-btn:hover{color:var(--fg-1);background:var(--bg-3)}
+.dv-empty{color:var(--fg-3);font-size:var(--fs-caption);line-height:var(--lh-caption);padding:var(--sp-1) 2px}
+
+/* —— 13.3 预览抽屉：720 宽右侧覆盖、r-panel 左圆角、浮起阴影 —— */
+#pvMask{position:fixed;inset:0;background:var(--scrim);z-index:70}
+#pvDrawer{position:fixed;top:0;right:0;bottom:0;width:min(720px,100vw);display:flex;flex-direction:column;background:var(--bg-1);border-left:1px solid var(--border);border-radius:var(--r-panel) 0 0 var(--r-panel);box-shadow:var(--shadow-pop);z-index:71;transform:translateX(12px);opacity:0;transition:transform var(--dur-4) var(--ease),opacity var(--dur-4) var(--ease)}
+#pvDrawer.on{transform:translateX(0);opacity:1}
+#pvHead{display:flex;align-items:center;gap:var(--sp-2);padding:var(--sp-3) var(--sp-4);border-bottom:1px solid var(--border);flex:none}
+#pvTitle{font-size:var(--fs-title);line-height:var(--lh-title);font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#pvMeta{font-size:var(--fs-micro);color:var(--fg-3);white-space:nowrap}
+#pvMode{margin-left:auto;display:flex;gap:var(--sp-1)}
+#pvMode button{height:24px;padding:0 var(--sp-2);font-size:var(--fs-micro);border:1px solid var(--border);border-radius:var(--r-chip);background:var(--bg-2);color:var(--fg-2);cursor:pointer}
+#pvMode button.on{background:var(--ctl-selected-bg);color:var(--ctl-selected-fg);border-color:transparent}
+#pvClose{height:28px;padding:0 var(--sp-2);font-size:var(--fs-caption);background:none;border:1px solid var(--border);border-radius:var(--r-control);color:var(--fg-2);cursor:pointer}
+#pvClose:hover{color:var(--fg-1);background:var(--bg-3)}
+#pvBody{flex:1;min-height:0;overflow:auto;padding:var(--sp-4)}
+#pvFoot{flex:none;display:flex;align-items:center;gap:var(--sp-2);padding:var(--sp-2) var(--sp-4);border-top:1px solid var(--border);background:var(--bg-1)}
+#pvFoot .pv-foot-grow{flex:1}
+#pvFoot button{height:28px;padding:0 var(--sp-3);font-size:var(--fs-caption);background:var(--bg-2);color:var(--fg-1);border:1px solid var(--border);border-radius:var(--r-control);cursor:pointer}
+#pvFoot button:hover{background:var(--bg-3)}
+#pvFoot button.pv-primary{border-color:var(--line-brand);color:var(--brand)}
+.pv-loading{color:var(--fg-2);font-size:var(--fs-body-s);padding:var(--sp-4) 0;text-align:center}
+.pv-note{color:var(--fg-2);font-size:var(--fs-body-s);line-height:var(--lh-body);padding:var(--sp-3) 0}
+.pv-note b{color:var(--fg-1)}
+/* Markdown 预览（结构与消息内 renderMarkdown 同口径，但表格/行号由 preview.js 产出） */
+.pv-md h1,.pv-md h2,.pv-md h3,.pv-md h4{margin:var(--sp-4) 0 var(--sp-2);line-height:1.35;color:var(--fg-1)}
+.pv-md h1{font-size:var(--fs-display);line-height:var(--lh-display)}
+.pv-md h2{font-size:var(--fs-title);line-height:var(--lh-title)}
+.pv-md h3{font-size:var(--fs-body)}
+.pv-md h4{font-size:var(--fs-body-s)}
+.pv-md p{margin:0 0 var(--sp-3);line-height:var(--lh-body)}
+.pv-md ul{margin:0 0 var(--sp-3);padding-left:var(--sp-5)}
+.pv-md li{margin:2px 0;line-height:var(--lh-body)}
+.pv-md blockquote{margin:0 0 var(--sp-3);padding:var(--sp-2) var(--sp-3);border-left:3px solid var(--line-brand);color:var(--fg-2);background:var(--bg-2);border-radius:0 var(--r-chip) var(--r-chip) 0}
+.pv-md code{font-family:var(--mono);font-size:var(--fs-caption);background:var(--bg-3);border:1px solid var(--border);border-radius:var(--r-chip);padding:0 4px}
+.pv-md pre.md-pre{margin:0 0 var(--sp-3);background:var(--bg-0);border:1px solid var(--border);border-radius:var(--r-card);padding:var(--sp-2) var(--sp-3);overflow-x:auto}
+.pv-md pre.md-pre code{background:none;border:none;padding:0;display:block;font-size:var(--fs-caption);line-height:var(--lh-caption);white-space:pre}
+.pv-md pre.md-pre .md-line{display:block;min-height:var(--lh-caption)}
+.pv-md hr{border:none;border-top:1px solid var(--border);margin:var(--sp-3) 0}
+.pv-md a{color:var(--brand);text-decoration:none}
+.pv-md a:hover{text-decoration:underline}
+.md-table-wrap{overflow:auto;margin:0 0 var(--sp-3)}
+.pv-md table.md-table,.pv-table{border-collapse:collapse;width:100%;font-size:var(--fs-body-s)}
+.pv-md table.md-table th,.pv-md table.md-table td,.pv-table th,.pv-table td{border:1px solid var(--border);padding:var(--sp-1) var(--sp-2);text-align:left;white-space:nowrap;max-width:320px;overflow:hidden;text-overflow:ellipsis}
+.pv-md table.md-table th,.pv-table th{position:sticky;top:0;background:var(--bg-2);color:var(--fg-2);font-weight:600;z-index:1}
+.pv-table tbody tr:hover{background:var(--bg-2)}
+.pv-csv-wrap{max-height:calc(100vh - 220px);overflow:auto;border:1px solid var(--border);border-radius:var(--r-card)}
+.pv-csv-note{margin-top:var(--sp-2);color:var(--fg-3);font-size:var(--fs-caption)}
+/* 代码预览：行号 + 语法高亮（highlight() 在 DOM 层做） */
+.pv-code{border:1px solid var(--border);border-radius:var(--r-card);background:var(--bg-0);overflow:auto;max-height:calc(100vh - 220px);font-family:var(--mono);font-size:var(--fs-caption);line-height:var(--lh-caption)}
+.pv-line{display:flex;min-height:var(--lh-caption)}
+.pv-line:hover{background:var(--bg-2)}
+.pv-ln{flex:none;width:44px;padding-right:var(--sp-2);text-align:right;color:var(--fg-3);user-select:none;border-right:1px solid var(--border-weak)}
+.pv-code-txt{padding-left:var(--sp-2);white-space:pre;flex:1;min-width:0}
+.pv-img-wrap{display:flex;align-items:center;justify-content:center;min-height:240px;height:100%}
+.pv-img-wrap img{max-width:100%;max-height:calc(100vh - 240px);object-fit:contain;border-radius:var(--r-card);border:1px solid var(--border);background:var(--bg-0)}
+.pv-fallback{padding:var(--sp-3);border:1px dashed var(--border);border-radius:var(--r-card);color:var(--fg-2);font-size:var(--fs-caption);line-height:var(--lh-caption)}
+.pv-fallback .pv-fallback-row{display:flex;gap:var(--sp-2);align-items:center;margin-top:var(--sp-2)}
+/* 文本预览里 200 行截断的提示条 */
+.pv-trunc{color:var(--warn);font-size:var(--fs-caption);margin-bottom:var(--sp-2)}
+
+/* ⋯ 行内菜单（交付物行）复用同一套视觉，但宽度自适应 */
+#popMenu{position:fixed;min-width:168px;z-index:90;padding:var(--sp-1);background:var(--bg-2);border:1px solid var(--border);border-radius:var(--r-control);box-shadow:var(--shadow-pop)}
+#popMenu .cm-item{display:flex;align-items:center;height:30px;padding:0 var(--sp-2);border-radius:var(--r-chip);color:var(--fg-1);font-size:var(--fs-body-s);cursor:pointer;white-space:nowrap}
+#popMenu .cm-item:hover{background:var(--bg-3)}
+#popMenu .cm-item[aria-disabled="true"]{color:var(--fg-3);cursor:not-allowed;background:none}
+#popMenu .cm-sep{height:1px;margin:var(--sp-1);background:var(--border-weak)}
+
+/* —— toast（所有交付物动作与撤销都必须"说话"） —— */
+#toastHost{position:fixed;right:var(--sp-5);bottom:var(--sp-5);z-index:100;display:flex;flex-direction:column;gap:var(--sp-2);align-items:flex-end;pointer-events:none}
+.toast{pointer-events:auto;display:flex;align-items:center;gap:var(--sp-2);max-width:460px;padding:var(--sp-2) var(--sp-3);background:var(--bg-2);border:1px solid var(--border);border-radius:var(--r-control);box-shadow:var(--shadow-pop);font-size:var(--fs-body-s);line-height:var(--lh-body-s);color:var(--fg-1);animation:toastIn var(--dur-3) var(--ease)}
+.toast.err{border-color:var(--line-err);color:var(--err)}
+.toast .toast-act{flex:none;margin-left:var(--sp-2);padding:1px var(--sp-2);background:none;border:1px solid var(--border);border-radius:var(--r-chip);color:var(--brand);font-size:var(--fs-caption);cursor:pointer;white-space:nowrap}
+.toast .toast-act:hover{background:var(--bg-3)}
+@keyframes toastIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 </style>
 </head>
 <body class="side-wide">
@@ -1168,6 +1261,12 @@ textarea.fld{resize:vertical}
         </div>
       </section>
     </div>
+  <!-- UI v2 §13.3：交付物（本轮 write/edit 成功落盘的文件）。数据来源是 done 事件的
+       ev.stats.deliverables，不新增轮询；行内 hover 才出现 [预览] [⋯]，空态一句话。 -->
+  <section id="rpDeliver" class="rp-sec" aria-label="交付物">
+    <button class="rp-sec-title rp-fold-head" type="button" id="rpDeliverHead" data-fold="deliver" aria-controls="rpDeliverBody" aria-expanded="true">交付物<span class="rp-fold-meta" id="rpDeliverMeta">0</span><span class="line"></span><span class="rp-fold-tri" aria-hidden="true"></span></button>
+    <div id="rpDeliverBody"><div id="rpDeliverList" class="dv-list"><div class="dv-empty">本轮暂无交付物</div></div></div>
+  </section>
   </section>
   <div class="rp-tabbody">
     <section id="tabTrace" class="rp-tab" role="tabpanel" aria-labelledby="rtTrace" data-tab="trace">
@@ -1510,5 +1609,25 @@ textarea.fld{resize:vertical}
   </div>
 </div>
 <script type="module" src="/app.js"></script>
+<!-- UI v2 §13.3：交付物预览抽屉（720 宽右侧覆盖；r-panel 左圆角 + 浮起阴影）。
+     内容按类型渲染：md → markdownMini；代码 → highlight + 行号；csv → 前 200 行表格；
+     图片 → 居中；其它文本 → 前 200 行；不支持的二进制 → 提示用默认应用打开。
+     所有动作（打开文件夹/复制路径/另存为/默认应用）成功失败都给 toast。 -->
+<div id="pvMask" hidden></div>
+<aside id="pvDrawer" role="dialog" aria-modal="false" aria-label="交付物预览" hidden>
+  <div id="pvHead"><span id="pvTitle">预览</span><span id="pvMeta"></span><button id="pvClose" type="button" title="关闭预览（Esc）">关闭 ✕</button></div>
+  <div id="pvBody"></div>
+  <div id="pvFoot">
+    <button id="pvReveal" type="button" title="在文件管理器中定位该文件（仅桌面版）">打开所在文件夹</button>
+    <button id="pvCopyPath" type="button" title="复制绝对路径">复制路径</button>
+    <button id="pvSaveAs" type="button" title="另存为（桌面版弹系统保存对话框；浏览器内直接下载）">另存为…</button>
+    <span class="pv-foot-grow"></span>
+    <button id="pvDefaultApp" type="button" class="pv-primary" title="交给系统默认应用打开（仅桌面版）">用默认应用打开 ↗</button>
+  </div>
+</aside>
+<!-- 交付物行「⋯」的行内菜单（复用同一套视觉令牌）。-->
+<div id="popMenu" role="menu" aria-label="交付物操作" hidden></div>
+<!-- 所有动作的反馈出口（成功/失败都说话；撤销 toast 带按钮）。-->
+<div id="toastHost" aria-live="polite"></div>
 </body>
 </html>

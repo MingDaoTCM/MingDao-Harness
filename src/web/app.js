@@ -4,6 +4,8 @@ import { sideNavBreakpoint, sideNavLayout, errCardParts, runStripView, runStatus
 import { enqueueMessage, dequeueMessage, shouldDrainQueue, queueView, QUEUE_MAX, enqueueSteer, steerView, STEER_MAX, pickExamples } from './viewmodel.js';
 // v0.6.41（§1.1 B1）：SSE 序号跳号 → 整窗重取（resync），不逐帧续接
 import { seqContinuity, resyncPlan, seqBanner } from './viewmodel.js';
+// UI v2 §13：交付物预览 / 编辑重发的纯计算层（类型判定 / CSV / Markdown 最小渲染 / 截断 / keep）
+import { absoluteArtifactPath, artifactKindOf, artifactRowView, baseName, codeLines, csvPreview, fmtBytes, markdownMini, previewLines } from './preview.js';
 
 // 访问令牌（P1-3）：地址带 ?token= 时记入 sessionStorage 并从地址栏移除（防截图/历史外泄），
 // 之后所有同源请求统一附加 X-MingDao-Token 头；无令牌时行为与旧版一致。
@@ -1321,6 +1323,8 @@ async function send(){
         runState.phase=runState.aborted?'已中止':'空闲';
         if(ev.durationMs!=null) runState.lastTurnMs=Math.max(0,Number(ev.durationMs)||0);
         renderWorkStatus();
+        // UI v2 §13.3：右栏「交付物」的唯一数据源（既有 ev.stats.deliverables，不改 SSE 协议）
+        recordDeliverables(ev.stats&&ev.stats.deliverables);
         if(ev.stats&&ev.stats.deliverables&&ev.stats.deliverables.length){ const card=document.createElement('div'); card.className='deliver'; card.innerHTML='<div class="t">📦 交付物（'+ev.stats.deliverables.length+' 个文件）</div>'+ev.stats.deliverables.map(f=>'<div class="i">'+esc(f)+(f.toLowerCase().endsWith('.html')?' <span class="u-emphasis">— 浏览器打开即可运行</span>':'')+'</div>').join(''); msg.appendChild(card); }
         // v0.6.13（问题 4）：stalled 必须**用户可见**，而且与 capped/aborted 区分开（复用既有 done.note 渲染）。
         // 内核已发了一条同文案的告警 banner（服务端 `if (r.stalled) send({type:'banner'…})`），
@@ -2361,6 +2365,8 @@ function resetTraceState() {
   openTraceTools.clear();
   openTraceSubs.clear();
   traceAutoOpened = false;
+  // UI v2 §13.3：交付物属于「本会话 + 本轮」，切换/新建会话必须清空（旧会话的交付物不得串台）
+  clearDeliverables();
   renderTracePanels();
   try { renderSubPanel(); } catch { /* 子代理面板未初始化时忽略 */ }
 }
@@ -2519,11 +2525,15 @@ function renderPalette() {
   if (paletteSelected >= paletteItems.length) paletteSelected = Math.max(0, paletteItems.length - 1);
   paintPalette();
 }
-async function openPalette() {
+/**
+ * 打开命令面板（⌘K）。`initialQuery` 用于「右键 → 搜索选中内容…」：直接带着选中文本打开。
+ * @param {string} [initialQuery]
+ */
+async function openPalette(initialQuery) {
   paletteOpener = document.activeElement;
   paletteOpen = true;
   const mask = $('#paletteMask'); if (mask) mask.hidden = false;
-  const inp = $('#paletteInput'); if (inp) inp.value = '';
+  const inp = $('#paletteInput'); if (inp) inp.value = String(initialQuery || '');
   paletteSelected = 0;
   renderPalette();
   try { await refreshSessions(); } catch { /* 网络失败：仍显示缓存命令 */ }
@@ -3528,6 +3538,546 @@ async function openSessModal(){
   }
 }
 $('#sessions').onchange=e=>{ if(e.target.value){ loadSession(e.target.value); } else { finalizeCurrentSession(); currentSession=null; chatEl.innerHTML=''; resetTraceState(); renderEmptyState(); renderCrumb(); } };
+
+// ============================================================================
+// UI v2 §13.3 交付物：右栏列表 + 只读预览抽屉 + 行内文件操作
+//（§13.1 用户消息复制/编辑重发、§13.2 选中文本右键菜单见下方各自小节）
+//
+// 纪律：本节只做 DOM 接线与网络调用；可测的纯计算（类型判定 / CSV / Markdown 最小渲染 /
+// 200 行截断 / truncate keep 计算 / 列表行视图模型）全部在 `preview.js`，由 test/preview.js 直测。
+// 不改 SSE 协议、不改 /api/chat 语义；桌面能力一律经 `window.__MDH_DESKTOP__.fileActions`
+// （浏览器里该对象为 undefined → 桌面专属动作明确隐藏而不是点了没反应）。
+// ============================================================================
+
+/** 代码类扩展名：预览时走「语法高亮 + 行号」。 */
+const PV_CODE_EXTS = new Set(['js', 'mjs', 'cjs', 'ts', 'py', 'sh', 'bash', 'json', 'jsonl', 'css', 'html', 'htm', 'yml', 'yaml', 'toml', 'ini', 'xml', 'sql', 'rs', 'go', 'java', 'c', 'h']);
+
+/** 桌面能力面（浏览器里为 undefined——这是唯一的「我在不在桌面壳里」判据）。 */
+function desktopFileActions() {
+  const d = window.__MDH_DESKTOP__;
+  return d && d.fileActions && typeof d.fileActions === 'object' ? d.fileActions : null;
+}
+/** 桌面 IPC 的 root 参数：当前会话工作空间（主进程会在自己那一侧用 resolveInside 再复核一次）。 */
+function desktopWorkspaceRoot() {
+  return String(workingDirCache || '');
+}
+
+// —— 通用 toast：所有动作（成功/失败）都必须「说话」；失败说明原因 ——
+let toastSeq = 0;
+/**
+ * @param {string} text
+ * @param {{error?: boolean, ms?: number, actionLabel?: string, onAction?: () => any}} [opts]
+ * @returns {{close: () => void} | null}
+ */
+function toast(text, opts) {
+  const host = $('#toastHost');
+  if (!host) return null;
+  const o = opts || {};
+  // 最多并存 3 条：交付物连点时不许把屏幕糊满
+  while (host.children.length >= 3) host.firstElementChild?.remove();
+  const el = document.createElement('div');
+  el.className = 'toast' + (o.error ? ' err' : '');
+  el.dataset.toast = String(++toastSeq);
+  const span = document.createElement('span');
+  span.textContent = String(text);
+  el.appendChild(span);
+  /** @type {any} */
+  let timer = null;
+  const close = () => {
+    if (timer) { clearTimeout(timer); timer = null; }
+    el.remove();
+  };
+  if (o.actionLabel && typeof o.onAction === 'function') {
+    const act = document.createElement('button');
+    act.type = 'button';
+    act.className = 'toast-act';
+    act.textContent = o.actionLabel;
+    act.onclick = () => {
+      close();
+      try {
+        const p = o.onAction?.();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch { /* 动作自身已 toast 反馈 */ }
+    };
+    el.appendChild(act);
+  }
+  host.appendChild(el);
+  timer = setTimeout(close, Number(o.ms) || 6000);
+  return { close };
+}
+
+// ============================================================================
+// §13.3 交付物：状态 / 右栏列表 / 行内菜单 / 预览抽屉
+// ============================================================================
+
+/** 本轮（及本会话已加载的）交付物：{path,name,size,mtimeMs,kind}，按出现顺序去重。 */
+const deliverables = [];
+let deliverMetaSeq = 0;
+/** 预览抽屉当前项（含 objectURL，关闭时必须 revoke）。 */
+let pvCurrent = null;
+
+/** 清空交付物（切换/新建会话时调用：上一会话的交付物不得串到新会话）。 */
+function clearDeliverables() {
+  deliverables.length = 0;
+  deliverMetaSeq += 1;
+  renderDeliverables();
+}
+
+/**
+ * 记录一轮 done 事件里的交付物（绝对路径数组）。先按文件名立即可见，再异步补大小/时间/类型。
+ * @param {unknown} list ev.stats.deliverables
+ */
+function recordDeliverables(list) {
+  if (!Array.isArray(list) || !list.length) return;
+  /** @type {any[]} */
+  const fresh = [];
+  for (const raw of list) {
+    // 工具记录的 path 可能是相对工作空间的相对路径；/api/artifact 只收绝对路径 —— 用会话工作空间补齐
+    const p = absoluteArtifactPath(raw, workingDirCache);
+    if (!p || deliverables.some((d) => d.path === p)) continue;
+    const item = { path: p, name: baseName(p), size: null, mtimeMs: 0, kind: artifactKindOf(p) };
+    deliverables.push(item);
+    fresh.push(item);
+  }
+  if (!fresh.length) return;
+  renderDeliverables();
+  const seq = ++deliverMetaSeq;
+  hydrateDeliverables(fresh, seq);
+}
+
+/**
+ * 用 /api/artifact?meta=1 补全列表行元数据（不读正文）。失败保留文件名，不阻塞、不报错。
+ * @param {any[]} items
+ * @param {number} seq
+ */
+async function hydrateDeliverables(items, seq) {
+  await Promise.all(items.map(async (it) => {
+    try {
+      const r = await fetch('/api/artifact?meta=1&path=' + encodeURIComponent(it.path), { cache: 'no-store' });
+      const j = await r.json().catch(() => null);
+      if (seq !== deliverMetaSeq) return;
+      if (!r.ok || !j || j.ok !== true) return;
+      it.name = String(j.name || it.name);
+      it.size = Number(j.size) || 0;
+      it.mtimeMs = Number(j.mtimeMs) || 0;
+      it.kind = j.kind === 'image' ? 'image' : j.kind === 'text' ? 'text' : 'other';
+    } catch { /* 元数据失败：列表仍可用（名称 + 「—」） */ }
+  }));
+  if (seq !== deliverMetaSeq) return;
+  renderDeliverables();
+}
+
+/** 渲染右栏交付物列表（空态「本轮暂无交付物」）。 */
+function renderDeliverables() {
+  const list = $('#rpDeliverList');
+  if (!list) return;
+  const meta = $('#rpDeliverMeta');
+  if (meta) meta.textContent = String(deliverables.length);
+  list.innerHTML = '';
+  if (!deliverables.length) {
+    const empty = document.createElement('div');
+    empty.className = 'dv-empty';
+    empty.textContent = '本轮暂无交付物';
+    list.appendChild(empty);
+    return;
+  }
+  for (const item of deliverables) {
+    const view = artifactRowView(item);
+    const row = document.createElement('div');
+    row.className = 'dv-row';
+    row.dataset.path = item.path;
+    row.title = item.path;
+    const ico = document.createElement('span');
+    ico.className = 'dv-ico';
+    ico.textContent = view.icon;
+    const main = document.createElement('div');
+    main.className = 'dv-main';
+    const name = document.createElement('div');
+    name.className = 'dv-name';
+    name.textContent = view.name;
+    const m = document.createElement('div');
+    m.className = 'dv-meta';
+    m.textContent = view.meta || '—';
+    main.appendChild(name); main.appendChild(m);
+    const acts = document.createElement('div');
+    acts.className = 'dv-acts';
+    const previewBtn = document.createElement('button');
+    previewBtn.type = 'button'; previewBtn.className = 'dv-btn'; previewBtn.textContent = '预览';
+    previewBtn.onclick = (e) => { e.stopPropagation(); openPreview(item); };
+    const moreBtn = document.createElement('button');
+    moreBtn.type = 'button'; moreBtn.className = 'dv-btn'; moreBtn.textContent = '⋯';
+    moreBtn.title = '更多操作';
+    moreBtn.onclick = (e) => { e.stopPropagation(); openDeliverMenu(item, moreBtn); };
+    acts.appendChild(previewBtn); acts.appendChild(moreBtn);
+    row.appendChild(ico); row.appendChild(main); row.appendChild(acts);
+    // 双击行 = 预览（与「预览」按钮同一入口）
+    row.addEventListener('dblclick', () => openPreview(item));
+    list.appendChild(row);
+  }
+}
+
+/**
+ * 交付物行「⋯」菜单：打开所在文件夹（桌面）/ 复制路径 / 另存为… / 用默认应用打开（桌面）。
+ * @param {any} item
+ * @param {Element} anchor
+ */
+function openDeliverMenu(item, anchor) {
+  const menu = $('#popMenu');
+  if (!menu) return;
+  closeAllMenus();
+  menu.innerHTML = '';
+  /** @param {string} label @param {() => any} fn @param {{desktop?: boolean, title?: string}} [opt] */
+  const add = (label, fn, opt) => {
+    const o = opt || {};
+    const d = document.createElement('div');
+    d.className = 'cm-item';
+    d.setAttribute('role', 'menuitem');
+    d.textContent = label;
+    if (o.title) d.title = o.title;
+    d.onclick = () => { closeAllMenus(); fn(); };
+    menu.appendChild(d);
+  };
+  const sep = () => { const d = document.createElement('div'); d.className = 'cm-sep'; menu.appendChild(d); };
+  add('预览', () => openPreview(item));
+  sep();
+  if (!desktopFileActions()) {
+    add('打开所在文件夹（仅桌面版）', () => toast('「打开所在文件夹」需要在桌面版里使用；浏览器内请用「复制路径」', { error: true }), { title: '浏览器无法定位系统文件管理器' });
+  } else {
+    add('打开所在文件夹', () => revealArtifact(item));
+  }
+  add('复制路径', () => copyArtifactPath(item));
+  add('另存为…', () => saveArtifactAs(item));
+  if (desktopFileActions()) add('用默认应用打开', () => openArtifactDefault(item));
+  const r = anchor.getBoundingClientRect();
+  placePopMenu(menu, Math.min(r.left, window.innerWidth - 240), r.bottom + 4);
+}
+
+/** 行内菜单定位（先显示再量尺寸，避免贴在屏幕外）。 */
+function placePopMenu(menu, x, y) {
+  menu.hidden = false;
+  const rect = menu.getBoundingClientRect();
+  const pad = 8;
+  const left = Math.max(pad, Math.min(x, window.innerWidth - rect.width - pad));
+  let top = y;
+  if (top + rect.height > window.innerHeight - pad) top = Math.max(pad, window.innerHeight - rect.height - pad);
+  menu.style.left = left + 'px';
+  menu.style.top = top + 'px';
+}
+
+/** 复制交付物绝对路径（唯一在所有环境都可用的动作）。 */
+function copyArtifactPath(item) {
+  copyToClipboard(item.path).then(
+    () => toast('已复制路径：' + item.path, { ms: 4000 }),
+    () => toast('复制路径失败：剪贴板不可用（可手动选中路径复制）', { error: true })
+  );
+}
+
+/** 桌面：在文件管理器里定位文件。 */
+async function revealArtifact(item) {
+  const fa = desktopFileActions();
+  if (!fa) { toast('「打开所在文件夹」仅桌面版可用；浏览器内请用「复制路径」', { error: true }); return; }
+  try {
+    const r = await fa.reveal(item.path, desktopWorkspaceRoot());
+    if (r && r.ok) toast('已在文件管理器中定位：' + item.name, { ms: 4000 });
+    else toast('打开所在文件夹失败：' + String((r && r.error) || '未知原因'), { error: true });
+  } catch (e) {
+    toast('打开所在文件夹失败：' + String((e && e.message) || 'IPC 调用异常'), { error: true });
+  }
+}
+
+/** 桌面：交给系统默认应用打开。 */
+async function openArtifactDefault(item) {
+  const fa = desktopFileActions();
+  if (!fa) { toast('「用默认应用打开」仅桌面版可用', { error: true }); return; }
+  try {
+    const r = await fa.open(item.path, desktopWorkspaceRoot());
+    if (r && r.ok) toast('已交给系统默认应用打开：' + item.name, { ms: 4000 });
+    else toast('用默认应用打开失败：' + String((r && r.error) || '未知原因'), { error: true });
+  } catch (e) {
+    toast('用默认应用打开失败：' + String((e && e.message) || 'IPC 调用异常'), { error: true });
+  }
+}
+
+/**
+ * 另存为：桌面走 fileActions.saveAs（系统保存对话框 + 主进程复制）；
+ * 浏览器回落 `<a download>` 指向 `/api/artifact?path=…&raw=1`
+ * （带访问令牌时该 URL 需令牌头，故先用 fetch 取 blob 再用 `<a download>` 保存——仍是同一端点）。
+ * @param {any} item
+ */
+async function saveArtifactAs(item) {
+  const fa = desktopFileActions();
+  if (fa) {
+    try {
+      const r = await fa.saveAs(item.path, desktopWorkspaceRoot(), item.name);
+      if (r && r.ok) toast('已另存为：' + String(r.savedTo || item.name), { ms: 5000 });
+      else if (r && r.canceled) toast('已取消另存为', { ms: 3000 });
+      else toast('另存为失败：' + String((r && r.error) || '未知原因'), { error: true });
+    } catch (e) {
+      toast('另存为失败：' + String((e && e.message) || 'IPC 调用异常'), { error: true });
+    }
+    return;
+  }
+  const endpoint = '/api/artifact?path=' + encodeURIComponent(item.path) + '&raw=1';
+  try {
+    let href = endpoint;
+    if (AUTH_TOKEN) {
+      // 原生下载不会带 X-MingDao-Token：先 JSON/二进制取回再走同一 <a download>。
+      const res = await fetch(endpoint);
+      if (!res.ok) {
+        const j = await res.json().catch(() => null);
+        throw new Error(String((j && j.error) || ('HTTP ' + res.status)));
+      }
+      href = URL.createObjectURL(await res.blob());
+    }
+    const a = document.createElement('a');
+    a.href = href;
+    a.download = String(item.name || 'download');
+    a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    if (href !== endpoint) setTimeout(() => { try { URL.revokeObjectURL(href); } catch { /* ignore */ } }, 10000);
+    toast('已开始下载：' + String(item.name || '文件'), { ms: 4000 });
+  } catch (e) {
+    toast('另存为失败：' + String((e && e.message) || '浏览器不支持下载'), { error: true });
+  }
+}
+
+/** 关闭预览抽屉（撤销 objectURL，避免大图占内存）。 */
+function closePreview() {
+  const drawer = $('#pvDrawer');
+  const mask = $('#pvMask');
+  if (pvCurrent && pvCurrent.objectUrl) { try { URL.revokeObjectURL(pvCurrent.objectUrl); } catch { /* ignore */ } }
+  pvCurrent = null;
+  if (drawer) {
+    drawer.classList.remove('on');
+    drawer.hidden = true;
+  }
+  if (mask) mask.hidden = true;
+}
+
+/** 预览底部操作条：桌面专属按钮在浏览器里**隐藏**（不是可点但失败）。 */
+function syncPreviewActions() {
+  const desktop = Boolean(desktopFileActions());
+  const reveal = $('#pvReveal');
+  const def = $('#pvDefaultApp');
+  if (reveal) reveal.hidden = !desktop;
+  if (def) def.hidden = !desktop;
+}
+
+/**
+ * 打开预览抽屉（§13.3）：右侧 720 宽覆盖、r-panel 左圆角、E2 阴影；
+ * md → markdownMini（先转义再转换）；代码 → highlight + 行号；csv → 前 200 行表格；
+ * 图片 → 居中；其它文本 → 前 200 行；不支持的二进制 → 提示用默认应用打开。
+ * @param {any} item
+ */
+async function openPreview(item) {
+  const drawer = $('#pvDrawer');
+  const mask = $('#pvMask');
+  const body = $('#pvBody');
+  if (!drawer || !mask || !body) return;
+  if (pvCurrent && pvCurrent.objectUrl) { try { URL.revokeObjectURL(pvCurrent.objectUrl); } catch { /* ignore */ } }
+  pvCurrent = { item, objectUrl: null };
+  const view = artifactRowView(item);
+  const title = $('#pvTitle'); if (title) title.textContent = view.name;
+  const metaEl = $('#pvMeta'); if (metaEl) metaEl.textContent = view.meta;
+  drawer.hidden = false;
+  mask.hidden = false;
+  // 下一帧加 .on 让过渡真正发生（hidden 元素上直接加类不会有 transition）
+  requestAnimationFrame(() => drawer.classList.add('on'));
+  syncPreviewActions();
+  body.innerHTML = '<div class="pv-loading">正在读取预览…</div>';
+  const kind = item.kind === 'image' || item.kind === 'text' ? item.kind : artifactKindOf(item.name);
+  try {
+    if (kind === 'image') {
+      const res = await fetch('/api/artifact?path=' + encodeURIComponent(item.path) + '&raw=1');
+      if (!res.ok) {
+        const j = await res.json().catch(() => null);
+        throw new Error(String((j && j.error) || ('HTTP ' + res.status)));
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      if (!pvCurrent || pvCurrent.item !== item) { URL.revokeObjectURL(url); return; }
+      pvCurrent.objectUrl = url;
+      const wrap = document.createElement('div');
+      wrap.className = 'pv-img-wrap';
+      const img = document.createElement('img');
+      img.alt = String(item.name || '图片');
+      img.src = url;
+      img.onerror = () => toast('图片解码失败：格式可能损坏或不受支持', { error: true });
+      wrap.appendChild(img);
+      body.innerHTML = '';
+      body.appendChild(wrap);
+      return;
+    }
+    const res = await fetch('/api/artifact?path=' + encodeURIComponent(item.path));
+    const j = await res.json().catch(() => null);
+    if (!res.ok || !j || j.ok !== true) throw new Error(String((j && j.error) || ('HTTP ' + res.status)));
+    if (!pvCurrent || pvCurrent.item !== item) return;
+    body.innerHTML = '';
+    if (j.kind === 'other') {
+      body.appendChild(previewUnsupported(item, j.size));
+      return;
+    }
+    if (j.kind !== 'text') {
+      body.appendChild(previewUnsupported(item, j.size));
+      return;
+    }
+    const name = String(j.name || item.name || '');
+    const ext = String(name.split('.').pop() || '').toLowerCase();
+    // 元数据以服务端为准回写一行（大小/时间可能刚变）
+    if (metaEl) metaEl.textContent = artifactRowView({ path: item.path, name, size: j.size, mtimeMs: j.mtimeMs, kind: 'text' }).meta;
+    body.appendChild(renderTextPreview(ext, String(j.text ?? ''), Boolean(j.truncated)));
+  } catch (e) {
+    body.innerHTML = '';
+    const note = document.createElement('div');
+    note.className = 'pv-fallback';
+    note.textContent = '预览失败：' + String((e && e.message) || '未知错误') + '（文件可能已被移走或改动；可用「另存为」再用默认应用打开）';
+    body.appendChild(note);
+    toast('预览失败：' + String((e && e.message) || '未知错误'), { error: true });
+  }
+}
+
+/**
+ * 不支持预览的类型：说明 + 三个真实可用的动作（不撒谎说"已打开"）。
+ * @param {any} item
+ * @param {unknown} size
+ * @returns {HTMLElement}
+ */
+function previewUnsupported(item, size) {
+  const box = document.createElement('div');
+  box.className = 'pv-fallback';
+  const p = document.createElement('div');
+  p.textContent = '该类型不支持内置预览（' + fmtBytes(size) + '）。可以用系统默认应用打开，或另存到本地。';
+  box.appendChild(p);
+  const row = document.createElement('div');
+  row.className = 'pv-fallback-row';
+  const def = document.createElement('button');
+  def.type = 'button'; def.className = 'dv-btn'; def.textContent = '用默认应用打开 ↗';
+  def.onclick = () => openArtifactDefault(item);
+  if (!desktopFileActions()) def.hidden = true;
+  const save = document.createElement('button');
+  save.type = 'button'; save.className = 'dv-btn'; save.textContent = '另存为…';
+  save.onclick = () => saveArtifactAs(item);
+  const copy = document.createElement('button');
+  copy.type = 'button'; copy.className = 'dv-btn'; copy.textContent = '复制路径';
+  copy.onclick = () => copyArtifactPath(item);
+  row.appendChild(def); row.appendChild(save); row.appendChild(copy);
+  box.appendChild(row);
+  return box;
+}
+
+/**
+ * 文本预览渲染（.md / .csv / 代码 / 其它文本）。
+ * @param {string} ext
+ * @param {string} text
+ * @param {boolean} truncatedByService 服务端 512KB 截断标记
+ * @returns {HTMLElement}
+ */
+function renderTextPreview(ext, text, truncatedByService) {
+  const holder = document.createElement('div');
+  if (truncatedByService) {
+    const n = document.createElement('div');
+    n.className = 'pv-trunc';
+    n.textContent = '文件较大：只显示前 512KB（完整内容请用「另存为」/默认应用打开）';
+    holder.appendChild(n);
+  }
+  if (ext === 'md' || ext === 'markdown') {
+    const md = document.createElement('div');
+    md.className = 'pv-md';
+    // markdownMini 内部：先 escHtml 再转换——输出可以安全 innerHTML（XSS 由 test/preview.js 钉住）
+    md.innerHTML = markdownMini(text).html;
+    holder.appendChild(md);
+    return holder;
+  }
+  if (ext === 'csv') {
+    const pv = csvPreview(text);
+    const wrap = document.createElement('div');
+    wrap.className = 'pv-csv-wrap';
+    const table = document.createElement('table');
+    table.className = 'pv-table';
+    const thead = document.createElement('thead');
+    const htr = document.createElement('tr');
+    for (const h of pv.headers) {
+      const th = document.createElement('th');
+      th.textContent = h || '';
+      htr.appendChild(th);
+    }
+    thead.appendChild(htr); table.appendChild(thead);
+    const tbody = document.createElement('tbody');
+    for (const row of pv.rows) {
+      const tr = document.createElement('tr');
+      for (let i = 0; i < Math.max(pv.columns, row.length); i += 1) {
+        const td = document.createElement('td');
+        td.textContent = row[i] === undefined ? '' : row[i];
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    wrap.appendChild(table);
+    holder.appendChild(wrap);
+    const note = document.createElement('div');
+    note.className = 'pv-csv-note';
+    note.textContent = pv.totalRows > pv.rows.length
+      ? '显示前 ' + pv.rows.length + ' 行 / 共 ' + pv.totalRows + ' 行（表头冻结）'
+      : '共 ' + pv.totalRows + ' 行';
+    holder.appendChild(note);
+    return holder;
+  }
+  if (PV_CODE_EXTS.has(ext)) {
+    // 代码：行号 + 复用现有语法高亮（highlight() 自己逐 token 转义，XSS 安全）
+    const lines = codeLines(text);
+    const box = document.createElement('div');
+    box.className = 'pv-code';
+    const lang = ext === 'htm' ? 'html' : ext === 'mjs' || ext === 'cjs' ? 'js' : ext;
+    for (let i = 0; i < lines.length; i += 1) {
+      const row = document.createElement('div');
+      row.className = 'pv-line';
+      const ln = document.createElement('span');
+      ln.className = 'pv-ln';
+      ln.textContent = String(i + 1);
+      const code = document.createElement('span');
+      code.className = 'pv-code-txt';
+      code.innerHTML = highlight(lines[i], lang);
+      row.appendChild(ln); row.appendChild(code);
+      box.appendChild(row);
+    }
+    holder.appendChild(box);
+    return holder;
+  }
+  // 其它文本：前 200 行（纯文本，逐行 textContent）
+  const pv = previewLines(text);
+  if (pv.truncated) {
+    const n = document.createElement('div');
+    n.className = 'pv-trunc';
+    n.textContent = '只显示前 ' + pv.lines + ' 行 / 共 ' + pv.totalLines + ' 行';
+    holder.appendChild(n);
+  }
+  const box = document.createElement('div');
+  box.className = 'pv-code';
+  for (const line of pv.text.split('\n')) {
+    const row = document.createElement('div');
+    row.className = 'pv-line';
+    const code = document.createElement('span');
+    code.className = 'pv-code-txt';
+    code.textContent = line === '' ? ' ' : line;
+    row.appendChild(code);
+    box.appendChild(row);
+  }
+  holder.appendChild(box);
+  return holder;
+}
+
+// 预览抽屉接线：关闭（按钮 / 遮罩 / Esc）、底部操作条
+if ($('#pvClose')) $('#pvClose').onclick = closePreview;
+if ($('#pvMask')) $('#pvMask').onclick = closePreview;
+if ($('#pvCopyPath')) $('#pvCopyPath').onclick = () => { if (pvCurrent) copyArtifactPath(pvCurrent.item); };
+if ($('#pvReveal')) $('#pvReveal').onclick = () => { if (pvCurrent) revealArtifact(pvCurrent.item); };
+if ($('#pvDefaultApp')) $('#pvDefaultApp').onclick = () => { if (pvCurrent) openArtifactDefault(pvCurrent.item); };
+if ($('#pvSaveAs')) $('#pvSaveAs').onclick = () => { if (pvCurrent) saveArtifactAs(pvCurrent.item); };
+
+
 if('serviceWorker' in navigator){ navigator.serviceWorker.register('/sw.js').catch(()=>{}); }
 // §3.88：左栏先接线（读折叠偏好 + 渲染一次）；init() 里的 refreshSessions 会再次用最新数据刷新。
 initSideNav();

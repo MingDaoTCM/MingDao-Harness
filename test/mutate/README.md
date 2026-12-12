@@ -19,7 +19,7 @@ node test/mutate/run.mjs batch12    # 只跑某一批
 
 ## 变异总数
 
-变异总数：971（由 `scripts/doc-lint.mjs` 守卫：文档里的数字必须等于各 `batch*.mjs` 里真实的 `name:` 条数，漂移即 CI 红）。
+变异总数：987（由 `scripts/doc-lint.mjs` 守卫：文档里的数字必须等于各 `batch*.mjs` 里真实的 `name:` 条数，漂移即 CI 红）。
 
 > v2 M2（UI v2 主界面重排：工具行 / 消息节奏 / 流式增量 / 内联确认卡）：在既有
 > `batch45-visual` 上追加 §165 的 9 条——⑩ 工具行成功默认展开（折叠策略失效）/
@@ -29,6 +29,21 @@ node test/mutate/run.mjs batch12    # 只跑某一批
 > （遮住输入区与停止键）/ ⑰ 确认卡命令块丢类（看不清要执行什么）/ ⑱ A 键失效
 > （「始终允许本会话」只能靠鼠标）。另同步 batch36/43/44/45/49/54/56 的锚点到 M2 后的
 > 顶栏/运行条/标签结构（缺陷语义未放宽）。batches 962 → 971。
+
+> v0.11.2（UI v2 §13.3 交付物预览端点 + §13.1/§13.2 的纯计算层）：新增
+> `batch103-uiv2-interactions`（16 条）——preview.js（10 条）：① `.svg` 从文本表移除 /
+> ② 图片判定失效 / ③ `escHtml` 不转义 `<`（Markdown XSS）/ ④ 代码块内容不经转义直插 /
+> ⑤ CSV 不识别双引号 / ⑥ CSV 预览不截 200 行 / ⑦ 其它文本预览不截 200 行 /
+> ⑧ `truncateKeepFor` 把每条消息都当用户消息（keep 算错 → 截断点偏移）/
+> ⑨ `.svg` MIME 变成 image/svg+xml（当图片渲染 = 在本源执行交付物脚本）/
+> ⑩ 相对交付物路径不补工作空间根；workspace.js 的 `GET /api/artifact`（6 条）：
+> ⑪ realpath 围栏整段删除 / ⑫ 错误文案回显请求路径 / ⑬ 8MB 上限删除 /
+> ⑭ 512KB 文本截断失效 / ⑮ `.svg` 的 raw 响应改回 image/svg+xml /
+> ⑯ `kind:'other'` 也返回正文。
+> 对应行为测试：`test/preview.js`（17 项：类型判定/MIME/CSV/转义 XSS/Markdown 表格/
+> 200 行截断/keep 计算/路径归一化）与 `test/artifact-api.js`（11 项：真实 HTTP 服务 +
+> 临时工作目录，越界/目录/大文件/图片 raw/`.svg`/中文文件名/meta/raw 文本）。
+> batches 971 → 987。
 
 > v0.11.2（UI v2 §13.1，编辑用户消息后重发 —— 服务端原子截断 + 可撤销恢复）：新增
 > `batch102-session-edit`（9 条）——① `file` 不校验路径字符（`../x.jsonl` 被 `path.basename`

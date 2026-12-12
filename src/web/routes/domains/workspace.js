@@ -14,6 +14,9 @@ import {
   touchWorkspace,
   setSessionWorkspace,
 } from '../../../workspace.js';
+// UI v2 §13.3：交付物只读预览。类型判定/MIME 与前端共用同一份纯函数（src/web/preview.js），
+// 避免「服务端说 image、前端按 text 渲染」的扩展名表漂移。
+import { ARTIFACT_MAX_BYTES, ARTIFACT_TEXT_LIMIT, artifactKindOf, artifactMime } from '../../preview.js';
 
 /**
  * 工作空间域路由。命中返回 true，未命中返回 false。
@@ -194,6 +197,111 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
       json(res, 400, { error: String(err?.message || err) });
     }
     return true;
+  }
+
+  // UI v2 §13.3：交付物**只读**预览端点（WebUI 右栏「交付物」列表 / 预览抽屉的数据源）。
+  //
+  // 契约：`GET /api/artifact?path=<绝对路径>[&raw=1][&meta=1]`
+  //   · `path` 必须绝对、realpath 必须落在 **process.cwd()**（WebUI 的工作空间根）内、
+  //     必须是普通文件、≤8MB；越界/不存在/目录 → 400/404，且**错误文案不回显服务器路径**
+  //     （不回 `real`、不回 cwd——路径本身可能含用户名等本机信息）。
+  //   · 文本类（md/txt/js/ts/mjs/json/jsonl/csv/log/html/css/py/sh/yml/yaml/toml/ini/…）：
+  //     返回 `{ok,name,size,kind:'text',text,truncated,mtimeMs}`，text 上限 512KB，
+  //     超出截断并 `truncated:true`（不是报错——预览本来就允许只看开头）。
+  //   · 图片（png/jpg/jpeg/gif/webp）：`raw=1` 直接回二进制 + 正确 Content-Type + nosniff；
+  //     不带 raw 回 `{ok:true,kind:'binary',name,size}`。
+  //   · 其它类型：`{ok:true,kind:'other',name,size}`（前端提示"用默认应用打开"）。
+  //   · `.svg` **按文本**返回 `text/plain`（当图片渲染等于在本源上执行交付物里的脚本）。
+  //   · `raw=1` 对文本/其它类型同样返回原始字节（浏览器「另存为」回落 `<a download>` 要用）；
+  //     文本一律 `text/plain; charset=utf-8`，其它为 `application/octet-stream`。
+  //   · `meta=1` 是列表行的轻量元数据（不读正文）：`{ok,name,size,mtimeMs,kind}`。
+  //
+  // 未做边界（如实说明）：只看 `process.cwd()`，**不**看会话的 state.workingDir——会话工作空间
+  // 若在启动目录之外，其交付物会 400（这是刻意的窄围栏；放宽需要显式配置，不在本任务范围）。
+  // 只读：不提供任何写入/删除/改名能力。桌面壳的「打开文件夹/另存为/默认应用」走 IPC，不经这里。
+  if (method === 'GET' && p === '/api/artifact') {
+    const wantRaw = url.searchParams.get('raw') === '1';
+    const wantMeta = url.searchParams.get('meta') === '1';
+    const requested = String(url.searchParams.get('path') || '');
+    if (!requested) return json(res, 400, { ok: false, error: '缺少 path 参数' });
+    if (!path.isAbsolute(requested)) return json(res, 400, { ok: false, error: 'path 必须是绝对路径（不支持相对路径推断）' });
+    // realpath：符号链接先消解，再判定围栏。判定用**真实路径**，而不是字符串前缀。
+    let real;
+    try {
+      real = fs.realpathSync(requested);
+    } catch {
+      return json(res, 404, { ok: false, error: '文件不存在' });
+    }
+    const rootReal = (() => {
+      try {
+        return fs.realpathSync(process.cwd());
+      } catch {
+        return path.resolve(process.cwd());
+      }
+    })();
+    const nr = normPath(real);
+    const nroot = normPath(rootReal);
+    if (nr !== nroot && !nr.startsWith(nroot + path.sep)) {
+      return json(res, 400, { ok: false, error: '路径不在工作空间内（不支持预览工作空间之外的文件）' });
+    }
+    let st;
+    try {
+      st = fs.statSync(real);
+    } catch {
+      return json(res, 404, { ok: false, error: '文件不存在' });
+    }
+    if (!st.isFile()) return json(res, 400, { ok: false, error: '不是普通文件' });
+    if (st.size > ARTIFACT_MAX_BYTES) return json(res, 400, { ok: false, error: '文件过大（上限 8MB）' });
+    const name = path.basename(real);
+    const kind = artifactKindOf(name);
+    const mtimeMs = Number(st.mtimeMs) || 0;
+    // 列表行元数据：不读正文（20 个交付物也不必把 20 × 512KB 拉进内存）
+    if (wantMeta) return json(res, 200, { ok: true, name, size: st.size, mtimeMs, kind: kind === 'image' ? 'image' : kind });
+
+    if (wantRaw) {
+      let buf;
+      try {
+        buf = fs.readFileSync(real);
+      } catch {
+        return json(res, 404, { ok: false, error: '文件不可读' });
+      }
+      const mime = artifactMime(name);
+      /** @type {Record<string,string|number>} */
+      const headers = {
+        'Content-Type': mime,
+        'Content-Length': buf.length,
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-store',
+      };
+      // 文本/其它类型按「下载」语义回（浏览器「另存为」回落用）；图片走 inline 供 <img> 渲染。
+      if (kind !== 'image') {
+        headers['Content-Disposition'] = "attachment; filename*=UTF-8''" + encodeURIComponent(name);
+      }
+      res.writeHead(200, headers);
+      res.end(buf);
+      return true;
+    }
+
+    if (kind === 'text') {
+      let buf;
+      try {
+        buf = fs.readFileSync(real);
+      } catch {
+        return json(res, 404, { ok: false, error: '文件不可读' });
+      }
+      let text;
+      let truncated = false;
+      if (buf.length > ARTIFACT_TEXT_LIMIT) {
+        // 按**字节**截断（512KB 是字节口径）；UTF-8 边界可能切到半个字符，末尾的替换符去掉。
+        text = buf.subarray(0, ARTIFACT_TEXT_LIMIT).toString('utf8').replace(/\uFFFD$/, '');
+        truncated = true;
+      } else {
+        text = buf.toString('utf8');
+      }
+      return json(res, 200, { ok: true, name, size: st.size, kind: 'text', text, truncated, mtimeMs });
+    }
+    if (kind === 'image') return json(res, 200, { ok: true, name, size: st.size, kind: 'binary', mtimeMs });
+    return json(res, 200, { ok: true, name, size: st.size, kind: 'other', mtimeMs });
   }
 
   return false;

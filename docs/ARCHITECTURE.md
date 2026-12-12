@@ -143,6 +143,7 @@ MingDao 是一个「模型循环 + 工具 + 权限」内核，纯 Node.js ≥ 18
 - `web/chat-lifecycle.js`（v0.11.0 §9 抽出）—— WebUI 回合生命周期守卫（从 `server.js#handleChat` 切出，行为不变）：`attachClientDisconnect({res, entry, taskId, log, onBusyChanged, prune, finish, failure})` 在 `tasks.set` 之后**立刻**挂 `res.on('close')`（置断连标志、按拒绝解挂起确认、abort 在跑回调），返回 `ensureLive()` 供**每个 await 边界**检查（false = 已断连且已收尾，调用方必须 return，防"预检窗口 RST 后仍跑幽灵回合"）；`createSessionClaim(busySessions, initialKey)` 管会话 claim 生命周期（请求首键占位 / 改名迁移旧键保留 / 幂等释放，**只在 `finishChat` 释放**——断连不直接放锁，防长回合仍在跑时同会话第二轮并发写同一会话文件）。**不读全局、不写 `res`**：日志/忙状态/清理/收尾全部回调注入；切出也是为了让 `runWebServer`/`handleChat` 的行数红线只降不升。
 - `web/viewmodel.js`（v0.7.0 §1.2）—— 前端的**纯计算层**：`sideNavLayout`（三档断点下的左栏形态）、`errCardParts`（错误卡文案分解）、`runStripView`（状态条六字段）、`traceRoundView`（轨迹一轮的视图模型）以及它们依赖的格式化助手。**不读 DOM、不读全局**，因此可以被 node 直测；`app.js` 只负责把结果渲染到 DOM。
   为什么抽出来：此前 `app.js` 3252 行、可执行覆盖 0%，只靠源码正则守卫——UI 改动的"绿"等于"文本没变"。
+- `web/preview.js`（v0.11.2，UI v2 §13.3/§13.1）—— 交付物预览与「编辑重发」的**纯计算层**：`artifactKindOf`/`extOf`/`artifactMime`（类型判定与服务端 `/api/artifact` 共用同一份扩展名表，`.svg` 归文本）、`csvPreview`（引号/逗号/换行/CRLF/BOM）、`markdownMini`（**先转义再转换**，标题/列表/粗体/行内代码/代码块/表格/链接，XSS 安全）、`previewLines`/`codeLines`（200 行截断与行号数据）、`truncateKeepFor`（UI 用户消息次序 → 会话 messages 下标 = truncate 的 keep）、`artifactRowView`/`fmtBytes`/`fmtArtifactTime`（列表行）。**不读 DOM、不读全局、不 import util.js**（util.js 依赖 document，且被 tsconfig.full 排除），因此可被 node 直测、也可被服务端 import。
 - `web/util.js` / `web/app.js` —— 前端：`util.js` 是零状态工具（选择器/转义/Markdown/格式化），`app.js` 是页面主脚本（消息渲染与轨迹、设置面板、自绘气泡与模态框）—— 地址带 `?token=` 时记入 `sessionStorage` 并从地址栏移除，此后请求统一附加 `X-MingDao-Token`。
 
 ### 2.8 CLI 层（14）
@@ -185,7 +186,7 @@ MingDao 是一个「模型循环 + 工具 + 权限」内核，纯 Node.js ≥ 18
 - `index.js` —— 库公共 API：导出 `@stable`（minor 内向后兼容）与 `@experimental` 两组能力，契约与示例见 DEVELOPER.md。
 
 模块计数核对：7 + 8 + 13 + 11 + 4 + 2 + 16 + 13 + 19 = **93** 个条目（含合并条目；`find src -name '*.js' | wc -l` = **94**），其中 §2.7 的
-`web/util.js` / `web/app.js` 一条覆盖 2 个文件、`web/viewmodel.js` 单列，故条目覆盖 **94** 个 `src/**/*.js`（每版本以 `find` 实测为准），
+`web/util.js` / `web/app.js` 一条覆盖 2 个文件、`web/viewmodel.js` 与 `web/preview.js` 单列，故条目覆盖 **102** 个 `src/**/*.js`（每版本以 `find` 实测为准），
 与 `find src -name '*.js' | wc -l` 的结果一致。
 
 ## 3. 数据流：一次 `runTurn` 的关键路径

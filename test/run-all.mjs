@@ -124,6 +124,10 @@ const SUITES = [
   ['session-sidecars', 'node', ['test/session-sidecars.js']],
   // v0.11.2（UI v2 §13.1）：编辑用户消息后重发——服务端原子截断 + 可撤销恢复（真实 HTTP 服务）
   ['session-truncate', 'node', ['test/session-truncate.js']],
+  // v0.11.2（UI v2 §13.3）：交付物只读预览端点（真实 HTTP 服务 + 临时工作目录）
+  ['artifact-api', 'node', ['test/artifact-api.js']],
+  // v0.11.2（UI v2 §13.3/§13.1）：预览/CSV/Markdown/XSS/keep 计算的纯函数层（零 DOM 直测）
+  ['preview', 'node', ['test/preview.js']],
   ['turn-outcome', 'node', ['test/turn-outcome.js']],
   ['model-discovery-parallel', 'node', ['test/model-discovery-parallel.js']],
   ['sse-backpressure', 'node', ['test/sse-backpressure.js']],
