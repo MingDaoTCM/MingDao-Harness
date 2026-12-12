@@ -19164,7 +19164,35 @@ return { traceRoundView, toolStepView, traceSummaryText, traceRoundData, mergeSu
     assert.ok(/freezeAiContent\(msg\);/.test(appSrc165), '回合收尾必须冻结活跃分段（不再整段重建）');
   }
 
-  ok('v2 M2 主界面重排：工具行一行一条（三态 ok/fail/timeout，成功折叠/失败展开错误首行，输出等宽 480px 内滚，按 seq 复用节点）+ 消息节奏（用户 --user-bubble 右气泡 max80%、助手无气泡 14px、思考过程一行折叠 320px、代码块语言头+复制）+ 流式增量（文本分段冻结、只重渲染活跃分段，禁止整段 innerHTML 重建，审计 M-1）');
+  // —— ④ 内联确认卡：非模态 + 命令块 + 风险 + 三键 + 倒计时 + Esc/Y/N/A ——
+  {
+    const { esc: esc165 } = await import(pathToFileURL(path.join(srcDir, 'web', 'util.js')).href);
+    const askHtml = new Function('esc', fn165('askCardHtml') + '\nreturn askCardHtml;')(esc165);
+    const card = askHtml({ question: 'bash: npm run migrate -- --scope=session --dry-run', tool: 'bash' });
+    assert.ok(/class="perm-q"/.test(card), '确认卡必须有命令块（.perm-q 等宽）');
+    assert.ok(/class="perm-risk"/.test(card), '确认卡必须有风险说明（.perm-risk）');
+    assert.ok(/data-a="allow"[^>]*>本次放行/.test(card) && /data-a="deny"[^>]*>拒绝/.test(card) && /data-a="always"[^>]*>始终允许本会话/.test(card),
+      '确认卡必须有「本次放行 / 拒绝 / 始终允许本会话」三键');
+    assert.ok(/data-count/.test(card) && /Esc = 拒绝/.test(card), '确认卡必须有倒计时与「Esc = 拒绝」提示');
+    // 挂载处也必须是 .perm-card（把挂载改成 modal-mask 就等于退回全屏遮罩，历史 bug 的形态）
+    assert.ok(/const card=document\.createElement\('div'\); card\.className='perm-card';/.test(appSrc165),
+      '确认卡必须是 .perm-card 挂进消息流（不是全屏遮罩）');
+    assert.ok(!/card\.style\.cssText='position:fixed/.test(appSrc165), '确认卡不得用行内 position:fixed 变回遮罩');
+    const permCss = rule165('.perm-card');
+    assert.ok(/border-left:3px solid var\(--warn\)/.test(permCss) && /background:var\(--tint-warn\)/.test(permCss),
+      '确认卡必须是 warn 底 + 左 3px 橙条');
+    assert.ok(!/position:\s*fixed/.test(permCss), '确认卡必须内联（非模态），不得 position:fixed');
+    // 键盘：Y/N/A + Esc；倒计时超时=拒绝；SSE ask 协议与 POST /api/permission 不变。
+    const keySrc = appSrc165.slice(appSrc165.indexOf("if(e.key==='Escape')"), appSrc165.indexOf("else if(e.key==='n'||e.key==='N')"));
+    assert.ok(/e\.key==='y'/.test(appSrc165) && /e\.key==='n'/.test(appSrc165), 'y / n 键盘必须仍可用');
+    assert.ok(/e\.key==='a'/.test(appSrc165) || /e\.key==='A'/.test(appSrc165), 'A 键 = 始终允许本会话（键盘三档齐全）');
+    assert.ok(/settleAsk\(entry,'deny','timeout'\)/.test(appSrc165), '倒计时到 0 必须按「拒绝」落定');
+    assert.ok(/POST',headers:\{'Content-Type':'application\/json'\},body:JSON\.stringify\(\{id:ev\.id,answer,taskId/.test(appSrc165),
+      '确认卡仍必须 POST /api/permission（SSE ask 协议与请求参数不变）');
+    assert.ok(/chatEl\.appendChild\(card\)/.test(appSrc165), '确认卡必须插在消息流里（chatEl），不是全屏遮罩');
+  }
+
+  ok('v2 M2 主界面重排：工具行一行一条（三态 ok/fail/timeout，成功折叠/失败展开错误首行，输出等宽 480px 内滚，按 seq 复用节点）+ 消息节奏（用户 --user-bubble 右气泡 max80%、助手无气泡 14px、思考过程一行折叠 320px、代码块语言头+复制）+ 流式增量（文本分段冻结、只重渲染活跃分段，禁止整段 innerHTML 重建，审计 M-1）+ 内联确认卡（命令块/风险/三键/倒计时/Esc/Y/N/A，非模态）');
 }
 
 // ---------- 164. v0.7.0 §1.2：app.js 不再是"不可加载"的覆盖率黑洞 ----------

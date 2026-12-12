@@ -391,6 +391,8 @@ main{flex:1;overflow-y:auto;padding:0 0 var(--sp-3);min-width:0;position:relativ
 .perm-card .perm-btns .perm-ghost:hover{background:var(--bg-2);color:var(--fg-1)}
 .perm-card .perm-esc{margin-left:var(--sp-1);font-family:var(--mono);font-size:var(--fs-micro);color:var(--fg-3);white-space:nowrap}
 .perm-card .perm-note{font-size:var(--fs-micro);color:var(--fg-3);line-height:1.6;white-space:normal}
+.perm-card .perm-note .perm-stop{float:right;margin-left:var(--sp-2);height:20px;padding:0 var(--sp-2);background:transparent;border:1px solid var(--border);border-radius:var(--r-chip);color:var(--fg-2);font-size:var(--fs-micro);line-height:1}
+.perm-card .perm-note .perm-stop:hover{background:var(--bg-2);color:var(--fg-1)}
 .perm-card.perm-timeout{opacity:.72}
 footer{flex:none;border-top:1px solid var(--border);background:var(--bg-1);padding:var(--sp-3) 18px}
 #composer{max-width:860px;margin:0 auto;display:flex;gap:var(--sp-2);align-items:flex-end}
@@ -1299,7 +1301,7 @@ textarea.fld{resize:vertical}
       <div class="shortcut-row" data-shortcut="Enter"><span class="kbd">Enter</span><span class="grow">发送；生成中 = 排队到本轮结束后发送</span></div>
       <div class="shortcut-row" data-shortcut="Shift+Enter"><span class="kbd">Shift+Enter</span><span class="grow">换行</span></div>
       <div class="shortcut-row" data-shortcut="⌘Enter"><span class="kbd">⌘Enter / Ctrl+Enter</span><span class="grow">发送；生成中 = ⚡ 插话（立即注入当前轮，不结束任务）</span></div>
-      <div class="shortcut-row" data-shortcut="y/n"><span class="kbd">y / n</span><span class="grow">权限确认：本次放行 / 拒绝（输入框内不触发）</span></div>
+      <div class="shortcut-row" data-shortcut="y/n"><span class="kbd">y / a / n</span><span class="grow">权限确认：本次放行 / 始终允许本会话 / 拒绝（输入框内不触发）</span></div>
       <div class="shortcut-note">输入法组合（isComposing）期间不触发上述快捷键；⌘ 在 Windows/Linux 上为 Ctrl。</div>
     </div>
   </div>

@@ -221,4 +221,35 @@ M.mutate({
   run: SEC165,
 });
 
+
+// ⑯ 确认卡回到全屏遮罩（历史 bug：遮住输入区与停止键）
+M.mutate({
+  name: '⑯ 确认卡改回全屏遮罩（modal-mask + position:fixed）',
+  file: 'src/web/app.js',
+  from: "  const card=document.createElement('div'); card.className='perm-card';",
+  to: "  const card=document.createElement('div'); card.className='modal-mask'; card.style.cssText='position:fixed;inset:0';",
+  expect: ['确认卡必须是 .perm-card 挂进消息流'],
+  run: SEC165,
+});
+
+// ⑰ 命令块丢类（风险/三键还在，但命令被渲成普通段落，看不清要执行什么）
+M.mutate({
+  name: '⑰ 确认卡命令块丢失 .perm-q（命令不再等宽呈现）',
+  file: 'src/web/app.js',
+  from: `'<div class="perm-q">'+esc(q)+'</div>'`,
+  to: `'<div class="perm-qq">'+esc(q)+'</div>'`,
+  expect: ['确认卡必须有命令块'],
+  run: SEC165,
+});
+
+// ⑱ A 键失效（键盘三档退化成 y/n；「始终允许本会话」只能靠鼠标点）
+M.mutate({
+  name: '⑱ A 键失不再是「始终允许本会话」',
+  file: 'src/web/app.js',
+  from: "  else if(e.key==='a'||e.key==='A'){ e.preventDefault(); settleAsk(entry,'always'); } // 始终允许本会话\n",
+  to: '',
+  expect: ['A 键 = 始终允许本会话'],
+  run: SEC165,
+});
+
 if (!M.report()) process.exit(1);

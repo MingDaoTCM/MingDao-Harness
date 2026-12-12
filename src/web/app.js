@@ -537,6 +537,9 @@ function aiContent(msg){
   msg.appendChild(d);
   msg._mdSegs=msg._mdSegs||[]; msg._mdSegs.push(d);
   msg._activeContent=d;
+  // §3.73 的「本轮轨迹摘要行」永远收在消息末尾：新建分段后把它挪回最后，
+  // 否则流式过程中它会夹在工具行与后续正文之间（截图上会「凭空出现在中间」）。
+  if(msg._traceRow && msg._traceRow.parentNode===msg) msg.appendChild(msg._traceRow);
   return d;
 }
 /** 冻结当前文本分段（工具行/回合收尾时调用）：只对这一个分段做一次完整 Markdown 渲染。 */
@@ -726,17 +729,31 @@ function askAnswerPlan(answer){
   if(answer==='allow'||answer==='y'||answer===true) return {post:'y', remember:false};
   return {post:'n', remember:false}; // deny / Esc / 超时：一律按拒绝回传
 }
+// v2 M2 §4.2 内联确认卡（非模态）：标题行（工具名 + 剩余倒计时）→ 命令块 → 风险说明 + 三键 + Esc 提示。
+// 协议与语义一个字没改：仍是 SSE ask 事件的同一张卡、POST /api/permission 的同一组参数、
+// 120s 超时=拒绝、停止优先（aborted 不 POST）。只重排了呈现。
 function askCardHtml(ev){
   const q=String((ev&&ev.question)||'');
+  // 工具名只用于标题展示：优先事件字段；否则取问题首词（服务端问题形如「bash …」），不参与判据。
+  const rawTool=String((ev&&(ev.tool||ev.name||ev.toolName))||'').trim();
+  const m=rawTool?null:q.match(/([A-Za-z][A-Za-z0-9_-]{1,31})/);
+  const tool=rawTool || (m?m[1]:'');
   const opts=Array.isArray(ev&&ev.options)&&ev.options.length?ev.options:null;
   const acts=opts
-    ? opts.map((/** @type {any} */ o)=>'<button data-a="'+esc(o.value)+'">'+esc(o.label||o.value)+'</button>').join('')+'<button class="danger" data-a="deny">拒绝</button>'
-    : '<button class="primary" data-a="allow">本次放行</button><button class="danger" data-a="deny">拒绝</button><button class="perm-always" data-a="always">始终允许本会话</button>';
-  return '<div class="perm-head">🔐 需要你确认<span class="perm-scope">本会话</span></div>'
+    ? opts.map((/** @type {any} */ o)=>'<button type="button" class="perm-ghost" data-a="'+esc(o.value)+'">'+esc(o.label||o.value)+'</button>').join('')+'<button type="button" class="perm-ghost" data-a="deny">拒绝</button>'
+    : '<button type="button" class="perm-allow" data-a="allow">本次放行</button>'
+      +'<button type="button" class="perm-ghost" data-a="deny">拒绝</button>'
+      +'<button type="button" class="perm-ghost" data-a="always">始终允许本会话</button>';
+  const risk=opts
+    ? '风险：请按上面的选项确认本次操作的范围。'
+    : '风险：本次工具调用按当前权限执行一次；「本次放行」只放行这一条，不会记住。';
+  return '<div class="perm-head"><span class="perm-ico" aria-hidden="true">⚠</span><span>需要你确认'+(tool?('：<b>'+esc(tool)+'</b>'):'')+'</span>'
+      +'<span class="perm-count" data-count>剩余 02:00</span></div>'
     +'<div class="perm-q">'+esc(q)+'</div>'
-    +'<div class="perm-acts">'+acts+'<button class="perm-stop" data-stop="1" title="停止本轮（与输入区的「■ 停止」同一条出口）">■ 停止本轮</button></div>'
-    +'<div class="perm-note">「始终允许本会话」只对<b>本会话</b>内相同确认（同一工具与参数）自动放行，不写入 config.json；刷新页面或新会话后失效。键盘：y = 本次放行，n = 拒绝，Esc = 拒绝。</div>'
-    +'<div class="perm-count" data-count>等待 02:00 后按「拒绝」处理</div>';
+    +'<div class="perm-acts"><p class="perm-risk">'+esc(risk)+'</p>'
+      +'<div class="perm-btns">'+acts+'<span class="perm-esc">Esc = 拒绝 · Y / N / A</span></div></div>'
+    +'<div class="perm-note">「始终允许本会话」只对<b>本会话</b>内相同确认（同一工具与参数）自动放行，不写入 config.json；刷新页面或新会话后失效。键盘：y = 本次放行，a = 始终允许本会话，n / Esc = 拒绝。'
+      +'<button type="button" class="perm-stop" data-stop="1" title="停止本轮（与运行条/右栏「■ 停止」同一条出口）">■ 停止本轮</button></div>';
 }
 
 // —— 内联权限确认：队列与渲染（普通文档流，不遮任何东西） ——
@@ -772,8 +789,8 @@ function mountNextAsk(){
   const tick=()=>{
     const left=Math.max(0, Math.ceil((ASK_UI_TIMEOUT_MS-(Date.now()-startedAt))/1000));
     if(count) count.textContent=left>0
-      ? '等待 '+String(Math.floor(left/60)).padStart(2,'0')+':'+String(left%60).padStart(2,'0')+' 后按「拒绝」处理'
-      : '已超时（120s），本次操作按「拒绝」处理';
+      ? '剩余 '+String(Math.floor(left/60)).padStart(2,'0')+':'+String(left%60).padStart(2,'0')
+      : '已超时（120s），按「拒绝」处理';
     if(left<=0){
       card.classList.add('perm-timeout');
       card.querySelectorAll('button').forEach((/** @type {any} */ b)=>{ b.disabled=true; });
@@ -800,6 +817,7 @@ document.addEventListener('keydown', (e)=>{
   if(e.key==='Escape'){ e.preventDefault(); settleAsk(entry,'deny','esc'); return; }
   if(typing) return;
   if(e.key==='y'||e.key==='Y'){ e.preventDefault(); settleAsk(entry,'allow'); }
+  else if(e.key==='a'||e.key==='A'){ e.preventDefault(); settleAsk(entry,'always'); } // 始终允许本会话
   else if(e.key==='n'||e.key==='N'){ e.preventDefault(); settleAsk(entry,'deny'); }
 });
 
@@ -2074,7 +2092,9 @@ function updateTraceSummary(msg) {
   const v = traceRoundForMsg(msg);
   if (!v.toolCount && !v.subCount) { if (msg._traceRow) msg._traceRow.hidden = true; return; }
   const row = ensureTraceSummary(msg);
-  row.hidden = false;
+  // 生成中不显示这一行摘要：流式期间工具行已经一行一条地把进展摆出来了，
+  // 再造一个「本轮 N 次工具调用」的浮标只会打断消息节奏（收尾后 attachTrajMeta 再显示）。
+  row.hidden = Boolean(generating);
   const btn = row.querySelector('.trace-summary') || row.firstChild;
   const summary = traceSummaryText(v);
   btn.textContent = '🧭 ' + summary + '  ›';
