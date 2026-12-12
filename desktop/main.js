@@ -36,6 +36,9 @@ import {
   selectEndpoint,
   updatesBase,
 } from './endpoint.js';
+// UI v2 §13.3：交付物文件操作（打开所在文件夹 / 另存为 / 默认应用打开）的**纯逻辑**层。
+// 路径围栏必须能在单测里零 electron 地逐条验证，所以判据不放本文件（test/desktop-file-actions.js）。
+import { resolveInside, safeFileNameForSave } from './file-actions.js';
 
 /**
  * v0.11.0（审计 P1）：**签名要求的唯一决策点**——打包版默认要求来源签名，无签名即拒绝；
@@ -403,6 +406,103 @@ async function createWindow() {
     } catch (e) {
       appLog('目录选择器失败：' + (e && /** @type {any} */ (e).message ? /** @type {any} */ (e).message : String(e)));
       return null;
+    }
+  });
+
+  // ── UI v2 §13.3：交付物文件操作（打开所在文件夹 / 另存为 / 默认应用打开）─────────────
+  // 渲染层只能送来 `{ path, root }`，而 `root` **不可信**：三个入口都先在主进程用
+  // resolveInside 做**独立**校验（绝对路径 + realpath 目录包含），不通过就完全不碰系统 API
+  // ——不接受渲染层的"请信任我"。能力面保持最小：reveal 只定位、open 只交给系统默认应用、
+  // saveAs 只**复制**（目标由系统保存对话框选）：这里没有任何删除/写入/改名原目录的能力。
+  /** @param {any} err @returns {string} */
+  const fileActionErr = (err) => String((err && err.message) || err);
+  /** 内部日志只记通道名与路径（交付物路径本身不含凭据；截断避免超长行）。 */
+  const logFileAction = (/** @type {string} */ msg) => appLog('[file-actions] ' + msg);
+  /** 校验失败统一返回（调用方**不得**再执行任何系统调用）。 */
+  const denyFileAction = (/** @type {string} */ channel, /** @type {any} */ target) => {
+    logFileAction('拒绝越界路径 channel=' + channel + ' path=' + String(target).slice(0, 300));
+    return { ok: false, error: '越界路径' };
+  };
+  /** IPC 载荷一律按对象读，畸形载荷当空对象（字段类型再由 resolveInside 判定）。 */
+  const fileActionPayload = (/** @type {any} */ payload) =>
+    payload && typeof payload === 'object' ? payload : {};
+
+  // 打开所在文件夹：只定位，不执行文件内容。
+  ipcMain.removeHandler('mdh:reveal-file');
+  ipcMain.handle('mdh:reveal-file', async (_evt, payload) => {
+    const { path: target, root } = fileActionPayload(payload);
+    const r = resolveInside(root, target);
+    if (!r.ok) return denyFileAction('mdh:reveal-file', target);
+    if (!fs.existsSync(r.path)) return { ok: false, error: '文件不存在' };
+    try {
+      shell.showItemInFolder(r.path);
+      return { ok: true };
+    } catch (e) {
+      logFileAction('showItemInFolder 失败：' + fileActionErr(e));
+      return { ok: false, error: '打开所在文件夹失败' };
+    }
+  });
+
+  // 另存为：源必须是 root 内的普通文件；目标路径**只**来自系统保存对话框（copyFile，不移动/不删除）。
+  ipcMain.removeHandler('mdh:save-file-as');
+  ipcMain.handle('mdh:save-file-as', async (_evt, payload) => {
+    const { path: target, root, defaultName } = fileActionPayload(payload);
+    const r = resolveInside(root, target);
+    if (!r.ok) return denyFileAction('mdh:save-file-as', target);
+    try {
+      if (!fs.statSync(r.path).isFile()) return { ok: false, error: '只能另存普通文件' };
+    } catch {
+      return { ok: false, error: '文件不存在' };
+    }
+    const fallbackName = path.basename(r.path);
+    const suggested = safeFileNameForSave(
+      typeof defaultName === 'string' && defaultName.trim() ? defaultName : fallbackName
+    );
+    /** @type {string} */
+    let defaultPath = suggested;
+    try {
+      defaultPath = path.join(app.getPath('downloads'), suggested);
+    } catch {}
+    /** @type {any} */
+    let picked;
+    try {
+      picked = await dialog.showSaveDialog(win, {
+        title: '另存为',
+        defaultPath,
+        buttonLabel: '保存',
+        properties: ['createDirectory', 'showOverwriteConfirmation'],
+      });
+    } catch (e) {
+      logFileAction('保存对话框失败：' + fileActionErr(e));
+      return { ok: false, error: '无法打开保存对话框' };
+    }
+    if (!picked || picked.canceled || !picked.filePath) return { ok: false, canceled: true };
+    try {
+      await fs.promises.copyFile(r.path, picked.filePath);
+      return { ok: true, savedTo: picked.filePath };
+    } catch (e) {
+      logFileAction('复制失败：' + fileActionErr(e));
+      return { ok: false, error: '保存失败' };
+    }
+  });
+
+  // 用默认应用打开：openPath 成功返回空字符串，失败返回可读错误文案（Electron 契约）。
+  ipcMain.removeHandler('mdh:open-file');
+  ipcMain.handle('mdh:open-file', async (_evt, payload) => {
+    const { path: target, root } = fileActionPayload(payload);
+    const r = resolveInside(root, target);
+    if (!r.ok) return denyFileAction('mdh:open-file', target);
+    if (!fs.existsSync(r.path)) return { ok: false, error: '文件不存在' };
+    try {
+      const err = await shell.openPath(r.path);
+      if (typeof err === 'string' && err) {
+        logFileAction('openPath 失败：' + err);
+        return { ok: false, error: err };
+      }
+      return { ok: true };
+    } catch (e) {
+      logFileAction('openPath 异常：' + fileActionErr(e));
+      return { ok: false, error: '打开文件失败' };
     }
   });
 }

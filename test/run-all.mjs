@@ -89,6 +89,9 @@ const SUITES = [
   ['deb-update', 'node', ['test/deb-update.js']],
   // v0.9.2：更新线路选择（香港/深圳）——候选/探测排序/24h 缓存/env 覆盖/镜像 404 回退香港 + main.js 接线（纯函数，零网络）
   ['desktop-endpoint', 'node', ['test/desktop-endpoint.js']],
+  // UI v2 §13.3：交付物文件操作（打开所在文件夹 / 另存为 / 默认应用打开）——路径围栏纯函数 +
+  // preload 暴露面 / main.js 接线绊线（零网络、零 electron）
+  ['desktop-file-actions', 'node', ['test/desktop-file-actions.js']],
   // v0.6.39：安装包目录裁剪（保留最近 N 版），纯逻辑
   ['prune-downloads', 'node', ['test/prune-downloads.js']],
   // v0.6.39：OSS 自定义域名证书绑定的 XML 语义（两个静默失败点）

@@ -4,8 +4,9 @@
 // 桌面版完全可以弹**系统原生目录选择器**并默认停在用户家目录。
 //
 // 安全纪律（与整个项目一致）：
-//   · 只暴露**一个**方法，不暴露 ipcRenderer 本体、不暴露 Node（渲染进程仍拿不到 require/fs）；
-//   · 通道名写死，主进程侧对参数只当"起点目录"用，不做任何字符串拼接；
+//   · 只暴露**白名单函数**，不暴露 ipcRenderer 本体、不暴露 Node（渲染进程仍拿不到 require/fs）；
+//   · 通道名写死，主进程侧对参数只当"起点目录 / 待操作文件"用，不做任何字符串拼接，
+//     且所有路径参数都会在主进程用 resolveInside 独立复核（渲染层传的 root 不可信）；
 //   · sandbox: true + contextIsolation: true 不变——preload 只能碰 contextBridge/ipcRenderer。
 const { contextBridge, ipcRenderer } = require('electron');
 
@@ -14,4 +15,16 @@ contextBridge.exposeInMainWorld('__MDH_DESKTOP__', {
   pickDirectory: (startDir) => ipcRenderer.invoke('mdh:pick-directory', startDir || null),
   /** 供前端判断"我在桌面壳里"（浏览器里为 undefined，会自动回退到内置浏览弹窗） */
   isDesktop: true,
+  /**
+   * UI v2 §13.3 交付物文件操作（三个**窄**能力，全部返回 { ok, ... } 结果对象）：
+   *   · reveal：在文件管理器里定位文件（不执行内容）；
+   *   · saveAs：另存为（主进程只做复制，目标由系统保存对话框选择）；
+   *   · open：交给系统默认应用打开。
+   * path / root 都由主进程用 resolveInside（realpath 目录包含）复核，越界一律拒绝。
+   */
+  fileActions: {
+    reveal: (path, root) => ipcRenderer.invoke('mdh:reveal-file', { path, root }),
+    saveAs: (path, root, defaultName) => ipcRenderer.invoke('mdh:save-file-as', { path, root, defaultName }),
+    open: (path, root) => ipcRenderer.invoke('mdh:open-file', { path, root }),
+  },
 });
