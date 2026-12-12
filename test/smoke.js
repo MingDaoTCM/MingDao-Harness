@@ -19051,6 +19051,122 @@ return { traceRoundView, toolStepView, traceSummaryText, traceRoundData, mergeSu
   ok('v0.6.28 §3.96 布局/性能：空窄条 #trajRail 及 42/44px 补偿全删（左栏贴 left:0、<900 正文左缘 0、主区右移=左栏宽度）+ header z-index 70 高于所有面板且 top 统一 var(--hdr-h,56px)、JS 加载/resize 实测写入 + TTFT 每回合只打 1 次（3 次请求行为实测）+ 四标签/⌘K/设置/状态条/错误卡/内联确认/左栏新建不回归');
 }
 
+// ---------- 165. v2 M2：主界面重排（工具行 / 消息节奏 / 流式增量 / 内联确认） ----------
+// 接 §148（P0 状态条/错误卡/内联确认）与 §151（轨迹收纳）。本节钉 v2 M2 的**呈现层契约**：
+//   ① 工具行一行一条（三态 ok/fail/timeout，成功折叠 / 失败展开错误首行，展开输出最高 480px 内滚）；
+//   ② 消息节奏（用户右对齐气泡 max 80% / 助手无气泡 / 思考过程一行默认折叠 / 代码块语言头+复制）；
+//   ③ 流式增量（已完成的文本分段冻结，只重渲染活跃分段——审计 M-1 的 O(n²) 不得回归）；
+//   ④ 内联确认卡（命令块 + 风险 + 三键 + 倒计时 + Esc/Y/N/A，非模态）。
+// 只断言结构与纯渲染，不启动浏览器；视觉版式由 scripts/ui-shot.mjs 截图人工核对。
+{
+  const htmlSrc165 = fs.readFileSync(path.join(srcDir, 'web', 'index.html'), 'utf8');
+  const appSrc165 = fs.readFileSync(path.join(srcDir, 'web', 'app.js'), 'utf8');
+  /** 取 app.js 里一个顶层 `function name(...) {...}` 的源码（闭合括号在行首）。 */
+  function fn165(name) {
+    const start = appSrc165.indexOf(`function ${name}(`);
+    assert.ok(start >= 0, `（前置）app.js 必须定义 ${name}()`);
+    const end = appSrc165.indexOf('\n}\n', start);
+    assert.ok(end > start, `（前置）${name}() 必须可完整切出`);
+    return appSrc165.slice(start, end + 2);
+  }
+  /** 取一条 CSS 规则的全文（selector{...}，按花括号配对）。 */
+  function rule165(selector) {
+    const i = htmlSrc165.indexOf(selector + '{');
+    assert.ok(i >= 0, `（前置）应能定位 CSS 规则：${selector}`);
+    let depth = 0, j = i + selector.length;
+    for (; j < htmlSrc165.length; j++) {
+      if (htmlSrc165[j] === '{') depth += 1;
+      else if (htmlSrc165[j] === '}') { depth -= 1; if (!depth) break; }
+    }
+    return htmlSrc165.slice(i, j + 1);
+  }
+
+  // —— ① 工具行：一行一条 / 三态 / 失败展开 / 输出折叠高度 ——
+  {
+    const startSrc = fn165('renderToolStartEvent');
+    const doneSrc = fn165('renderToolEvent');
+    const denySrc = fn165('renderToolDeniedEvent');
+    // 事件字段与去重逻辑不变：同一 seq 复用同一行（开始/完成不换节点），仍复用 toolStepView。
+    assert.ok(/msg\._toolRows\.get\(ev\.seq\)/.test(appSrc165), '工具行必须按 seq 复用节点（不换行、不跳位）');
+    assert.ok(/toolStepView\(ev, false\)/.test(startSrc) && /toolStepView\(ev, true\)/.test(doneSrc),
+      '工具行必须复用既有 toolStepView（不得另算一套摘要）');
+    assert.ok(/toolRowFor\(msg, ev,/.test(startSrc) && /toolRowFor\(msg, ev,/.test(doneSrc) && /ev\.seq/.test(appSrc165),
+      '工具行仍读既有事件字段 ev.seq（不改事件结构）');
+    // 一行一条的结构：details.trow + summary（状态点/工具名/参数摘要/时长/▸）+ pre.tout。
+    const rowSrc = fn165('buildToolRow');
+    for (const cls of ["wrap.className='trow trow-'", "sum=document.createElement('summary')", "dot.className='t-dot'",
+      "name.className='t-name'", "args.className='t-args'", "dur.className='t-dur'", "out.className='tout'"]) {
+      assert.ok(rowSrc.includes(cls), `工具行结构必须包含 ${cls}（一行一条的 DOM 形状）`);
+    }
+    // 三态：live/ok/fail/timeout（超时橙色）；失败默认展开错误首行，成功默认折叠。
+    const stateSrc = fn165('toolRowState');
+    assert.ok(/return 'live'/.test(stateSrc) && /return 'timeout'/.test(stateSrc) && /'fail' : 'ok'/.test(stateSrc),
+      '工具行必须区分 live / timeout / fail / ok 四态（超时单独成态，不能混成 fail）');
+    assert.ok(/timedOut|超时/.test(stateSrc), '超时判据必须来自 bash 结果或错误文案（服务端既有字段）');
+    assert.ok(/state==='fail' \|\| openTraceTools\.has\(key\)/.test(rowSrc), '成功默认折叠、失败默认展开（展开态记到本会话 openTraceTools）');
+    assert.ok(/state==='fail'\|\|state==='timeout'/.test(doneSrc), '失败/超时的工具行必须自动展开');
+    // CSS：三态配色 + 展开输出等宽 480px 内滚 + 参数摘要单行省略。
+    const toolsCss = rule165('.tools');
+    assert.ok(/border:1px solid var\(--border\)/.test(toolsCss) && /border-radius:var\(--r-card\)/.test(toolsCss), '工具行组必须有卡片外框（r-card）');
+    const summaryCss = rule165('.trow>summary');
+    assert.ok(/height:32px/.test(summaryCss) && /grid-template-columns/.test(summaryCss), '工具行 summary 必须是 32px 单行网格');
+    const tArgsCss = rule165('.t-args');
+    assert.ok(/text-overflow:ellipsis/.test(tArgsCss) && /white-space:nowrap/.test(tArgsCss), '参数摘要必须单行省略');
+    const toutCss = rule165('.tout');
+    assert.ok(/max-height:480px/.test(toutCss) && /overflow:auto/.test(toutCss), '展开输出必须最高 480px、内部滚动');
+    assert.ok(/font-family:var\(--mono\)/.test(toutCss), '展开输出必须等宽');
+    assert.ok(/\.trow-ok \.t-dot\{background:var\(--ok\)\}/.test(htmlSrc165), '成功行必须绿点');
+    assert.ok(/\.trow-fail \.t-dot\{background:var\(--err\)\}/.test(htmlSrc165), '失败行必须红点');
+    assert.ok(/\.trow-fail\{background:var\(--tint-err\)\}/.test(htmlSrc165), '失败行必须有 tint-err 行底');
+    assert.ok(/\.trow-timeout \.t-dot\{background:var\(--warn\)\}/.test(htmlSrc165), '超时行必须橙点');
+  }
+
+  // —— ② 消息节奏：用户右气泡 / 助手无气泡 / 思考过程一行折叠 / 代码块语言头+复制 ——
+  {
+    const bubbleCss = rule165('.msg-user .bubble');
+    assert.ok(/background:var\(--user-bubble\)/.test(bubbleCss) && /max-width:80%/.test(bubbleCss),
+      '用户消息必须是右对齐气泡：--user-bubble 底 + 最大宽 80%');
+    const aiCss = rule165('.msg-ai');
+    assert.ok(!/background:/.test(aiCss), '助手正文不得有气泡底（无气泡，直接铺在对话列）');
+    assert.ok(/font-size:var\(--fs-body\)/.test(aiCss), '助手正文必须是 14px 正文阶（--fs-body）');
+    // 思考过程：一行「▸ 思考过程 · 12s」，默认折叠（无 open 属性 / 流式不强制展开）。
+    const reasoningSrc = fn165('addReasoning');
+    assert.ok(/class="r-chev"/.test(reasoningSrc) && /data-think-meta/.test(reasoningSrc), '思考过程必须有一行头：chevron + 时长');
+    assert.ok(!/open/.test(reasoningSrc), '思考过程默认折叠（addReasoning 不得写 open 属性）');
+    // 流式处理分支里也不许把 <details> 撕开（旧实现是 if(!parentElement.open) open=true）。
+    const iReason = appSrc165.indexOf("else if(ev.type==='reasoning')");
+    const iReasonEnd = appSrc165.indexOf("else if(ev.type==='appSearch')", iReason);
+    assert.ok(iReason >= 0 && iReasonEnd > iReason, '（前置）应能切出 reasoning 事件分支');
+    const reasonBranch = appSrc165.slice(iReason, iReasonEnd);
+    assert.ok(!/\.open\s*=\s*true/.test(reasonBranch), '思考过程流式时不得强制展开（默认折叠的一行头不得被撕开）');
+    assert.ok(!/reason\.parentElement\.open=true/.test(appSrc165), '流式期间不得强制展开思考过程');
+    const rCss = rule165('.reasoning summary');
+    assert.ok(/height:24px/.test(rCss) && /font-size:var\(--fs-caption\)/.test(rCss), '思考过程头必须是一行 24px / 12px');
+    const rBodyCss = rule165('.reasoning .body');
+    assert.ok(/max-height:320px/.test(rBodyCss) && /overflow:auto/.test(rBodyCss), '思考过程展开后必须限高 320px 内滚');
+    // 代码块：语言头 + 复制按钮，复用现有高亮函数。
+    assert.ok(/class="cb-banner"/.test(fs.readFileSync(path.join(srcDir, 'web', 'util.js'), 'utf8')), '代码块必须有语言头（cb-banner）');
+    assert.ok(/cb-copy/.test(fs.readFileSync(path.join(srcDir, 'web', 'util.js'), 'utf8')), '代码块必须有复制按钮');
+    assert.ok(/highlight\(/.test(fs.readFileSync(path.join(srcDir, 'web', 'util.js'), 'utf8')), '代码块必须复用现有高亮函数 highlight()');
+  }
+
+  // —— ③ 流式增量：已完成的文本分段冻结，只重渲染活跃分段（审计 M-1 的 O(n²) 不得回归） ——
+  {
+    const ensureSrc = fn165('aiContent');
+    assert.ok(/msg\._activeContent/.test(ensureSrc) && /_mdSegs/.test(ensureSrc), '正文必须按「文本分段」管理（msg._activeContent / _mdSegs）');
+    const freezeSrc = fn165('freezeAiContent');
+    assert.ok(/renderMarkdown\(c\._segRaw\|\|''\)/.test(freezeSrc) && /msg\._activeContent=null/.test(freezeSrc),
+      '冻结分段必须只对这一段做一次 Markdown 渲染，然后切到新分段');
+    assert.ok(/freezeAiContent\(msg\)/.test(fn165('renderToolStartEvent')), '工具开始前必须先冻结当前文本分段（保证事件先后顺序）');
+    // 关键回归：不得再每帧把整段 raw 全量重建。
+    assert.ok(!/innerHTML=renderMarkdown\(raw\)/.test(appSrc165), '流式不得再整段 innerHTML 重建（审计 M-1 / DESIGN-UI-v2 §4.3）');
+    assert.ok(/seg\.innerHTML=renderMarkdown\(seg\._segRaw\|\|''\)/.test(appSrc165), '每次 rAF 只能重渲染当前活跃分段');
+    assert.ok(/freezeAiContent\(msg\);/.test(appSrc165), '回合收尾必须冻结活跃分段（不再整段重建）');
+  }
+
+  ok('v2 M2 主界面重排：工具行一行一条（三态 ok/fail/timeout，成功折叠/失败展开错误首行，输出等宽 480px 内滚，按 seq 复用节点）+ 消息节奏（用户 --user-bubble 右气泡 max80%、助手无气泡 14px、思考过程一行折叠 320px、代码块语言头+复制）+ 流式增量（文本分段冻结、只重渲染活跃分段，禁止整段 innerHTML 重建，审计 M-1）');
+}
+
 // ---------- 164. v0.7.0 §1.2：app.js 不再是"不可加载"的覆盖率黑洞 ----------
 // 前端 app.js 是浏览器模块，过去 node 测试只读文本/eval 切片，V8 覆盖率里它永远是 0%。
 // 这里用最小 DOM 桩把 app.js 真正 import 一次：顶层接线（约 2.6k 代码行的赋值/事件绑定/初始化）

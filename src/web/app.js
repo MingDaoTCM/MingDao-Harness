@@ -528,8 +528,32 @@ function initSideNav() {
 
 
 function newAiMsg(ts){ const el=document.createElement('div'); el.className='msg-ai'; const t=msgTimeText(ts); if(t){ const m=document.createElement('div'); m.className='msg-time'; m.textContent=t; el.appendChild(m); } chatEl.appendChild(el); scrollBottom(); return el; }
-function aiContent(msg){ const c=msg.querySelector('.content'); return c || (()=>{const d=document.createElement('div');d.className='content';msg.appendChild(d);return d;})(); }
-function addReasoning(msg){ const d=document.createElement('details'); d.className='reasoning'; d.innerHTML='<summary>思考过程</summary><div class="body"></div>'; msg.appendChild(d); return d.querySelector('.body'); }
+// v2 M2 §4.3：助手正文不再整段 innerHTML 重建（审计 M-1 的 O(n²)）——正文拆成「文本分段」，
+// 已完成的分段冻结，流式只重渲染**最后一个**（活跃）分段；工具行按事件顺序插在分段之间。
+function aiContent(msg){
+  const c=msg._activeContent;
+  if(c && c.parentNode===msg) return c;
+  const d=document.createElement('div'); d.className='content'; d._segRaw='';
+  msg.appendChild(d);
+  msg._mdSegs=msg._mdSegs||[]; msg._mdSegs.push(d);
+  msg._activeContent=d;
+  return d;
+}
+/** 冻结当前文本分段（工具行/回合收尾时调用）：只对这一个分段做一次完整 Markdown 渲染。 */
+function freezeAiContent(msg){
+  const c=msg&&msg._activeContent; if(!c) return;
+  c.innerHTML=renderMarkdown(c._segRaw||'');
+  c.dataset.frozen='1';
+  if(!String(c._segRaw||'').trim() && !c.innerHTML.trim()) c.remove();
+  msg._activeContent=null;
+}
+// v2 M2 §4.3：思考过程收成一行「▸ 思考过程 · 12s」，**默认折叠**（旧实现流式时强制展开）。
+function addReasoning(msg){
+  const d=document.createElement('details'); d.className='reasoning';
+  d.innerHTML='<summary><span class="r-chev" aria-hidden="true">▸</span><span>思考过程</span><span class="think-meta" data-think-meta></span></summary><div class="body"></div>';
+  msg.appendChild(d);
+  return d.querySelector('.body');
+}
 
 // v0.8.1｜应用模式的引用汇总：正文结束后把 appCitation 帧汇总成「参考：<title> — <url>」，
 // 最多 5 条（按 url/标题去重）；沿用既有 msg-sys 容器，不新增 UI 块。关闭态永不调用。
@@ -547,16 +571,99 @@ function renderAppCitations(msg, list, scrollFn){
 function addUser(text, ts){ const el=document.createElement('div'); el.className='msg-user'; const t=msgTimeText(ts); el.innerHTML='<div class="bubble">'+esc(text)+(t?'<span class="msg-time">'+esc(t)+'</span>':'')+'</div>'; chatEl.appendChild(el); renderEmptyState(); scrollBottom(); }
 
 const runningTools = new Map();
-// P1-1 工具时间线（v0.6.19 §3.70）保留为轨迹详情的渲染原语（toolStepNode/paintToolStep/
-// toolTimelineSummary）；§3.73 起对话流不再挂载内联卡——每轮只留一行摘要，详情进右栏/末尾区块。
+// P1-1 工具时间线（v0.6.19 §3.70）保留为**右栏轨迹详情**的渲染原语（toolStepNode/paintToolStep）；
+// v2 M2 §4.1 起对话流里每轮内联的是「一行一条的工具行」（下面这组），不再挂整块时间线卡。
+//
+// 工具行规格（DESIGN-UI-v2 §4.1）：[状态点] 工具名(mono) 参数摘要(单行省略) 时长 ▸
+//   三态：ok 绿点 / fail 红点 + 行底 tint-err / timeout 橙点；
+//   成功默认折叠、失败默认展开错误首行；展开后输出等宽、最高 480px、内部滚动；
+//   展开态按「轮次:seq」记到本会话（openTraceTools，与右栏轨迹详情共用同一份展开记忆）。
+//   事件字段与去重逻辑不改：仍吃同一份 toolStart/tool/toolDenied 事件与 msg._traj。
+function toolRowState(ev, done){
+  if(!done) return 'live';
+  const r=(ev&&ev.result)||{};
+  if(r && (r.timedOut===true || /超时|timeout/i.test(String(r.error||'')))) return 'timeout';
+  return (r.ok===false)||(ev&&ev.denied) ? 'fail' : 'ok';
+}
+function toolsHostOf(msg){
+  if(!msg) return null;
+  if(msg._toolsHost && msg._toolsHost.parentNode===msg) return msg._toolsHost;
+  const box=document.createElement('div');
+  box.className='tools'; box.setAttribute('aria-label','工具调用');
+  msg.appendChild(box);
+  msg._toolsHost=box;
+  return box;
+}
+function toolRowKey(msg, seq){ return String((msg&&msg._round)||0)+':'+String(seq); }
+function buildToolRow(msg, step, state){
+  const key=toolRowKey(msg, step.seq);
+  const wrap=document.createElement('details');
+  wrap.className='trow trow-'+state;
+  wrap.dataset.seq=String(step.seq==null?'':step.seq);
+  const sum=document.createElement('summary');
+  const dot=document.createElement('span'); dot.className='t-dot'; dot.setAttribute('aria-hidden','true');
+  const name=document.createElement('span'); name.className='t-name';
+  const args=document.createElement('span'); args.className='t-args';
+  const dur=document.createElement('span'); dur.className='t-dur';
+  const chev=document.createElement('span'); chev.className='t-chev'; chev.setAttribute('aria-hidden','true'); chev.textContent='▸';
+  for(const n of [dot, name, args, dur, chev]) sum.appendChild(n);
+  const out=document.createElement('pre'); out.className='tout'; out.hidden=true;
+  wrap.appendChild(sum); wrap.appendChild(out);
+  wrap.open = state==='fail' || openTraceTools.has(key); // 失败默认展开错误首行；其余按本会话记忆
+  if(wrap.open) openTraceTools.add(key);
+  wrap.addEventListener('toggle', ()=>{ if(wrap.open) openTraceTools.add(key); else openTraceTools.delete(key); });
+  return { el: wrap, name, args, dur, out };
+}
+function paintToolRow(row, step, state, fullText){
+  if(!row) return;
+  row.el.className='trow trow-'+state;
+  row.name.textContent=step.name;
+  row.args.textContent=step.args||'';
+  row.dur.textContent=state==='live' ? '执行中…' : (step.dur||'');
+  const text=String(fullText==null?'':fullText);
+  row.out.textContent=text;
+  row.out.hidden=text==='';
+  row.el.title=step.name+(step.args?(' · '+step.args):'')+(state==='live'?'（执行中…）':'');
+}
+/** 取（或创建）这一轮消息的工具行表；同一 seq 复用同一行（开始/完成不换节点，不跳位）。 */
+function toolRowFor(msg, ev, step, state){
+  msg._toolRows=msg._toolRows||new Map();
+  let row=msg._toolRows.get(ev.seq);
+  if(!row){
+    row=buildToolRow(msg, step, state);
+    toolsHostOf(msg).appendChild(row.el);
+    msg._toolRows.set(ev.seq, row);
+  }
+  return row;
+}
 function renderToolStartEvent(ev){
   traceToolStarted(activeAiMsg, ev);
+  const msg=activeAiMsg; if(!msg||!ev) return;
+  // 工具开始 = 当前文本分段到此为止：冻结它，后续正文另起一段（保持事件先后顺序）。
+  freezeAiContent(msg);
+  const step=toolStepView(ev, false);
+  paintToolRow(toolRowFor(msg, ev, step, 'live'), step, 'live', '');
+  scrollBottom();
 }
 function renderToolEvent(ev){
   traceToolFinished(activeAiMsg, ev);
+  const msg=activeAiMsg; if(!msg||!ev) return;
+  const step=toolStepView(ev, true);
+  const state=toolRowState(ev, true);
+  const row=toolRowFor(msg, ev, step, state);
+  paintToolRow(row, step, state, (step.output && step.output.full) ? step.output.full : step.result);
+  if(state==='fail'||state==='timeout'){ row.el.open=true; openTraceTools.add(toolRowKey(msg, ev.seq)); }
+  scrollBottom();
 }
 function renderToolDeniedEvent(ev){
   traceToolDenied(activeAiMsg, ev);
+  const msg=activeAiMsg; if(!msg||!ev) return;
+  const fake={ seq: ev.seq, name: ev.name, args: ev.args, denied: ev.reason||'未授权', result: { ok: false, error: ev.reason||'未授权' } };
+  const step=toolStepView(fake, true);
+  const row=toolRowFor(msg, ev, step, 'fail');
+  paintToolRow(row, step, 'fail', String(ev.reason||'未授权'));
+  row.el.open=true; openTraceTools.add(toolRowKey(msg, ev.seq));
+  scrollBottom();
 }
 function renderTodos(todos,msg){
   const ul=document.createElement('ul'); ul.className='todo';
@@ -944,7 +1051,7 @@ async function send(){
   const sentAttachments=attachments;
   attachments=[]; renderAttachments();
   addUser(text||(sentAttachments.map(a=>(a.type==='image'?'🖼 ':'📄 ')+a.name).join(' ')), new Date().toISOString());
-  const msg=newAiMsg(new Date().toISOString()); const content=aiContent(msg); let raw='';
+  const msg=newAiMsg(new Date().toISOString()); let content=aiContent(msg); let raw='';
   activeAiMsg=msg; msg._traj=[]; msg._steps=0; msg._round=++turnSeq; msg._startedAt=Date.now(); msg._endedAt=null; pendingSubagent=null; curSteps=0; curWorkT0=Date.now();
   // P0-1：本轮开始 → 运行状态条归零（上一轮的费用/首帧/工具数不许泄漏到本轮；上下文基数保留）
   runState.rawPhase='发请求（等首帧）'; runState.phase='等首帧'; runState.aborted=false;
@@ -972,8 +1079,12 @@ async function send(){
   const nearBottom=()=> scroller? (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 90) : true;
   const scroll=()=>{ if(nearBottom()&&scroller) scroller.scrollTop = scroller.scrollHeight; };
   let pending=false;
-  const update=()=>{ if(pending) return; pending=true; requestAnimationFrame(()=>{ pending=false; content.innerHTML=renderMarkdown(raw); scroll(); }); };
-  const onActivity=()=>{ if(think.parentNode) think.remove(); if(reason&&reason.parentElement){ reason.parentElement.open=false; reason.parentElement.querySelector('summary').classList.remove('live'); } };
+  // v2 M2 §4.3 / 审计 M-1：流式只重渲染**当前活跃的文本分段**（O(1) 个分段），已完成分段的 DOM
+  // 与文本冻结不再参与——不再是「每帧把整段 raw 全量 innerHTML 重建」。
+  const update=()=>{ if(pending) return; pending=true; requestAnimationFrame(()=>{ pending=false; const seg=msg._activeContent; if(!seg) return; content=seg; seg.innerHTML=renderMarkdown(seg._segRaw||''); scroll(); }); };
+  // v2 M2 §4.3：思考过程默认折叠——onActivity 只收掉「思考中」脉动并定格时长，**不再**强制展开/收起
+  // （用户自己点的展开态保持，不被流式事件打断）。
+  const onActivity=()=>{ if(think.parentNode) think.remove(); if(reason&&reason.parentElement){ const det=reason.parentElement; det.querySelector('summary').classList.remove('live'); const meta=det.querySelector('[data-think-meta]'); if(meta){ const ms=Math.max(0,(msg._reasonEnd||Date.now())-(msg._reasonStart||Date.now())); meta.textContent=fmtDur(ms); } } };
   updateTasksPanel();
   // 权限确认应答（§138）：弹窗返回 {answer, aborted}——`aborted=true` 表示这条确认是被「停止」
   // 解除的（服务端已按「拒绝」落定），此时**不再**回 POST /api/permission：回了只会拿到 409，
@@ -1113,27 +1224,37 @@ async function send(){
         if (ev.subagent && pendingSubagent) pendingSubagent = mergeSubagentProgress(pendingSubagent, ev.subagent);
         updateTraceSummary(activeAiMsg);
         if (ev.subagent) renderSubagentSections(); }
-      if(ev.type==='text'){ curPhase='模型输出中'; runState.rawPhase='解码中（收到增量）'; runState.phase='解码中'; runState.contentChars=raw.length; onActivity(); raw+=ev.delta; update(); }
-      else if(ev.type==='reasoning'){ if(!reason){ reason=addReasoning(msg); reason.dataset.full=''; } if(!reason.parentElement.open) reason.parentElement.open=true; reason.parentElement.querySelector('summary').classList.add('live'); reason.dataset.full+=ev.delta; const full=reason.dataset.full; reason.textContent=(full.length>9000?full.slice(-9000)+'\n…（思考内容较长，仅显示末尾；已 '+full.length+' 字符）':full); reason.scrollTop=reason.scrollHeight; scroll(); }
+      if(ev.type==='text'){ curPhase='模型输出中'; runState.rawPhase='解码中（收到增量）'; runState.phase='解码中'; runState.contentChars=raw.length; onActivity(); const seg=aiContent(msg); content=seg; seg._segRaw=(seg._segRaw||'')+ev.delta; raw+=ev.delta; update(); }
+      else if(ev.type==='reasoning'){
+        // v2 M2 §4.3：一行「▸ 思考过程 · 12s」，默认折叠；时长 = 首个/最近一个 reasoning 增量的间隔。
+        if(!reason){ reason=addReasoning(msg); reason.dataset.full=''; msg._reasonStart=Date.now(); }
+        msg._reasonEnd=Date.now();
+        const det=reason.parentElement;
+        det.querySelector('summary').classList.add('live');
+        const meta=det.querySelector('[data-think-meta]');
+        if(meta) meta.textContent=fmtDur(Math.max(0, msg._reasonEnd-msg._reasonStart));
+        reason.dataset.full+=ev.delta; const full=reason.dataset.full;
+        reason.textContent=(full.length>9000?full.slice(-9000)+'\n…（思考内容较长，仅显示末尾；已 '+full.length+' 字符）':full);
+        reason.scrollTop=reason.scrollHeight; scroll(); }
       // v0.8.1｜应用模式三帧（搜索 / 阅读 / 引用）：都沿用既有 msg-sys 容器，不新造 UI 块。
       else if(ev.type==='appSearch'){ onActivity(); showThink();
         const qs=Array.isArray(ev.queries)?ev.queries.filter(Boolean).map(String):[];
         const n=Array.isArray(ev.results)?ev.results.length:0;
         const d=document.createElement('div'); d.className='msg-sys';
         d.textContent='🔍 搜索：'+(qs.length?qs.join('、'):'（无关键词）')+(n?' · '+n+' 条':'');
-        // 搜索/阅读发生在正文之前：插在正文容器之前，读起来才是「先搜索、再回答」。
-        if(content.parentNode===msg) msg.insertBefore(d,content); else msg.appendChild(d); scroll(); }
+        // 搜索/阅读发生在正文之前：插在当前正文分段之前，读起来才是「先搜索、再回答」。
+        const ref=msg._activeContent; if(ref&&ref.parentNode===msg) msg.insertBefore(d,ref); else msg.appendChild(d); scroll(); }
       else if(ev.type==='appFetch'){ onActivity(); showThink();
         const d=document.createElement('div'); d.className='msg-sys';
         d.textContent='📄 阅读：'+String(ev.url||ev.title||'');
-        if(content.parentNode===msg) msg.insertBefore(d,content); else msg.appendChild(d); scroll(); }
+        const ref=msg._activeContent; if(ref&&ref.parentNode===msg) msg.insertBefore(d,ref); else msg.appendChild(d); scroll(); }
       else if(ev.type==='appCitation'){ const title=String(ev.title||''), url=String(ev.url||''); if(title||url) citations.push({title,url}); }
       else if(ev.type==='appTitle'){ /* 服务端会话标题：只用于改名（done 后 refreshSessions 刷新），正文不渲染 */ }
       // v0.8.2（T02）：安全拒答是**撤回**终态——清空本轮已经流出的正文/思考缓冲与 DOM，
       // 只留一条固定拒答提示（服务端 message 优先；缺省用与 src/app-protocol.js 同款的固定文案）。
       // 只动本轮这条 AI 消息，不动任何历史消息（只增不删的例外仅限"被撤回的本轮内容"）。
       else if(ev.type==='appRefusal'){ onActivity();
-        raw=''; if(content) content.innerHTML='';
+        raw=''; if(msg._activeContent){ msg._activeContent._segRaw=''; msg._activeContent.innerHTML=''; }
         if(reason&&reason.parentElement) reason.parentElement.remove();
         reason=null;
         citations.length=0;
@@ -1146,7 +1267,7 @@ async function send(){
       else if(ev.type==='toolStart'){ stepsCount+=1; curSteps+=1; curPhase=ev.name==='task'?'子 Agent 执行中':'执行工具中'; runState.rawPhase=curPhase; runState.phase='执行工具'; msg._steps=curSteps; msg._traj.push({kind:'tool', seq:ev.seq, name:ev.name, args:ev.args, t:Date.now(), done:false}); onActivity(); update(); renderToolStartEvent(ev); renderWorkStatus(); }
       else if(ev.type==='code'){ onActivity(); const pre=document.createElement('pre'); pre.innerHTML='<code>'+highlight(ev.code,ev.lang)+'</code>'; insertBeforeActiveMsg(pre); scroll(); }
       else if(ev.type==='tool'){ onActivity(); update(); runningTools.delete(ev.seq); const tj=msg._traj.find(x=>x.kind==='tool'&&x.seq===ev.seq); if(tj){ tj.done=true; tj.result=ev.result; tj.durationMs=ev.durationMs; } renderToolEvent(ev); }
-      else if(ev.type==='toolDenied'){ onActivity(); const tj=msg._traj.find(x=>x.kind==='tool'&&x.seq===ev.seq); if(tj){ tj.done=true; tj.denied=ev.reason||'未授权'; } renderToolDeniedEvent(ev); const d=document.createElement('div'); d.className='errline'; d.textContent='✖ '+(ev.reason==='未授权'||!ev.reason?'未授权':ev.reason)+'：'+ev.name; msg.appendChild(d); scroll(); }
+      else if(ev.type==='toolDenied'){ onActivity(); const tj=msg._traj.find(x=>x.kind==='tool'&&x.seq===ev.seq); if(tj){ tj.done=true; tj.denied=ev.reason||'未授权'; } renderToolDeniedEvent(ev); scroll(); }
       else if(ev.type==='banner'){ renderBanner(ev); }
       else if(ev.type==='steer'){
         // v0.6.40：queued 是 POST 即时应答（同页 steerInput 已反馈，不重复插行）；
@@ -1159,7 +1280,7 @@ async function send(){
       else if(ev.type==='usage'){ onActivity(); runState.cost=String(ev.cost||'');
         // P1-4：本**轮**实际用到的模型（服务端 usage.modelName）——不是"当前选择"的猜测。
         if(ev.modelName){ runState.turnModel=String(ev.modelName); const ce=modelsCache.find((m)=>m&&(m.id||m.name)===runState.turnModel); runState.modelLabel=ce?String(ce.label||ce.id||ce.modelName||ce.name||''):runState.modelLabel; }
-        renderWorkStatus(); const u=document.createElement('div'); u.className='usage'; u.textContent=''+ev.modelName+' · ↑'+ev.usage.prompt_tokens+' ↓'+ev.usage.completion_tokens+' tokens · '+((ev.durationMs||0)/1000).toFixed(1)+'s'+ev.cost; msg.insertBefore(u, content); scroll(); }
+        renderWorkStatus(); const u=document.createElement('div'); u.className='usage'; u.textContent=''+ev.modelName+' · ↑'+ev.usage.prompt_tokens+' ↓'+ev.usage.completion_tokens+' tokens · '+((ev.durationMs||0)/1000).toFixed(1)+'s'+ev.cost; const uref=msg._activeContent; if(uref&&uref.parentNode===msg) msg.insertBefore(u,uref); else msg.appendChild(u); scroll(); }
       else if(ev.type==='error'){ console.log('[MingDao] error 事件：' + ev.message); onActivity();
         // §138 Bug C：服务端已按超时把这条确认作废（pendingAsk 清空），前端若继续挂着那个弹窗，
         // 用户再点「允许」只会拿到 409 且毫无提示，弹窗还会一个个叠起来（界面"像卡住"）。
@@ -1203,7 +1324,7 @@ async function send(){
     // 具体错误形态已进日志（fetch failed 等不再绕开续跑提示）。
     d.textContent=(e&&e.name==='AbortError')?(killedByWatchdog?'响应超时已中断（120 秒无任何响应），请重试':'已中断'):('连接中断，本轮未完成。已执行的工作已保存检查点——直接发送「继续」即可从断点续跑（' + Math.round((Date.now() - workT0) / 1000) + 's · ' + stepsCount + ' 步）。');
     msg.appendChild(d); scroll(); }
-  finally{ clearInterval(hintTimer); disarm(); clearTimeout(stopFallbackTimer); stopFallbackTimer=null; stopping=false; turnAbortCtrl=null; generating=false; setBtn(); curTaskId=null; curPhase='模型推理中'; console.log('[MingDao] 回合收尾：generating=false，按钮恢复发送'); if(runState.lastTurnMs==null) runState.lastTurnMs=Math.max(0, Date.now()-workT0); pending=false; msg._endedAt=Date.now(); finalizePendingSubagent(msg); content.innerHTML=renderMarkdown(raw); renderAppCitations(msg, citations, scroll); attachTrajMeta(msg); renderTracePanels(); activeAiMsg=null; curWorkT0=0; if(!runState.aborted){ runState.rawPhase='空闲'; runState.phase='空闲'; } else { runState.rawPhase='已中止'; runState.phase='已中止'; } renderWorkStatus(); scroll(); updateTasksPanel(); settleSteering(); drainQueue(); }
+  finally{ clearInterval(hintTimer); disarm(); clearTimeout(stopFallbackTimer); stopFallbackTimer=null; stopping=false; turnAbortCtrl=null; generating=false; setBtn(); curTaskId=null; curPhase='模型推理中'; console.log('[MingDao] 回合收尾：generating=false，按钮恢复发送'); if(runState.lastTurnMs==null) runState.lastTurnMs=Math.max(0, Date.now()-workT0); pending=false; msg._endedAt=Date.now(); finalizePendingSubagent(msg); freezeAiContent(msg); renderAppCitations(msg, citations, scroll); attachTrajMeta(msg); renderTracePanels(); activeAiMsg=null; curWorkT0=0; if(!runState.aborted){ runState.rawPhase='空闲'; runState.phase='空闲'; } else { runState.rawPhase='已中止'; runState.phase='已中止'; } renderWorkStatus(); scroll(); updateTasksPanel(); settleSteering(); drainQueue(); }
 }
 
 let curTaskId=null; // 本轮 SSE 任务 id（质检 L1：主停止按钮只断本任务，不再误伤其他 tab）

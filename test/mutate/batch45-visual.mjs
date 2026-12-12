@@ -13,6 +13,8 @@
 import { makeMutator } from './lib.mjs';
 const M = makeMutator();
 const SEC = () => M.section('155');
+// v2 M2 起本批同时覆盖 §165（工具行 / 消息节奏 / 流式增量）。
+const SEC165 = () => M.section('165');
 
 // ① 对比度回退：分组规则的 color 改回 --faint（关键信息又变回 3.26~4.92:1）
 M.mutate({
@@ -152,6 +154,71 @@ M.mutate({
   to: 'width:min(410px,calc(100vw - 24px));max-height:min(72vh,560px)',
   expect: ['#sessSheet 宽度必须对齐设计稿 400px'],
   run: SEC,
+});
+
+
+// ============================================================================
+// v2 M2 §165：工具行 / 消息节奏 / 流式增量（把呈现层契约逐个改回缺陷）
+// ============================================================================
+
+// ⑩ 工具行成功默认展开（成功也铺满输出 → 对话流被输出淹没，设计稿明确要折叠）
+M.mutate({
+  name: '⑩ 工具行成功默认展开（不再折叠）',
+  file: 'src/web/app.js',
+  from: "  wrap.open = state==='fail' || openTraceTools.has(key); // 失败默认展开错误首行；其余按本会话记忆",
+  to: '  wrap.open = true;',
+  expect: ['成功默认折叠、失败默认展开'],
+  run: SEC165,
+});
+
+// ⑪ 超时被混成 fail（橙色超时态消失，用户分不清「失败」与「超时」）
+M.mutate({
+  name: '⑪ 工具行超时态被并进 fail（橙色消失）',
+  file: 'src/web/app.js',
+  from: "  if(r && (r.timedOut===true || /超时|timeout/i.test(String(r.error||'')))) return 'timeout';",
+  to: '',
+  expect: ['工具行必须区分 live / timeout / fail / ok 四态'],
+  run: SEC165,
+});
+
+// ⑫ 展开输出不再限高（480px 内滚退化成整段铺开，长输出吃掉整个消息列表）
+M.mutate({
+  name: '⑫ 工具输出展开不再限高 480px',
+  file: 'src/web/index.html',
+  from: 'max-height:480px;overflow:auto;font-family:var(--mono)',
+  to: 'max-height:none;overflow:auto;font-family:var(--mono)',
+  expect: ['展开输出必须最高 480px、内部滚动'],
+  run: SEC165,
+});
+
+// ⑬ 用户消息不再限宽（80% → 100%，长消息糊满整列，与助手正文的层级消失）
+M.mutate({
+  name: '⑬ 用户气泡不再限宽 80%',
+  file: 'src/web/index.html',
+  from: '.msg-user .bubble{background:var(--user-bubble);border:1px solid var(--border);border-radius:var(--r-card);padding:var(--sp-2) var(--sp-3);max-width:80%;',
+  to: '.msg-user .bubble{background:var(--user-bubble);border:1px solid var(--border);border-radius:var(--r-card);padding:var(--sp-2) var(--sp-3);max-width:100%;',
+  expect: ['用户消息必须是右对齐气泡'],
+  run: SEC165,
+});
+
+// ⑭ 思考过程又被流式强制展开（默认折叠的一行头被撕开）
+M.mutate({
+  name: '⑭ 思考过程流式时强制展开（默认折叠失效）',
+  file: 'src/web/app.js',
+  from: "        const meta=det.querySelector('[data-think-meta]');",
+  to: "        det.open=true; const meta=det.querySelector('[data-think-meta]');",
+  expect: ['思考过程流式时不得强制展开'],
+  run: SEC165,
+});
+
+// ⑮ 流式退回「每帧整段 innerHTML 重建」（审计 M-1 的 O(n²) 回归）
+M.mutate({
+  name: '⑮ 流式恢复整段 innerHTML 重建（审计 M-1 回归）',
+  file: 'src/web/app.js',
+  from: "  const update=()=>{ if(pending) return; pending=true; requestAnimationFrame(()=>{ pending=false; const seg=msg._activeContent; if(!seg) return; content=seg; seg.innerHTML=renderMarkdown(seg._segRaw||''); scroll(); }); };",
+  to: "  const update=()=>{ if(pending) return; pending=true; requestAnimationFrame(()=>{ pending=false; const seg=msg._activeContent; if(!seg) return; content=seg; seg.innerHTML=renderMarkdown(raw); scroll(); }); };",
+  expect: ['流式不得再整段 innerHTML 重建'],
+  run: SEC165,
 });
 
 if (!M.report()) process.exit(1);
