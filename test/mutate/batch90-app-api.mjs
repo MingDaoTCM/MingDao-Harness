@@ -122,8 +122,8 @@ M.mutate({
 M.mutate({
   name: '⑪ latest_reminder 少一项',
   file: F,
-  from: "  return [date, wd, location, channel, language].join(',');",
-  to: "  return [date, wd, channel, language].join(','); // 变异：少一项（location 丢失）",
+  from: "  return [date, wd, loc, platform, lang].join(',');",
+  to: "  return [date, wd, platform, lang].join(','); // 变异：少一项（loc 丢失）",
   expect: ['2026-11-14,Saturday,Web,中文'],
   run: APP,
 });

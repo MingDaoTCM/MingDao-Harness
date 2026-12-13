@@ -58,7 +58,7 @@ M.mutate({
   file: RUN,
   from: `    const appMessages = withLatestReminder(
       buildAppMessages(session.messages, userMessage, { maxTurns: 8 }),
-      appLatestReminder(),
+      reminder,
     );`,
   to: '    const appMessages = buildAppMessages(session.messages, userMessage, { maxTurns: 8 }); // 变异：不注入 latest_reminder',
   expect: ['latest_reminder + user'],
@@ -79,7 +79,7 @@ M.mutate({
 M.mutate({
   name: '⑥ CLI 不注入 latest_reminder',
   file: CMD,
-  from: '  const messages = withLatestReminder(buildAppMessages(parsed.question, attachments), appLatestReminder());',
+  from: `  const messages = withLatestReminder(buildAppMessages(parsed.question, attachments), appLatestReminder({ channel: 'App' }));`,
   to: '  const messages = buildAppMessages(parsed.question, attachments); // 变异：不注入 latest_reminder',
   expect: ['CLI 必须注入 reminder'],
   run: ROUNDTRIP,
