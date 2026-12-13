@@ -11,6 +11,24 @@
 > tarball 与 tag 树的 sha256，已写入 RELEASE-CHECKLIST），并在下一个版本重新发布修正后的包。
 > 桌面版 / GitHub Release / feed / 镜像的 0.9.0 **没有**此问题。**已在 v0.9.1 修正 npm 包。**
 
+## v0.12.2（2026-12-13）— Linux deb 更新修复：`pkexec` 退出码 127（找不到 dpkg）
+
+> **patch，纯修复**。用户真机：下载 / sha512 / 来源签名 / 安装前复验全部通过后，`pkexec dpkg -i` 退出码 **127**，
+> 界面只说"安装未完成"，连续三个版本卡在同一步。
+>
+> **根因（两处）**：① 只探测 `pkexec`、**从不探测 `dpkg`**，把裸名 `dpkg` 交给 pkexec 的 PATH 查找——
+> 系统没有 dpkg（非 Debian 系）或 dpkg 不在 pkexec 的 PATH 里，都表现为 127；② 126/127/其它退出码统一显示
+> "安装未完成（退出码 N）"，用户没有可行动的下一步。
+>
+> **修复**：双工具探测（pkexec + dpkg）并优先使用**绝对路径**；探到 dpkg 缺失直接弹「当前系统没有 dpkg」
+> （不再 spawn 必然 127 的命令）并给 AppImage 指引；`explainInstallExit()` 把 0/126/127/-1/其它五类分开解释；
+> 读 `/etc/os-release` 判定发行版（非 Debian 系不再建议 `sudo dpkg -i`）；日志带工具链、系统名与 `PATH` 诊断。
+>
+> **验证**：`test/deb-update.js` 新增 ⑪c/⑪d/⑪e；变异 `batch106`（8 条 8/8 抓住）+ `batch92` ⑤ 锚点跟随，
+> 总数 **1024**；门禁 typecheck/strict 0、preflight、doc-lint、smoke、`run-all` **73/73**、
+> 变异 **1024 条 4/4 片全中**。
+> **边界**：真机 126/127/无 dpkg 三种场景需下轮 Linux 实测（`docs/MANUAL-ACCEPTANCE-linux-deb.md` 已写模拟步骤）。
+>
 ## v0.12.1（2026-12-13）— 真机反馈修复：latest_reminder 格式 400 + 聊天交付物卡操作
 
 > **patch，纯修复**。两处都是 v0.12.0 真机实测暴露的缺陷。
