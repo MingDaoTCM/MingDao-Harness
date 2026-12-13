@@ -109,9 +109,13 @@ export async function runAppModeChat(deps) {
     // v0.8.2（T04）：assistant 的协议原始块（数组 content）原样深拷贝回传，按完整回合原子裁剪。
     // 审计 H-4（v0.11.1）：官方 latest_reminder 是**一条独立消息**（不是 system 前缀），必须紧贴
     // 本轮 user 之后——`withLatestReminder` 幂等注入，日期取本地时区，地点可选（MINGDAO_APP_LOCATION）。
+    // v0.12.1：platform 只接受 App/Web（桌面壳与 CLI = App，浏览器 = Web），由前端 body.platform 指明；
+    // 非法/缺失回落 Web。地点仍只取 MINGDAO_APP_LOCATION（绝不猜城市）。
+    const reminderChannel = body.platform === 'App' ? 'App' : 'Web';
+    const reminder = appLatestReminder({ channel: reminderChannel });
     const appMessages = withLatestReminder(
       buildAppMessages(session.messages, userMessage, { maxTurns: 8 }),
-      appLatestReminder(),
+      reminder,
     );
     // 用量入账（v0.8.2 应用模式记账）：锚定**请求发起时刻**，与 recordUsage 的峰谷价口径一致。
     const requestStartAt = Date.now();

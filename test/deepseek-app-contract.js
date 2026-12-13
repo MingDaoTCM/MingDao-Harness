@@ -530,3 +530,68 @@ test('DS-24 CLI 与 Web 对不支持模型统一回落到 deepseek-flash', () =>
     assert.equal(D.supportsAppTools(cliModel), true);
   }
 });
+
+// —— DS-25（v0.12.1 真机事故）：latest_reminder 的星期必须与「日期 + 语言」自洽 ——
+// 事故：桌面版首问 400 ——
+//   Invalid 'messages.0.content': weekday 'Sunday' does not match date 2026-12-13
+//   in language '中文', expected '星期日'.
+// 根因：v0.11.1 的 buildLatestReminder 星期恒为英文、语言默认中文。这里用**真实日期**逐项钉住，
+// 并逐日扫一年（366 × 6 语言）确保任何一天都能生成自洽文本。
+test('DS-25 latest_reminder 星期与语言/日期自洽（v0.12.1 真机 400 的回归）', () => {
+  const d = new Date('2026-12-13T10:00:00');
+  const expect = {
+    中文: '2026-12-13,星期日,,App,中文',
+    English: '2026-12-13,Sunday,,App,English',
+    日本語: '2026-12-13,日曜日,,App,日本語',
+    한국어: '2026-12-13,일요일,,App,한국어',
+  };
+  for (const [language, line] of Object.entries(expect)) {
+    const got = D.buildLatestReminder({ now: d, channel: 'App', language });
+    assert.equal(got, line, `${language} 生成文本必须官方形状`);
+    assert.equal(D.isValidLatestReminder(got), true);
+  }
+  // 未知语言 → 回落 English（绝不输出「中文语言 + 英文星期」这种必 400 的组合）
+  assert.equal(D.buildLatestReminder({ now: d, language: 'Klingon' }), '2026-12-13,Sunday,,Web,English');
+  // platform 只接受 App/Web
+  assert.equal(D.buildLatestReminder({ now: d, channel: 'desktop' }), '2026-12-13,星期日,,Web,中文');
+  // 含逗号的地点会破坏五段结构 → 整体丢弃
+  assert.equal(D.buildLatestReminder({ now: d, location: 'Hangzhou, CN' }), '2026-12-13,星期日,,Web,中文');
+  // 旧坏格式必须被 parse 判死（服务端就是这么拒的）
+  assert.equal(D.parseLatestReminder('2026-12-13,Sunday,,Web,中文'), null);
+  // 不存在的日期 / 月份越界也必须判死（2026-02-30 会被 Date 顺延成 03-02，不能放行）
+  assert.equal(D.parseLatestReminder('2026-02-30,Monday,,Web,English'), null);
+  assert.equal(D.parseLatestReminder('2026-13-01,Monday,,Web,English'), null);
+  // 段数不对同样判死
+  assert.equal(D.parseLatestReminder('2026-12-13,Sunday,,Web'), null);
+  assert.equal(D.isValidLatestReminder('2026-12-13,Sunday,,Web,中文'), false);
+  // 逐日 × 6 语言自洽
+  for (let i = 0; i < 366; i += 1) {
+    const day = new Date(2026, 0, 1 + i, 12);
+    for (const language of ['中文', 'English', '日本語', '한국어', 'Español', 'Français']) {
+      const line = D.buildLatestReminder({ now: day, language });
+      assert.equal(D.isValidLatestReminder(line), true, `自洽失败：${line}`);
+    }
+  }
+});
+
+// —— DS-26：坏 reminder 宁可"不注入"，也不能把 400 发出去 ——
+test('DS-26 withLatestReminder 对非法文本不注入（fail-closed）', () => {
+  const msgs = [{ role: 'user', content: '你好' }];
+  const bad = '2026-12-13,Sunday,,Web,中文';
+  assert.deepEqual(D.withLatestReminder(msgs, bad), msgs, '非法 reminder 必须原样跳过');
+  const good = D.buildLatestReminder({ now: new Date('2026-12-13T10:00:00'), channel: 'App', language: '中文' });
+  const out = D.withLatestReminder(msgs, good);
+  assert.equal(out.length, 2);
+  assert.equal(out[0].role, 'latest_reminder');
+  assert.equal(out[1].role, 'user');
+  // 幂等：同文本重复注入不叠加
+  assert.deepEqual(D.withLatestReminder(out, good), out);
+});
+
+// —— DS-27：platform 必须随渠道走（桌面壳/CLI = App，浏览器 = Web） ——
+test('DS-27 渠道 → platform 映射（App/Web 之外的取值一律回落 Web）', () => {
+  const now = new Date('2026-12-13T10:00:00');
+  assert.match(D.appLatestReminder({ now, channel: 'App' }), /,App,/);
+  assert.match(D.appLatestReminder({ now, channel: 'Web' }), /,Web,/);
+  assert.match(D.appLatestReminder({ now, channel: 'desktop' }), /,Web,/);
+});

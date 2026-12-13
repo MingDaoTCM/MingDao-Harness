@@ -509,7 +509,9 @@ function virtualBytes(/** @type {number} */ byteLength) {
   assert.equal(chatOpts.hasFiles, true, '带文件时请求要带 hasFiles=true（beta 头）');
   // v0.11.1（审计 H-4）：latest_reminder 是紧贴 user 的独立消息，文件块仍拼在 user 上。
   assert.deepEqual(chatOpts.messages.map((/** @type {any} */ m) => m.role), ['latest_reminder', 'user'], '文件回合也注入 latest_reminder（紧贴 user）');
-  assert.match(String(chatOpts.messages[0].content), /^\d{4}-\d{2}-\d{2},[^,]*,[^,]*,Web,中文$/, 'latest_reminder 五项逗号格式');
+  // v0.12.1：CLI 走应用接口按 platform=App 上报（官方只接受 App/Web，桌面壳=App、浏览器=Web）；
+  // 星期必须与语言一致（2026-11-14 是星期六）——旧断言只查形状，把真机 400 的坏组合放了过去。
+  assert.match(String(chatOpts.messages[0].content), /^\d{4}-\d{2}-\d{2},星期[一二三四五六日],(?:[^,]*),App,中文$/, 'latest_reminder 五项逗号格式（platform=App，星期与语言一致）');
   const userMsg = chatOpts.messages[1];
   assert.deepEqual(userMsg.content[0], { type: 'text', text: '分析这些文件' });
   assert.deepEqual(userMsg.content[1], { type: 'document', source: { type: 'file', file_id: 'file-1' } });

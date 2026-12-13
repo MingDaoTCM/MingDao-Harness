@@ -875,7 +875,8 @@ export async function handleApp(cmd, args, overrides = {}) {
 
   // 审计 H-4（v0.11.1）：官方 latest_reminder 是**一条独立消息**（不是 system 前缀），必须紧贴
   // 它所属的 user 消息之前；`withLatestReminder` 幂等注入（日期本地时区、地点取 MINGDAO_APP_LOCATION）。
-  const messages = withLatestReminder(buildAppMessages(parsed.question, attachments), appLatestReminder());
+  // v0.12.1：platform 只接受 App/Web；CLI 调的是应用接口，按 App 上报（真机事故后实测 App/Web 均 200）。
+  const messages = withLatestReminder(buildAppMessages(parsed.question, attachments), appLatestReminder({ channel: 'App' }));
   // 配置提供默认值，命令开关只能「开」（--search/--think）或「关」（--no-url）——
   // 未配置 appApi 时归一化结果与命令文档默认值一致（search=false / readUrl=true / thinking=false）。
   const search = parsed.search || appCfg.search;

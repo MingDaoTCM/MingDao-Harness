@@ -19305,4 +19305,24 @@ return { traceRoundView, toolStepView, traceSummaryText, traceRoundData, mergeSu
   ok('v0.7.0 §1.2：app.js 以最小 DOM 桩真实 import（顶层接线可执行，覆盖率不再是 0%）');
 }
 
+// —— v0.12.1 §166：真机事故的两条回归网（静态接线守卫；行为断言在各自套件里） ——
+{
+  const appSrc = fs.readFileSync(path.join(srcDir, 'web', 'app.js'), 'utf8');
+  const runSrc = fs.readFileSync(path.join(srcDir, 'web', 'app-mode-run.js'), 'utf8');
+  const cliSrc = fs.readFileSync(path.join(srcDir, 'commands', 'app.js'), 'utf8');
+  // ① 聊天里的交付物卡必须挂操作（真机反馈：右栏有、聊天里没有，用户以为功能没做）
+  assert.ok(/renderDeliverCard\(ev\.stats&&ev\.stats\.deliverables, msg\)/.test(appSrc),
+    'done 事件必须走 renderDeliverCard（不是只拼路径的 innerHTML）');
+  assert.ok(/function renderDeliverCard\(/.test(appSrc) && /openDeliverMenu\(item, more\)/.test(appSrc),
+    '聊天交付物卡必须与右栏共用 openDeliverMenu / openPreview');
+  // ② latest_reminder 的 platform 必须随渠道（桌面壳/CLI=App，浏览器=Web）
+  assert.ok(/payload\.platform=\(window\.__MDH_DESKTOP__&&window\.__MDH_DESKTOP__\.isDesktop\)\?'App':'Web'/.test(appSrc),
+    '前端必须按桌面壳/浏览器上报 platform（App/Web）');
+  assert.ok(/body\.platform === 'App' \? 'App' : 'Web'/.test(runSrc),
+    '服务端必须校验 body.platform 并回落 Web（不接受任意值）');
+  assert.ok(/appLatestReminder\(\{ channel: 'App' \}\)/.test(cliSrc),
+    'CLI 走应用接口必须上报 platform=App');
+  ok('v0.12.1 §166：聊天交付物卡操作 + latest_reminder platform 渠道映射（真机事故回归网）');
+}
+
 process.exit(0);

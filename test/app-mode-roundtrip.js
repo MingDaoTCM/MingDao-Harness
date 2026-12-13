@@ -180,6 +180,9 @@ async function runRound({ cfg = APP_CFG, messages = [], question, file, taskId }
 }
 
 const REMINDER_RE = /^\d{4}-\d{2}-\d{2},[^,]*,[^,]*,Web,中文$/;
+// v0.12.1：CLI 走应用接口按 platform=App 上报（官方只接受 App/Web）。星期与语言的强一致由
+// test/deepseek-app-contract.js 的 DS-25 逐日扫描保证，这里只钉平台与语言两段。
+const CLI_REMINDER_RE = /^\d{4}-\d{2}-\d{2},[^,]*,[^,]*,App,中文$/;
 
 try {
   // =========================================================================
@@ -229,26 +232,32 @@ try {
   // =========================================================================
   {
     const input = [{ role: 'user', content: '问题' }];
-    const got = D.withLatestReminder(input, '2026-11-14,Saturday,浙江杭州,Web,中文');
+    const got = D.withLatestReminder(input, '2026-11-14,星期六,浙江杭州,Web,中文');
     assert.deepEqual(
       got,
       [
-        { role: 'latest_reminder', content: '2026-11-14,Saturday,浙江杭州,Web,中文' },
+        { role: 'latest_reminder', content: '2026-11-14,星期六,浙江杭州,Web,中文' },
         { role: 'user', content: '问题' },
       ],
       'reminder 必须是独立消息、紧贴 user 之前（不是 system 前缀）',
     );
     assert.equal(input.length, 1, '不得修改入参');
-    assert.deepEqual(D.withLatestReminder(got, '2026-11-14,Saturday,浙江杭州,Web,中文'), got, '重复注入必须幂等（不叠加）');
-    const replaced = D.withLatestReminder(got, '2026-11-15,Sunday,浙江杭州,Web,中文');
+    assert.deepEqual(D.withLatestReminder(got, '2026-11-14,星期六,浙江杭州,Web,中文'), got, '重复注入必须幂等（不叠加）');
+    const replaced = D.withLatestReminder(got, '2026-11-15,星期日,浙江杭州,Web,中文');
     assert.equal(replaced.length, 2, '文本变化时只替换原 reminder，不新增第二条');
-    assert.equal(replaced[0].content, '2026-11-15,Sunday,浙江杭州,Web,中文');
+    assert.equal(replaced[0].content, '2026-11-15,星期日,浙江杭州,Web,中文');
     assert.deepEqual(D.withLatestReminder([], 'x'), [], '没有 user 时不注入');
     assert.deepEqual(D.withLatestReminder(input, ''), [input[0]], '空 reminder 不注入');
     assert.equal(D.withLatestReminder(input, '').length, 1, '空 reminder 不新增消息');
+    // v0.12.1 真机事故：坏格式（中文语言 + 英文星期）必须**不注入**——发出去就是整轮 400。
+    assert.deepEqual(
+      D.withLatestReminder(input, '2026-11-14,Saturday,浙江杭州,Web,中文'),
+      input,
+      '非法 reminder 必须 fail-closed（宁可不注入，也不发 400）',
+    );
     assert.equal(
       D.appLatestReminder({ now: new Date(2026, 10, 14), location: '浙江杭州' }),
-      '2026-11-14,Saturday,浙江杭州,Web,中文',
+      '2026-11-14,星期六,浙江杭州,Web,中文',
       'appLatestReminder：本地日期 + 官方五项格式',
     );
     ok('withLatestReminder：紧贴 user / 幂等 / 替换不叠加 / 不改入参 / 空值安全');
@@ -412,7 +421,7 @@ try {
       }
       assert.ok(seen, 'fake streamAppChat 必须被调用');
       assert.deepEqual(seen.messages.map((/** @type {any} */ m) => m.role), ['latest_reminder', 'user'], 'CLI 必须注入 reminder（紧贴 user）');
-      assert.match(seen.messages[0].content, REMINDER_RE, 'CLI reminder 格式');
+      assert.match(seen.messages[0].content, CLI_REMINDER_RE, 'CLI reminder 格式（platform=App）');
       assert.equal(seen.messages[1].content, '问题');
       assert.equal(seen.system, undefined, 'CLI 不传 system（reminder 不塞 system）');
       const payload = JSON.parse(output);

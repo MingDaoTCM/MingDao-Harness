@@ -337,7 +337,11 @@ main{flex:1;overflow-y:auto;padding:0 0 var(--sp-3);min-width:0;position:relativ
 #steerStrip .schip .sx:hover{color:var(--err)}
 .deliver{border:1px solid var(--border);border-left:3px solid var(--border);border-radius:var(--r-card);background:var(--bg-1);padding:var(--sp-2) var(--sp-3);margin:var(--sp-1) 0;font-size:var(--fs-caption)}
 .deliver .t{color:var(--fg-2);font-weight:600;margin-bottom:2px}
-.deliver .i{color:var(--fg-2);padding:1px 0;font-family:var(--mono)}
+.deliver .i{color:var(--fg-2);padding:1px 0;font-family:var(--mono);display:flex;align-items:center;gap:var(--sp-2)}
+.deliver .i .dv-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* v0.12.1：卡片内的操作按钮默认隐形，hover/键盘聚焦才出现（不占常驻视觉，但不再是"没做"） */
+.deliver .i .dv-acts{display:flex;gap:4px;opacity:0;transition:opacity var(--dur-1) var(--ease-standard, ease)}
+.deliver .i:hover .dv-acts,.deliver .i:focus-within .dv-acts{opacity:1}
 .atchip{background:var(--bg-3);border:1px solid var(--border);border-radius:var(--r-full);padding:3px 10px;font-size:var(--fs-caption);cursor:pointer;color:var(--fg-2)}
 .reasoning .body{margin:var(--sp-1) 0 0 var(--sp-1);padding:0 0 0 var(--sp-3);border-left:2px solid var(--border);color:var(--fg-2);font-size:var(--fs-body-s);line-height:var(--lh-body-s);white-space:pre-wrap;max-height:320px;overflow:auto}
 .tool{border:1px solid var(--border);border-radius:var(--r-card);background:var(--bg-1);overflow:hidden;margin:var(--sp-2) 0}

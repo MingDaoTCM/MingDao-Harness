@@ -1078,6 +1078,9 @@ async function send(){
     payload.appMode=true;
     payload.search=true;
     payload.think=($('#reasoningSel')?.value||'off')!=='off';
+    // v0.12.1：latest_reminder 的 platform 只接受 App/Web。桌面壳 = App（CLI 也是 App），浏览器 = Web。
+    // 只在应用模式带——关闭时请求体与改动前逐字节一致（项目既有约定）。
+    payload.platform=(window.__MDH_DESKTOP__&&window.__MDH_DESKTOP__.isDesktop)?'App':'Web';
   }
   if(attachments.length) payload.attachments=attachments;
   const sentAttachments=attachments;
@@ -1338,7 +1341,9 @@ async function send(){
         renderWorkStatus();
         // UI v2 §13.3：右栏「交付物」的唯一数据源（既有 ev.stats.deliverables，不改 SSE 协议）
         recordDeliverables(ev.stats&&ev.stats.deliverables);
-        if(ev.stats&&ev.stats.deliverables&&ev.stats.deliverables.length){ const card=document.createElement('div'); card.className='deliver'; card.innerHTML='<div class="t">📦 交付物（'+ev.stats.deliverables.length+' 个文件）</div>'+ev.stats.deliverables.map(f=>'<div class="i">'+esc(f)+(f.toLowerCase().endsWith('.html')?' <span class="u-emphasis">— 浏览器打开即可运行</span>':'')+'</div>').join(''); msg.appendChild(card); }
+        // v0.12.1（真机反馈）：聊天里的交付物卡此前只是路径列表，用户以为「打开所在文件夹/另存为」没做。
+        // 现在与右栏共用同一套操作（预览 / ⋯ 菜单），真正做到「两个入口、一套行为」。
+        renderDeliverCard(ev.stats&&ev.stats.deliverables, msg);
         // v0.6.13（问题 4）：stalled 必须**用户可见**，而且与 capped/aborted 区分开（复用既有 done.note 渲染）。
         // 内核已发了一条同文案的告警 banner（服务端 `if (r.stalled) send({type:'banner'…})`），
         // 这里再在消息下方留一条——用户滚动回看时不必去翻日志才知道"这轮为什么停了"。
@@ -3687,6 +3692,55 @@ function toast(text, opts) {
 /** 本轮（及本会话已加载的）交付物：{path,name,size,mtimeMs,kind}，按出现顺序去重。 */
 const deliverables = [];
 let deliverMetaSeq = 0;
+
+/**
+ * 消息流里的「交付物」卡（UI v2 §13.3）：与右栏交付物列表**共用**同一套操作
+ * （预览 / ⋯ → 打开所在文件夹、复制路径、另存为、用默认应用打开）。
+ * v0.12.1 真机事故：右栏有操作、聊天里只是一行路径 —— 用户合理认为功能没实现。
+ * @param {unknown} list ev.stats.deliverables（相对或绝对路径数组）
+ * @param {Element} parent 挂载点（本轮 AI 消息容器）
+ */
+function renderDeliverCard(list, parent) {
+  if (!Array.isArray(list) || !list.length || !parent) return;
+  const card = document.createElement('div');
+  card.className = 'deliver';
+  const title = document.createElement('div');
+  title.className = 't';
+  title.textContent = '📦 交付物（' + list.length + ' 个文件）';
+  card.appendChild(title);
+  for (const raw of list) {
+    const p = absoluteArtifactPath(raw, workingDirCache) || String(raw);
+    const item = deliverables.find((d) => d.path === p)
+      || { path: p, name: baseName(p), size: null, mtimeMs: 0, kind: artifactKindOf(p) };
+    const row = document.createElement('div');
+    row.className = 'i';
+    row.dataset.path = p;
+    const name = document.createElement('span');
+    name.className = 'dv-name';
+    name.title = p;
+    name.textContent = String(raw);
+    if (p.toLowerCase().endsWith('.html')) {
+      const tag = document.createElement('span');
+      tag.className = 'u-emphasis';
+      tag.textContent = ' — 浏览器打开即可运行';
+      name.appendChild(tag);
+    }
+    const acts = document.createElement('span');
+    acts.className = 'dv-acts';
+    const pv = document.createElement('button');
+    pv.type = 'button'; pv.className = 'dv-btn'; pv.textContent = '预览'; pv.title = '预览（只读）';
+    pv.onclick = (e) => { e.stopPropagation(); openPreview(item); };
+    const more = document.createElement('button');
+    more.type = 'button'; more.className = 'dv-btn'; more.textContent = '⋯'; more.title = '更多操作';
+    more.onclick = (e) => { e.stopPropagation(); openDeliverMenu(item, more); };
+    acts.appendChild(pv); acts.appendChild(more);
+    row.appendChild(name); row.appendChild(acts);
+    row.addEventListener('dblclick', () => openPreview(item));
+    card.appendChild(row);
+  }
+  parent.appendChild(card);
+}
+
 /** 预览抽屉当前项（含 objectURL，关闭时必须 revoke）。 */
 let pvCurrent = null;
 

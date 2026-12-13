@@ -198,16 +198,78 @@ function rawBlocksOf(/** @type {any} */ out) {
 }
 
 /**
+ * 支持语言的星期名（下标 0=周日 … 6=周六）。
+ *
+ * 为什么必须按语言查表（v0.12.1 真机事故的直接原因）：
+ * 官方 `latest_reminder` 的 content 是 `<date>,<weekday>,<location>,<platform>,<language>`，
+ * 且 **weekday 必须是 language 那种语言的写法**。v0.11.1 里 weekday 恒为英文、language 默认 `中文`，
+ * 于是发出 `2026-12-13,Sunday,,Web,中文`，服务端 400：
+ *   `weekday 'Sunday' does not match date 2026-12-13 in language '中文', expected '星期日'`。
+ * 这条错误会让**应用模式的每一次首问**都失败——比"少个功能"严重得多。
+ */
+export const LATEST_REMINDER_WEEKDAYS = Object.freeze({
+  中文: ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'],
+  English: ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'],
+  日本語: ['日曜日', '月曜日', '火曜日', '水曜日', '木曜日', '金曜日', '土曜日'],
+  한국어: ['일요일', '월요일', '화요일', '수요일', '목요일', '금요일', '토요일'],
+  Español: ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'],
+  Français: ['dimanche', 'lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi'],
+});
+
+/** 官方只接受这两个 platform 取值。 */
+export const LATEST_REMINDER_PLATFORMS = Object.freeze(['App', 'Web']);
+
+/** 本地时区的 YYYY-MM-DD（官方明确：换 UTC 会在跨时区差一天）。 */
+function localDateText(/** @type {Date} */ now) {
+  const pad = (/** @type {number} */ n) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+
+/**
  * 把「日期/星期/地点/渠道/语言」拼成官方约定的 latest_reminder 文本。
- * 官方 demo：`2026-11-14,Saturday,浙江杭州,Web,中文`（五项逗号分隔，日期用**本地**时区）。
+ *
+ * 不变式（失败即降级，绝不输出会让服务端 400 的组合）：
+ *   · language 必须是已知语言，否则回落 `English`；
+ *   · weekday 必须取自**同一语言**的星期表（也与日期一致）；
+ *   · platform 只能是 `App` / `Web`，其它回落 `Web`；
+ *   · location 是自由文本但**不能含逗号**（会破坏五段结构），含逗号时整体丢弃并留空。
+ * 官方 demo：`2026-11-14,Saturday,浙江杭州,Web,中文`。
  * @param {{now?: Date, weekday?: string, location?: string, channel?: string, language?: string}} [opts]
  * @returns {string}
  */
 export function buildLatestReminder({ now = new Date(), weekday, location = '', channel = 'Web', language = '中文' } = {}) {
-  const pad = (/** @type {number} */ n) => String(n).padStart(2, '0');
-  const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-  const wd = weekday || ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][now.getDay()];
-  return [date, wd, location, channel, language].join(',');
+  const lang = Object.prototype.hasOwnProperty.call(LATEST_REMINDER_WEEKDAYS, language) ? language : 'English';
+  const table = LATEST_REMINDER_WEEKDAYS[/** @type {keyof typeof LATEST_REMINDER_WEEKDAYS} */ (lang)];
+  const platform = LATEST_REMINDER_PLATFORMS.includes(channel) ? channel : 'Web';
+  const date = localDateText(now);
+  const wd = weekday || table[now.getDay()];
+  const loc = String(location || '').includes(',') ? '' : String(location || '');
+  return [date, wd, loc, platform, lang].join(',');
+}
+
+/**
+ * 解析 latest_reminder 文本；**不合法返回 null**（调用方据此降级为"不注入"，绝不把坏格式发给服务端）。
+ * 校验项与官方报错一一对应：五段、日期真实存在、weekday 与 date+language 一致、platform 合法、language 已知。
+ * @param {unknown} text
+ * @returns {{date: string, weekday: string, location: string, platform: string, language: string} | null}
+ */
+export function parseLatestReminder(text) {
+  const parts = String(text == null ? '' : text).split(',');
+  if (parts.length !== 5) return null;
+  const [date, weekday, location, platform, language] = parts;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+  const d = new Date(date + 'T00:00:00');
+  if (Number.isNaN(d.getTime()) || localDateText(d) !== date) return null;
+  const table = LATEST_REMINDER_WEEKDAYS[/** @type {keyof typeof LATEST_REMINDER_WEEKDAYS} */ (language)];
+  if (!table) return null;
+  if (table[d.getDay()] !== weekday) return null;
+  if (!LATEST_REMINDER_PLATFORMS.includes(platform)) return null;
+  return { date, weekday, location, platform, language };
+}
+
+/** `parseLatestReminder()` 的布尔形式。 */
+export function isValidLatestReminder(/** @type {unknown} */ text) {
+  return parseLatestReminder(text) !== null;
 }
 
 /**
@@ -251,6 +313,9 @@ export function withLatestReminder(messages, reminder) {
   const out = list.slice();
   const line = String(reminder ?? '').trim();
   if (!line) return out;
+  // 宁可**不注入**也不发坏格式：官方会整条请求 400（v0.12.1 真机事故），
+  // 少一条 reminder 只影响日期感知，发坏格式则整轮回答都拿不到。
+  if (!isValidLatestReminder(line)) return out;
   let at = -1;
   for (let i = out.length - 1; i >= 0; i -= 1) {
     const m = out[i];
