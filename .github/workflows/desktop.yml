@@ -195,7 +195,8 @@ jobs:
           set -euo pipefail
           files="$(node test/mutate/shard.mjs --print-shard ${{ matrix.shard }}/4)"
           if [ -z "$files" ]; then echo "::error title=变异分片为空::shard ${{ matrix.shard }} 没有分到批次"; exit 1; fi
-          echo "shard ${{ matrix.shard }}/4：$(printf '%s' "$files" | tr ',' '\n' | wc -l | tr -d ' ') 批"
+          # v0.12.4：`printf | wc -l` 在无尾换行时会少算一个（v0.12.3 日志里 23 批实为 24 批）→ 数逗号
+          echo "shard ${{ matrix.shard }}/4：$(printf '%s' "$files" | awk -F, '{print NF}') 批"
           node test/mutate/run.mjs --only "$files"
 
   publish:
@@ -309,35 +310,27 @@ jobs:
           gh release upload "$TAG" "${SIGS[@]}" -R "$REPO" --clobber
           echo "已上传（只到 Release；站点 /updates/ 仍不放 .sig，见阶段二）"
 
-      - name: 直推产物到源站（可选，失败不判红）
-        if: env.HAS_DEPLOY_SSH_KEY == 'true'
-        continue-on-error: true
+      - name: 上传安装包到 OSS（v0.12.4：替代 83 分钟的 scp 直推）
+        # 背景（v0.12.2/v0.12.3 实测）：旧的「直推产物到源站」用 scp 把 ~500MB 传到香港源站，
+        # 上行只有 ~0.13–0.2MB/s → 72 / 83 分钟，且 `continue-on-error` 让 run 看起来"没结束"。
+        # 现在安装包分发只有一条路径：**OSS**（官网 downloads/* 302 → OSS，深圳镜像再中继）。
+        # GitHub → OSS 约 1 分钟，且与 Release 资产同源（同一批 dist 文件）。
         env:
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
-          DEPLOY_DIR: ${{ secrets.DEPLOY_DIR }}
+          OSS_BUCKET: ${{ secrets.OSS_BUCKET }}
+          OSS_ENDPOINT: ${{ secrets.OSS_ENDPOINT }}
+          OSS_AK: ${{ secrets.OSS_AK }}
+          OSS_SK: ${{ secrets.OSS_SK }}
         run: |
-          set -uo pipefail
-          install -m 700 -d ~/.ssh
-          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
-          if ! ssh -i ~/.ssh/deploy -o StrictHostKeyChecking=no -o ConnectTimeout=20 "$DEPLOY_USER@$DEPLOY_HOST" 'echo connected; df -h / | tail -1'; then
-            echo "::warning title=直推::SSH 连接失败，官网收割仍是兜底路径"
-            exit 0
-          fi
-          # 安装包 → downloads/。**必须用 find**：download-artifact 把它们放在
-          # artifacts/<name>/ 下，`artifacts/*.exe` 一个都匹配不到（v0.6.39 首版踩过，
-          # 而 scp 失败被 `|| true` 吞掉，步骤照样绿）。
-          # 更新清单不直推：双架构合并版由服务器侧 gen-update-feeds 生成，以官网发布流程为准。
-          mapfile -t FILES < <(find artifacts -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.zip' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.blockmap' \) | sort)
-          echo "待直推：${#FILES[@]} 个"
-          printf '%s\n' "${FILES[@]}"
-          [ ${#FILES[@]} -gt 0 ] || { echo "::warning title=直推::没有找到可直推的产物"; exit 0; }
-          if scp -i ~/.ssh/deploy -o StrictHostKeyChecking=no -C "${FILES[@]}" "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_DIR/downloads/"; then
-            echo "DIRECT_PUSH_DONE ${#FILES[@]} 个产物已直推（若失败，官网收割仍是兜底路径）"
-          else
-            echo "::warning title=直推::scp 失败，官网收割仍是兜底路径"
-          fi
+          set -euo pipefail
+          mkdir -p dist
+          find artifacts -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.zip' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.blockmap' \) -exec cp -n {} dist/ \;
+          echo "待上传：$(ls dist | wc -l) 个"; du -sh dist
+          node scripts/oss-sync.mjs put dist downloads
+          # 冒烟：匿名可下载（取一个 .dmg 做 1KB Range）
+          f=$(ls dist/*.dmg | head -1 | xargs basename)
+          code=$(curl -s -o /dev/null -w '%{http_code}' -r 0-1023 "https://${{ secrets.OSS_BUCKET }}.oss-cn-hongkong.aliyuncs.com/downloads/$f")
+          echo "$f → HTTP $code"
+          [ "$code" = "206" ] || { echo "::error title=oss-smoke::匿名下载失败（HTTP $code）"; exit 1; }
 
   # Release 正文规范化（2026-09-11 发行政策修订的配套）
   #

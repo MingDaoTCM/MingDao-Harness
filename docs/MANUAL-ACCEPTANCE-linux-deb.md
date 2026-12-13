@@ -114,3 +114,28 @@ which pkexec                                       # 有则记录路径；没有
 sudo mv /usr/bin/dpkg /usr/bin/dpkg.bak && # 触发更新 → 应看到"当前系统没有 dpkg" → 再挪回
 sudo mv /usr/bin/dpkg.bak /usr/bin/dpkg
 ```
+
+---
+
+## v0.12.4 新增：UOS / Deepin 不可变系统（真机：统信 UOS 25 Professional）
+
+> 真机现象：`/usr/bin/dpkg` 是软链 → `/usr/libexec/deepin-immutable-ctl/immutable-adapter.sh`；
+> 普通账号无 root；`pkexec dpkg -i` 退出码 127，旧提示误报"找不到 dpkg"。
+
+**验收项**：
+
+1. **有系统安装器**（UOS/Deepin 通常自带 `deepin-deb-installer`）：点更新后应弹出系统 deb 安装器
+   （或 pkexec 授权后打开它），日志出现 `系统安装器 → /usr/bin/deepin-deb-installer` 与
+   `dpkg（realpath=…immutable-adapter.sh，不可变系统 adapter）`；
+   安装器退出 0 时**不得**弹"安装完成，立即重启"，而应提示"已交给系统安装器，请按提示完成"。
+2. **没有系统安装器**：应直接弹「系统处于不可变模式」，提示「控制中心 → 通用 → 开发者模式」，
+   不再 spawn 一个必然失败的 adapter。
+3. **开发者模式开启后**：`sudo dpkg -i <包>` 应能正常安装（该命令用户可手动执行验证）。
+4. **非 UOS 的 Debian 系**：行为不变（仍走 `pkexec /usr/bin/dpkg -i`）。
+
+**怎么确认是哪种机器**：
+
+```bash
+readlink -f /usr/bin/dpkg          # 指向 immutable-adapter → 不可变系统
+command -v deepin-deb-installer uos-deb-installer kylin-deb-installer
+```

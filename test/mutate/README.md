@@ -19,7 +19,7 @@ node test/mutate/run.mjs batch12    # 只跑某一批
 
 ## 变异总数
 
-变异总数：1024（由 `scripts/doc-lint.mjs` 守卫：文档里的数字必须等于各 `batch*.mjs` 里真实的 `name:` 条数，漂移即 CI 红）。
+变异总数：1032（由 `scripts/doc-lint.mjs` 守卫：文档里的数字必须等于各 `batch*.mjs` 里真实的 `name:` 条数，漂移即 CI 红）。
 
 > v2 M2（UI v2 主界面重排：工具行 / 消息节奏 / 流式增量 / 内联确认卡）：在既有
 > `batch45-visual` 上追加 §165 的 9 条——⑩ 工具行成功默认展开（折叠策略失效）/
@@ -63,6 +63,8 @@ node test/mutate/run.mjs batch12    # 只跑某一批
 非法文本 fail-closed 不注入、未知语言回落 English、日期真实性校验、platform 白名单；聊天交付物卡必须挂 renderDeliverCard + openDeliverMenu；服务端必须校验 body.platform。
 > `batch106-linux-install`（8 条）——Linux deb 更新真机事故（pkexec 退出码 127 = 找不到 dpkg）：绝对路径优先、
 no-dpkg 直接 manual 且原因可区分、126 与 127 分开解释、os-release 去引号、发行版判定、main.js 双探测接线。
+> `batch107-uos-install`（8 条）——UOS 不可变系统真机（`/usr/bin/dpkg` 是 immutable-adapter 软链、无 root → 127）：
+adapter 识别、系统安装器优先、manual(immutable)、kind 标记、安装器退出 0 只算 handedOff、开发者模式文案、双探测接线。
 
 > v0.11.2（UI v2 §13.1，编辑用户消息后重发 —— 服务端原子截断 + 可撤销恢复）：新增
 > `batch102-session-edit`（9 条）——① `file` 不校验路径字符（`../x.jsonl` 被 `path.basename`
@@ -267,7 +269,7 @@ node test/mutate/run.mjs --changed HEAD~1 --select-only   # 只看会跑哪些�
 | --- | --- | --- |
 | **提交前**（2 秒，只查结构） | `npm run preflight` | **0.03 秒** |
 | **日常迭代**（只跑受影响的批次） | `npm run mutate:changed` | 1–6 分钟（6–17/70 批） |
-| **发版前**（全量，必须） | `node test/mutate/run.mjs`（93 批 1024 条） | ~25 分钟 |
+| **发版前**（全量，必须） | `node test/mutate/run.mjs`（93 批 1032 条） | ~25 分钟 |
 | **发版前（推荐，并行）** | `npm run mutate:shard`（默认 4 片） | **约 8 分钟**（实测 73 批全中） |
 
 `shard.mjs` 的做法：按批次体积做 LPT 分桶 → 每片一个 **独立 `git worktree`**（HEAD）+ 独立

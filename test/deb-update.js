@@ -256,6 +256,53 @@ const FEED_OK = [
   ok('⑪e parseOsRelease / isDebianFamily：诊断与"换 AppImage"建议的依据');
 }
 
+// ---------- ⑪f UOS 不可变系统（v0.12.4 真机：/usr/bin/dpkg 是指向 immutable-adapter 的软链） ----------
+{
+  // 真机原样：UOS 25 Professional
+  const uosReal = '/usr/libexec/deepin-immutable-ctl/immutable-adapter.sh';
+  assert.equal(D.isImmutableDpkg(uosReal), true, 'UOS/Deepin adapter 必须识别为不可变系统');
+  assert.equal(D.isImmutableDpkg('/usr/bin/dpkg'), false, '普通 dpkg 不能被误判');
+  assert.equal(D.isImmutableDpkg(''), false, '空值不抛且不误判');
+
+  // 有系统安装器 → 优先用它（deepin-deb-installer 自带授权流程）
+  const ins = D.installPlan({
+    filePath: '/tmp/x.deb', pkexecPath: '/usr/bin/pkexec', dpkgPath: '/usr/bin/dpkg',
+    dpkgRealPath: uosReal, immutable: true, systemInstaller: '/usr/bin/deepin-deb-installer',
+  });
+  assert.equal(ins.kind, 'system-installer', '有系统安装器时必须走 system-installer');
+  assert.deepEqual(ins.args, ['/usr/bin/deepin-deb-installer', '/tmp/x.deb'], '安装器参数必须是绝对路径 + 包路径');
+  assert.equal(ins.manual, false, '有安装器就不该让用户手动');
+  assert.equal(ins.fallbackHint, '/usr/bin/deepin-deb-installer /tmp/x.deb');
+
+  // 不可变且没有安装器 → manual(immutable)，绝不 spawn 一个必然失败的 adapter
+  const im = D.installPlan({
+    filePath: '/tmp/x.deb', pkexecPath: '/usr/bin/pkexec', dpkgPath: '/usr/bin/dpkg',
+    dpkgRealPath: uosReal,
+  });
+  assert.equal(im.manual, true, '不可变且无安装器必须 manual');
+  assert.equal(im.reason, 'immutable', '原因必须可区分（据此提示开发者模式）');
+  assert.equal(im.kind, 'immutable');
+
+  // 普通 Debian 不受影响
+  const deb = D.installPlan({ filePath: '/tmp/x.deb', pkexecPath: '/usr/bin/pkexec', dpkgPath: '/usr/bin/dpkg', dpkgRealPath: '/usr/bin/dpkg.real' });
+  assert.equal(deb.kind, 'pkexec');
+  assert.equal(deb.manual, false);
+
+  // 系统安装器退出 0 = 已交付（GUI 可能还没装完），不能当"安装完成"
+  const handed = D.explainInstallExit(0, 'system-installer');
+  assert.equal(handed.ok, true);
+  assert.equal(handed.handedOff, true, '安装器退出 0 必须标记 handedOff（不能提示"安装完成，立即重启"）');
+  assert.equal(D.explainInstallExit(0).handedOff, undefined, '普通 pkexec 成功才是真正安装完成');
+
+  // 不可变的失败文案必须给"开发者模式"路径
+  const exIm = D.explainInstallExit(127, 'immutable');
+  assert.match(exIm.message, /不可变/, '必须说明是不可变系统');
+  assert.match(exIm.hint, /开发者模式/, '必须给开发者模式路径（UOS 真机唯一解法之一）');
+  const exIns = D.explainInstallExit(126, 'system-installer');
+  assert.match(exIns.title + exIns.hint, /安装器/, '系统安装器失败要给"双击 deb 用安装器"的替代路径');
+  ok('⑪f UOS 不可变系统：adapter 识别 / 系统安装器优先 / manual(immutable) / handedOff / 文案');
+}
+
 // ---------- ⑪c `.sig` 候选 URL（v0.9.2：跟随选中线路） ----------
 {
   const candidates = D.sigUrlCandidates({
@@ -332,7 +379,11 @@ const FEED_OK = [
   assert.ok(mainSrc.includes("whichTool('pkexec')"), '必须继续探测 pkexec');
   assert.ok(mainSrc.includes('explainInstallExit('), 'v0.12.2：126/127 必须分别解释（不能再统一说"安装未完成"）');
   assert.ok(mainSrc.includes('readOsRelease()') && mainSrc.includes('isDebianFamily('), 'v0.12.2：失败对话框必须带 OS 与发行版判定');
-  assert.ok(/whichTool\('dpkg'\)[\s\S]{0,1200}dpkgAvailable: !!dpkgPath/.test(mainSrc), '探测结果必须传进 installPlan（否则等于没探）');
+  assert.ok(mainSrc.includes('dpkgAvailable: !!dpkgPath'), '探测到的 dpkg 结果必须传进 installPlan（否则等于没探）');
+  // v0.12.4：UOS 不可变系统适配的源码绊线
+  assert.ok(mainSrc.includes('isImmutableDpkg('), 'v0.12.4：必须识别不可变系统 adapter（UOS）');
+  assert.ok(/for \(const name of \['deepin-deb-installer', 'uos-deb-installer', 'kylin-deb-installer'\]\)/.test(mainSrc), 'v0.12.4：必须真的**遍历探测**发行版 deb 安装器（不是只在注释里提到）');
+  assert.ok(mainSrc.includes('handedOff'), 'v0.12.4：系统安装器退出 0 只能算“已交给安装器”，不得弹“安装完成”');
   assert.doesNotMatch(mainSrc, /deb 安装不支持自动更新/, 'v0.8.3 起 main.js 不得再宣称"deb 安装不支持自动更新"');
   assert.ok(mainSrc.includes('app.relaunch()'), '安装成功后必须能立即重启（app.relaunch + app.exit）');
   assert.match(mainSrc, /退出码/, '安装退出码必须落日志（便于售后定位 126/127）');

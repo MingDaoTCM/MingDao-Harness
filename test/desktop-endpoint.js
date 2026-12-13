@@ -376,7 +376,7 @@ const NOW = 1_800_000_000_000; // 固定时间戳（避免测试依赖真实时�
   assert.match(mainSrc, /whichTool\('pkexec'\)/, '安装前必须探测 pkexec');
   assert.match(mainSrc, /attempt\('which', \[name\]/, '探测方式必须走 which（不是只靠 command -v）');
   assert.match(mainSrc, /whichTool\('dpkg'\)/, 'v0.12.2：必须同时探测 dpkg（127 = pkexec 找不到 dpkg）');
-  assert.match(mainSrc, /installPlan\(\{[\s\S]{0,200}pkexecAvailable: !!pkexecPath[\s\S]{0,200}dpkgAvailable: !!dpkgPath[\s\S]{0,40}\}\)/, '没有 pkexec/dpkg 时必须走手动安装分支（不 spawn 必然 127/ENOENT 的命令）');
+  assert.match(mainSrc, /installPlan\(\{[\s\S]{0,200}pkexecAvailable: !!pkexecPath[\s\S]{0,200}dpkgAvailable: !!dpkgPath[\s\S]{0,400}\}\)/, '没有 pkexec/dpkg 时必须走手动安装分支（不 spawn 必然 127/ENOENT 的命令）');
   assert.match(mainSrc, /当前系统没有 dpkg/, '没有 dpkg 时必须有"改用 AppImage"的明确对话框');
   assert.match(mainSrc, /stage=confirm 用户选择稍后/, '确认阶段必须记录用户选择（区分"稍后"与"静默无响应"）');
   for (const st of ['feed', 'confirm', 'download', 'save', 'verify', 'sig', 'install', 'reverify']) {

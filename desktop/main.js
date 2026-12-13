@@ -17,7 +17,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { collectUpdateSignature, evaluateUpdate, keyIdOf, resolveUpdateSignaturePolicy, verifyArtifactSignatureWithKeyring, UPDATE_PUBLIC_KEYS } from './update-verify.js';
 // v0.8.3：deb 安装形态（无 $APPIMAGE）的独立更新通道——feed 解析 / 版本比较 / sha512 / 安装计划
 // 都在这个纯函数模块里（可单测）；本文件只负责 https 下载、对话框与 spawn 安装。
-import { DEB_FEED_FILE, explainInstallExit, installPlan, isDebianFamily, isNewer, parseDebFeed, parseOsRelease, parseSigFile, sigUrlCandidates, verifySha512Base64 } from './deb-update.js';
+import { DEB_FEED_FILE, explainInstallExit, installPlan, isDebianFamily, isImmutableDpkg, isNewer, parseDebFeed, parseOsRelease, parseSigFile, sigUrlCandidates, verifySha512Base64 } from './deb-update.js';
 // v0.9.2：更新线路选择（香港 / 深圳）。纯函数 + 注入式探测在 desktop/endpoint.js（可单测），
 // 本文件只做「真实 TTFB 探测 / endpoint.json 读写 / 把选中的 base 应用到每条通道」。
 import {
@@ -1249,31 +1249,56 @@ async function runDebUpdateFlow({ fromMenu = false } = {}) {
     // 现在**两个都探测**，有绝对路径就用绝对路径；dpkg 缺失直接给"换 AppImage"的明确指引。
     const pkexecPath = await whichTool('pkexec');
     const dpkgPath = await whichTool('dpkg');
+    // v0.12.4（UOS 真机）：`/usr/bin/dpkg` 可能是**不可变系统的 adapter 软链**
+    // （UOS 25：→ /usr/libexec/deepin-immutable-ctl/immutable-adapter.sh），未开开发者模式时装不了。
+    // 这类系统正确入口是发行版自带的 deb 安装器（deepin-deb-installer / uos-deb-installer）。
+    let dpkgRealPath = '';
+    if (dpkgPath) { try { dpkgRealPath = fs.realpathSync(dpkgPath); } catch { dpkgRealPath = dpkgPath; } }
+    let systemInstaller = '';
+    for (const name of ['deepin-deb-installer', 'uos-deb-installer', 'kylin-deb-installer']) {
+      // eslint-disable-next-line no-await-in-loop
+      const found = await whichTool(name);
+      if (found) { systemInstaller = found; break; }
+    }
     const osInfo = readOsRelease();
+    const immutable = isImmutableDpkg(dpkgRealPath);
     updLog(
-      `stage=install 探测工具链 which pkexec → ${pkexecPath || '未找到'}；which dpkg → ${dpkgPath || '未找到'}；` +
+      `stage=install 探测工具链 which pkexec → ${pkexecPath || '未找到'}；which dpkg → ${dpkgPath || '未找到'}` +
+        `（realpath=${dpkgRealPath || '?'}${immutable ? '，不可变系统 adapter' : ''}）；` +
+        `系统安装器 → ${systemInstaller || '未找到'}；` +
         `系统 → ${osInfo.name || osInfo.id || 'unknown'}（ID=${osInfo.id || '?'}，ID_LIKE=${osInfo.idLike || '?'}）`
     );
-    /** @type {{cmd: string, args: string[], fallbackHint: string, manual: boolean, reason?: string}} */
+    /** @type {{cmd: string, args: string[], fallbackHint: string, manual: boolean, reason?: string, kind?: string}} */
     const plan = installPlan({
       filePath,
       pkexecAvailable: !!pkexecPath,
       pkexecPath,
       dpkgAvailable: !!dpkgPath,
       dpkgPath,
+      dpkgRealPath,
+      immutable,
+      systemInstaller,
     });
     if (plan.manual) {
       const noDpkg = plan.reason === 'no-dpkg';
+      const isImmutable = plan.reason === 'immutable';
       const debFamily = isDebianFamily(osInfo);
       updLog(`stage=install 无法自动安装（reason=${plan.reason}），改为手动安装指引`);
       await showUpdateFailure({
         stage: 'install',
-        title: noDpkg ? '当前系统没有 dpkg' : '需要手动安装',
-        message: noDpkg
-          ? '这套系统里找不到 dpkg，无法用 .deb 自动安装'
-          : '系统未提供 pkexec，无法弹出管理员授权窗口',
+        title: isImmutable ? '系统处于不可变模式' : (noDpkg ? '当前系统没有 dpkg' : '需要手动安装'),
+        message: isImmutable
+          ? '当前系统是不可变系统（UOS/Deepin），未开启开发者模式时不允许安装 .deb'
+          : (noDpkg ? '这套系统里找不到 dpkg，无法用 .deb 自动安装' : '系统未提供 pkexec，无法弹出管理员授权窗口'),
         detail:
           '更新包已下载并通过校验：\n' + filePath + '\n\n' +
+          (isImmutable
+            ? '检测到的系统：' + (osInfo.name || osInfo.id || 'unknown') + '\n' +
+              '这里看起来是不可变系统：/usr/bin/dpkg 实际是 adapter（' + (dpkgRealPath || '?') + '）。\n\n' +
+              '可选做法：\n' +
+              '  1) 用系统自带的 deb 安装器打开更新包（文件管理器里双击该 .deb → 选择软件包安装器）；\n' +
+              '  2) 或在「控制中心 → 通用 → 开发者模式」开启后重启，再执行下面的命令。\n'
+            : '') +
           (noDpkg
             ? '检测到的系统：' + (osInfo.name || osInfo.id || 'unknown') +
               (debFamily ? '（看起来是 Debian 系，但仍未找到 dpkg，可能是精简系统）' : '（不是 Debian 系）') + '\n' +
@@ -1348,7 +1373,22 @@ async function runDebUpdateFlow({ fromMenu = false } = {}) {
       child.on('close', (code) => finish(code));
     });
     updLog(`stage=install 安装进程退出码 ${exitCode}`);
+    const explain = explainInstallExit(exitCode, plan.kind);
     if (exitCode === 0) {
+      // v0.12.4：系统 deb 安装器是 GUI —— 它接受文件后可能立刻退出 0，不代表已经装完。
+      // 这时不能弹"安装完成，立即重启"，否则用户会在安装器还没走完时重启，等于白装。
+      if (explain.handedOff) {
+        updLog('stage=install 已交给系统 deb 安装器（GUI），不视为安装完成');
+        await showBox({
+          type: 'info',
+          title: '已交给系统安装器',
+          message: '已在系统 deb 安装器里打开更新包，请按提示完成安装',
+          detail: '安装完成后重启应用即可生效。\n\n如果安装器没有弹出，请在文件管理器里双击该 .deb 选择「软件包安装器」。',
+          buttons: ['知道了'],
+          noLink: true,
+        });
+        return { ok: true, handedOff: true };
+      }
       const done = await showBox({
         type: 'info',
         title: '安装完成',
@@ -1367,7 +1407,7 @@ async function runDebUpdateFlow({ fromMenu = false } = {}) {
       return { ok: true, installed: true };
     }
     // v0.12.2：退出码要能"行动"——126=授权失败、127=找不到 dpkg，两者下一步完全不同。
-    const explain = explainInstallExit(exitCode);
+    // v0.12.4：再按安装方式细分（pkexec / system-installer / immutable）。
     updLog(
       `stage=install 安装未完成（退出码 ${exitCode}）：${explain.message}` +
         `｜诊断 pkexec=${pkexecPath || '未找到'} dpkg=${dpkgPath || '未找到'} PATH=${String(process.env.PATH || '')}` +

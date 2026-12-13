@@ -1154,7 +1154,8 @@ jobs:
           set -euo pipefail
           files="$(node test/mutate/shard.mjs --print-shard ${{ matrix.shard }}/4)"
           if [ -z "$files" ]; then echo "::error title=变异分片为空::shard ${{ matrix.shard }} 没有分到批次，分片算法可能坏了"; exit 1; fi
-          echo "本腿 shard ${{ matrix.shard }}/4：$(printf '%s' "$files" | tr ',' '\n' | wc -l | tr -d ' ') 批"
+          # v0.12.4：`wc -l` 在无尾换行时会少算一个 → 数逗号更稳
+          echo "本腿 shard ${{ matrix.shard }}/4：$(printf '%s' "$files" | awk -F, '{print NF}') 批"
           echo "批次：$files"
           node test/mutate/run.mjs --only "$files"
       - name: 类型门禁（tsc --checkJs 全量严格，与 strict 棘轮同一 tsconfig.full.json）

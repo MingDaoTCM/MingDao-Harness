@@ -11,6 +11,30 @@
 > tarball 与 tag 树的 sha256，已写入 RELEASE-CHECKLIST），并在下一个版本重新发布修正后的包。
 > 桌面版 / GitHub Release / feed / 镜像的 0.9.0 **没有**此问题。**已在 v0.9.1 修正 npm 包。**
 
+## v0.12.4（2026-12-13）— UOS 不可变系统支持 + 发布链去掉 83 分钟冗余步骤
+
+> **patch**。两件事：UOS/Deepin 不可变系统装不上更新；发版链里有一个把 run 拖到 83 分钟的冗余 scp。
+>
+> **① UOS 真机（统信 UOS Desktop 25 Professional）发现新平台约束**
+> `/usr/bin/dpkg` 实为软链 → `/usr/libexec/deepin-immutable-ctl/immutable-adapter.sh`，
+> 且普通账号无 root（`sudo` 提示"控制中心开开发者模式"）。旧流程 `pkexec dpkg -i` 在 adapter 上失败
+> （pkexec 退出码 127），提示还说成"找不到 dpkg"。
+> 修：识别 immutable adapter（`isImmutableDpkg`）；**优先用发行版 deb 安装器**
+> （`deepin-deb-installer` / `uos-deb-installer` / `kylin-deb-installer`）；
+> 无安装器时明确指引「开启开发者模式」；**系统安装器退出 0 只算"已交给安装器"（handedOff）**，
+> 不再弹"安装完成，立即重启"（GUI 可能还没装完）。
+>
+> **② 发布链**
+> - 删掉「直推产物到源站」的 scp 步骤：v0.12.2/v0.12.3 实测它把 Desktop run 拖到 **72 / 83 分钟**
+>   （HK 上行 ~0.13MB/s，`continue-on-error` 让 run 看起来"没结束"）；安装包分发本来就只走 OSS；
+> - publish job 改为**直接上传 OSS**（GitHub→OSS ~1 分钟 + 匿名 206 冒烟）；
+> - 修正分片日志计数 `wc -l` 少算一批（v0.12.3 日志里 23 批实为 24 批）。
+>
+> **验证**：`test/deb-update.js` 新增 ⑪f（adapter 识别 / 安装器优先 / manual(immutable) / handedOff / 文案）；
+> 变异 `batch107`（8 条 8/8）；总数 **1032**；门禁 typecheck/strict 0、preflight、doc-lint、smoke、
+> `run-all` 73/73、变异 1032 条 4/4 片全中。
+> **未验证**：UOS 真机安装需用户实测（本机只有 macOS）；Developer Mode 与系统安装器行为按 UOS 文档实现。
+>
 ## v0.12.3（2026-12-13）— 发版提速：变异分片 + tag 不再跑全量 CI + MirrorSync 自动触发
 
 > **patch，纯工程效率**（不改产品行为、不改测试强度）。

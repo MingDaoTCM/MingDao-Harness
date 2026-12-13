@@ -198,6 +198,9 @@ export function installPlan({
   pkexecPath = '',
   dpkgAvailable = true,
   dpkgPath = '',
+  dpkgRealPath = '',
+  immutable = false,
+  systemInstaller = '',
 } = {}) {
   const p = typeof filePath === 'string' ? filePath.trim() : '';
   if (!p) throw new TypeError('installPlan 需要 filePath（已下载并通过校验的 .deb 路径）');
@@ -211,6 +214,37 @@ export function installPlan({
   //   · 调用方先探测并传入**绝对路径**（pkexecPath / dpkgPath），有就优先用绝对路径；
   //   · 明确探到 dpkg 不存在时直接 manual（reason='no-dpkg'），不再 spawn 一个必然 127 的命令；
   //   · 缺 pkexec 仍是 manual（reason='no-pkexec'，v0.9.2 起的既有语义）。
+  // v0.12.4（UOS 真机：统信 UOS 25 是**不可变系统**）：
+  //   `/usr/bin/dpkg` 其实是符号链接 → `/usr/libexec/deepin-immutable-ctl/immutable-adapter.sh`，
+  //   未开「开发者模式」时 adapter 直接失败（表现为 pkexec 退出 127）；且普通账号没有 root。
+  //   这种系统**正确入口是发行版自带的 deb 安装器**（deepin-deb-installer / uos-deb-installer），
+  //   它自己会走系统授权的安装流程。所以：
+  //     ① 探到系统安装器 → 优先用它（`pkexec <installer> <deb>`；有些版本安装器自己提权）；
+  //     ② 不可变系统且没有安装器 → manual(reason='immutable')，明确让用户开开发者模式/用安装器；
+  //     ③ 其余保持 v0.12.2 语义（绝对路径优先 / no-dpkg / no-pkexec）。
+  const installer = String(systemInstaller || '').trim();
+  const realDpkg = String(dpkgRealPath || '').trim();
+  const adapter = immutable || /immutable-adapter|deepin-immutable-ctl/i.test(realDpkg);
+  if (installer) {
+    return {
+      cmd: pk || 'pkexec',
+      args: [installer, p],
+      fallbackHint: installer + ' ' + p,
+      manual: false,
+      reason: '',
+      kind: 'system-installer',
+    };
+  }
+  if (adapter) {
+    return {
+      cmd: pk || 'pkexec',
+      args: [realDpkg || dp || 'dpkg', '-i', p],
+      fallbackHint: 'sudo ' + (realDpkg || dp || 'dpkg') + ' -i ' + p,
+      manual: true,
+      reason: 'immutable',
+      kind: 'immutable',
+    };
+  }
   const reason = !hasPkexec ? 'no-pkexec' : (!hasDpkg ? 'no-dpkg' : '');
   const dpkgArg = hasDpkg ? (dp || 'dpkg') : 'dpkg';
   const manual = reason !== '';
@@ -220,7 +254,18 @@ export function installPlan({
     fallbackHint: 'sudo ' + dpkgArg + ' -i ' + p,
     manual,
     reason,
+    kind: 'pkexec',
   };
+}
+
+/**
+ * 判断 `/usr/bin/dpkg` 是否被不可变系统替换成 adapter（UOS/Deepin 等）。
+ * 依据真机：UOS 25 的 `/usr/bin/dpkg` 是软链 → `/usr/libexec/deepin-immutable-ctl/immutable-adapter.sh`。
+ * @param {string} realPath `fs.realpathSync(dpkgPath)` 的结果（探测失败时传原路径）
+ * @returns {boolean}
+ */
+export function isImmutableDpkg(realPath) {
+  return /immutable-adapter|deepin-immutable-ctl/i.test(String(realPath || ''));
 }
 
 /**
@@ -231,9 +276,31 @@ export function installPlan({
  * @param {number | null | undefined} code
  * @returns {{ok: boolean, title: string, message: string, hint: string}}
  */
-export function explainInstallExit(code) {
+export function explainInstallExit(code, kind = 'pkexec') {
   const n = typeof code === 'number' ? code : -1;
-  if (n === 0) return { ok: true, title: '安装完成', message: '安装完成，重启后生效', hint: '' };
+  if (n === 0) {
+    // 系统安装器是一个 GUI：它接受文件后可能立刻退出 0，**不代表装完了**。
+    if (kind === 'system-installer') {
+      return { ok: true, handedOff: true, title: '已交给系统安装器', message: '已用系统 deb 安装器打开更新包，请在安装器里完成安装', hint: '' };
+    }
+    return { ok: true, title: '安装完成', message: '安装完成，重启后生效', hint: '' };
+  }
+  if (kind === 'system-installer') {
+    return {
+      ok: false,
+      title: '系统安装器未能启动',
+      message: `系统 deb 安装器返回退出码 ${n}`,
+      hint: '请在文件管理器里双击该 .deb，选择「软件包安装器」完成安装；或开启开发者模式后手动安装。',
+    };
+  }
+  if (kind === 'immutable') {
+    return {
+      ok: false,
+      title: '系统处于不可变模式',
+      message: '当前系统是不可变系统（UOS/Deepin），未开启开发者模式时不允许安装 .deb',
+      hint: '请到「控制中心 → 通用 → 开发者模式」开启后重启，再用系统 deb 安装器或终端安装；也可以直接用系统安装器打开该文件。',
+    };
+  }
   if (n === 126) {
     return {
       ok: false,

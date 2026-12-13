@@ -19362,6 +19362,12 @@ function runNode(args) {
     for (const f of files) seen.add(f);
   }
   assert.equal(seen.size, allBatches.length, `4 片并集必须覆盖全部 ${allBatches.length} 批（实际 ${seen.size}）`);
+  // ⑥ v0.12.4：发布链不得再有 scp 直推（v0.12.2/v0.12.3 实测拖住 run 72/83 分钟）；安装包走 OSS
+  assert.doesNotMatch(desk, /scp -i ~\/\.ssh\/deploy/, 'desktop.yml 不得再用 scp 直推安装包到源站（83 分钟冗余步骤）');
+  assert.match(desk, /node scripts\/oss-sync\.mjs put dist downloads/, 'publish 必须直接把安装包上传 OSS（GitHub→OSS 约 1 分钟）');
+  // ⑦ 分片日志计数不得再用 wc -l（无尾换行少算一个）
+  assert.doesNotMatch(ci, /tr ',' '\\n' \| wc -l/, 'ci.yml 分片计数不得用 wc -l（会少算一批）');
+  assert.match(ci, /awk -F, '\{print NF\}'/, 'ci.yml 分片计数必须用 awk 数逗号');
   ok('v0.12.3 §167：CI 变异分片 / tag 不跑全量 CI / desktop 4 片矩阵 / MirrorSync 自动触发 / 分片并集覆盖');
 }
 
