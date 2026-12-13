@@ -19368,6 +19368,13 @@ function runNode(args) {
   // ⑦ 分片日志计数不得再用 wc -l（无尾换行少算一个）
   assert.doesNotMatch(ci, /tr ',' '\\n' \| wc -l/, 'ci.yml 分片计数不得用 wc -l（会少算一批）');
   assert.match(ci, /awk -F, '\{print NF\}'/, 'ci.yml 分片计数必须用 awk 数逗号');
+  // ⑧ v0.12.5：publish 上传 OSS 前必须把空格名改成点号（Release 资产/更新清单用点号名，OSS 键必须一致）
+  assert.match(desk, /mv -f "\$f" "\$new"/, 'desktop.yml 上传前必须真的 mv 改名（只出现 tr 不算——v0.12.4 就是这样漏的）');
+  assert.match(desk, /basename "\$f" \| tr ' ' '\.'/, 'desktop.yml 改名规则必须是 空格 → 点号');
+  assert.match(desk, /node scripts\/oss-sync\.mjs put dist downloads/, 'publish 必须直传 OSS');
+  // ⑨ 签名串用原始 key（编码成 %20 → 真机 403）
+  const ossSrc = fs.readFileSync(path.join(repoDir, 'scripts', 'oss-sync.mjs'), 'utf8');
+  assert.match(ossSrc, /return `\/\$\{bucket\}\/\$\{key\}`;/, 'ossResource 必须用原始 key 作为签名串（v0.12.4 真机 403）');
   ok('v0.12.3 §167：CI 变异分片 / tag 不跑全量 CI / desktop 4 片矩阵 / MirrorSync 自动触发 / 分片并集覆盖');
 }
 

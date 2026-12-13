@@ -75,9 +75,16 @@ export function signOss({ method, contentType = '', md5 = '', date, resource, sk
   return crypto.createHmac('sha1', sk).update(stringToSign, 'utf8').digest('base64');
 }
 
-/** 对象键 → 请求资源（`/bucket/key`，逐段 URL 编码）。 */
+/** 对象键 → 请求资源（`/bucket/key`，**原始 key，不编码**）。
+ *
+ * v0.12.5（真机发布链缺陷）：Aliyun OSS 的签名串 CanonicalizedResource 必须用**原始对象名**。
+ * 之前这里逐段 `encodeURIComponent`，于是含空格的产物名（mac 直推的 `MingDao Harness-….zip`）
+ * 在签名串里变成 `%20`，与 OSS 端计算的原始串不一致 → 全部 **403**（v0.12.4 publish 8/12 失败）。
+ * 已在真机 OSS 上验证：canonical 用原始 key → 200；用 `%20` → 403。
+ * 注意：**请求 URL 仍然要编码**（见 putObject/deleteObject/getObject），只是签名串不编码。
+ */
 export function ossResource(bucket, key) {
-  return `/${bucket}/${String(key).split('/').map(encodeURIComponent).join('/')}`;
+  return `/${bucket}/${key}`;
 }
 
 /**

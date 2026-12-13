@@ -325,6 +325,13 @@ jobs:
           mkdir -p dist
           find artifacts -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.zip' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.blockmap' \) -exec cp -n {} dist/ \;
           echo "待上传：$(ls dist | wc -l) 个"; du -sh dist
+          # v0.12.5：mac 产物在工件里是空格名（MingDao Harness-…），而 Release 资产/更新清单用的是
+          # 点号名（MingDao.Harness-…）。OSS 上的对象名必须与清单里的 path 一致，否则用户更新 404。
+          # 统一在这里把空格换成点号（仅文件名，不改内容）。
+          for f in dist/*; do
+            new="$(dirname "$f")/$(basename "$f" | tr ' ' '.')"
+            [ "$f" != "$new" ] && mv -f "$f" "$new" && echo "改名：$(basename "$f") → $(basename "$new")"
+          done
           node scripts/oss-sync.mjs put dist downloads
           # 冒烟：匿名可下载（取一个 .dmg 做 1KB Range）
           f=$(ls dist/*.dmg | head -1 | xargs basename)

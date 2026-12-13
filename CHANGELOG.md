@@ -11,6 +11,24 @@
 > tarball 与 tag 树的 sha256，已写入 RELEASE-CHECKLIST），并在下一个版本重新发布修正后的包。
 > 桌面版 / GitHub Release / feed / 镜像的 0.9.0 **没有**此问题。**已在 v0.9.1 修正 npm 包。**
 
+## v0.12.5（2026-12-13）— 发布链修复：OSS 签名串用原始 key（含空格产物名 403）
+
+> **patch**。v0.12.4 新增的 publish 直传 OSS 在真机发布时 **8/12 成功、4 个 403**
+> （mac 的 4 个空格名 zip/blockmap），Release 资产已建、产物靠手动 MirrorSync 补齐。
+>
+> **根因**：`scripts/oss-sync.mjs` 的签名串（CanonicalizedResource）此前逐段 `encodeURIComponent`，
+> 含空格的对象名在签名串里变成 `%20`，与 OSS 端计算的原始串不一致 → 403。
+> **已在真机 OSS 上对照验证**：canonical 用原始 key → 200；用 `%20` → 403（空格名与中文名都试过）。
+>
+> **修复**：
+> - `ossResource()` 用**原始 key** 作为签名串（请求 URL 仍编码，两件事不能混）；
+> - publish 上传前把工件名里的**空格换成点号**（与 Release 资产/更新清单的命名一致，否则 feed 指向的对象不存在）；
+> - 新增 `test/oss-sync.js`（签名串原始 key / 不得出现 `%20`）+ smoke 绊线（必须 mv 改名、必须直传 OSS）。
+>
+> **验证**：真机 OSS 上传空格名与中文名均成功（探针对象已删除）；变异 `batch108`（4 条 4/4）；
+> 总数 1032→**1036**；门禁 typecheck/strict 0、preflight、doc-lint、smoke、`run-all` 74/74、
+> 变异 1036 条 4/4 片全中。
+>
 ## v0.12.4（2026-12-13）— UOS 不可变系统支持 + 发布链去掉 83 分钟冗余步骤
 
 > **patch**。两件事：UOS/Deepin 不可变系统装不上更新；发版链里有一个把 run 拖到 83 分钟的冗余 scp。
