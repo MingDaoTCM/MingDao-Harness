@@ -11,6 +11,25 @@
 > tarball 与 tag 树的 sha256，已写入 RELEASE-CHECKLIST），并在下一个版本重新发布修正后的包。
 > 桌面版 / GitHub Release / feed / 镜像的 0.9.0 **没有**此问题。**已在 v0.9.1 修正 npm 包。**
 
+## v0.12.1（2026-12-13）— 真机反馈修复：latest_reminder 格式 400 + 聊天交付物卡操作
+
+> **patch，纯修复**。两处都是 v0.12.0 真机实测暴露的缺陷。
+>
+> **① 应用模式首问必失败（严重）**：`latest_reminder` 的星期恒为英文、语言默认中文，发出
+> `2026-12-13,Sunday,,Web,中文` → 官方 400（`weekday 'Sunday' does not match … expected '星期日'`），整轮回答拿不到。
+> 修：星期按语言查表（中文/English/日本語/한국어/Español/Français，未知语言回落 English）；
+> 新增 `parseLatestReminder` / `isValidLatestReminder` 校验（五段 / 日期真实存在 / 星期与日期+语言一致 / platform 合法）；
+> 非法文本 **fail-closed 不注入**；platform 随渠道（桌面壳/CLI = App，浏览器 = Web）。
+> 并修掉旧测试的假保证：v0.11.1 的 roundtrip 夹具**本身就是坏格式**，断言只查形状正则。
+>
+> **② 聊天里的交付物卡没有操作**：右栏「轨迹」有「打开所在文件夹 / 另存为 / 默认应用打开」，
+> 主聊天窗口的卡片只是路径列表。修：`renderDeliverCard()` 与右栏**共用**同一套操作
+> （预览 / ⋯ 菜单），hover/聚焦才显示按钮。
+>
+> **验证**：真实 API 对照（新格式 200 / 旧格式 400 原文一致）；366 天 × 6 语言自校准 0 失败；
+> 真机 Electron 驱动（卡片 3 行 × 2 按钮 / hover 可见 / 预览抽屉打开 / 零 console 错误）；
+> 门禁 typecheck/strict 0、preflight、doc-lint、smoke、`run-all` **73/73**、变异 **1016 条 4/4 片全中**。
+>
 ## v0.12.0（2026-12-12）— UI v2：产品级界面与交互（设计体系 / 主界面重排 / 消息与交付物交互）
 
 > **minor：用户可见的新界面与交互能力**。设计规范 `docs/DESIGN-UI-v2.md`（含 WorkBuddy 实测规范吸收 §14），
