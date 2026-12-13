@@ -198,6 +198,64 @@ const FEED_OK = [
   ok('⑪b installPlan：pkexecAvailable=false → manual=true + 可复制的 sudo dpkg -i；true → 自动');
 }
 
+// ---------- ⑪c 真机事故（v0.12.2）：pkexec 退出码 127 = 找不到 dpkg ----------
+{
+  // 有绝对路径就用绝对路径（绕开 pkexec 的 PATH 查找）
+  const abs = D.installPlan({
+    filePath: '/tmp/x.deb', pkexecPath: '/usr/bin/pkexec', dpkgPath: '/usr/bin/dpkg',
+  });
+  assert.equal(abs.cmd, '/usr/bin/pkexec', '探测到 pkexec 绝对路径时必须用绝对路径');
+  assert.deepEqual(abs.args, ['/usr/bin/dpkg', '-i', '/tmp/x.deb'], '探测到 dpkg 绝对路径时必须用绝对路径（127 的根因之一）');
+  assert.equal(abs.fallbackHint, 'sudo /usr/bin/dpkg -i /tmp/x.deb', '回落命令也要用绝对路径');
+  assert.equal(abs.manual, false);
+
+  // 探到 dpkg 不存在 → 直接 manual(no-dpkg)，不再 spawn 一个必然 127 的命令
+  const noDpkg = D.installPlan({ filePath: '/tmp/x.deb', pkexecAvailable: true, pkexecPath: '/usr/bin/pkexec', dpkgAvailable: false });
+  assert.equal(noDpkg.manual, true, '没有 dpkg 必须 manual');
+  assert.equal(noDpkg.reason, 'no-dpkg', '原因要能区分（据此提示改用 AppImage）');
+  assert.equal(noDpkg.fallbackHint, 'sudo dpkg -i /tmp/x.deb', '没有 dpkg 时仍给出通用命令供诊断');
+
+  // 缺 pkexec 的原因优先（v0.9.2 语义不变）
+  const noPk = D.installPlan({ filePath: '/tmp/x.deb', pkexecAvailable: false, dpkgAvailable: true });
+  assert.equal(noPk.reason, 'no-pkexec');
+  assert.equal(D.installPlan({ filePath: '/tmp/x.deb' }).reason, '', '两个都在时没有 reason');
+  ok('⑪c installPlan：绝对路径优先 / no-dpkg 与 no-pkexec 原因可区分（真机 127 回归）');
+}
+
+// ---------- ⑪d 退出码解释（126 授权 vs 127 找不到 dpkg 必须分开说） ----------
+{
+  assert.equal(D.explainInstallExit(0).ok, true, '0 = 成功');
+  const auth = D.explainInstallExit(126);
+  assert.equal(auth.ok, false);
+  assert.match(auth.message, /126/, '必须显示原始码便于对日志');
+  assert.match(auth.hint, /授权|弹窗/, '126 要引导重新授权/polkit 代理');
+  const missing = D.explainInstallExit(127);
+  assert.match(missing.message, /127/);
+  assert.match(missing.title + missing.message, /dpkg/, '127 必须直说 dpkg 找不到（真机事故原文）');
+  assert.match(missing.hint, /AppImage/, '127 要给可行动建议（非 Debian 系改用 AppImage）');
+  assert.equal(D.explainInstallExit(null).ok, false, 'null（未拿到退出码）按失败处理');
+  assert.match(D.explainInstallExit(-1).title, /未能启动/, '未启动要区分');
+  assert.match(D.explainInstallExit(2).message, /2/, '其它非零码要带出原始码');
+  ok('⑪d explainInstallExit：0/126/127/-1/其它 五类语义与提示');
+}
+
+// ---------- ⑪e /etc/os-release 与发行版判定（诊断不再靠猜） ----------
+{
+  const ubuntu = D.parseOsRelease('PRETTY_NAME="Ubuntu 24.04.1 LTS"\nID=ubuntu\nID_LIKE=debian\nVERSION_ID="24.04"\n');
+  assert.equal(ubuntu.id, 'ubuntu');
+  assert.equal(ubuntu.idLike, 'debian');
+  assert.equal(ubuntu.name, 'Ubuntu 24.04.1 LTS', '引号必须剥掉');
+  assert.equal(D.isDebianFamily(ubuntu), true);
+  const arch = D.parseOsRelease('NAME="Arch Linux"\nPRETTY_NAME="Arch Linux"\nID=arch\n');
+  assert.equal(D.isDebianFamily(arch), false, 'Arch 不属于 Debian 系（127 的高发场景）');
+  assert.equal(D.parseOsRelease('').id, undefined, '空文本不抛');
+  assert.equal(D.parseOsRelease(null).name, undefined, 'null 不抛');
+  assert.equal(D.isDebianFamily({ id: 'debian' }), true);
+  assert.equal(D.isDebianFamily({ idLike: 'ubuntu' }), true);
+  assert.equal(D.isDebianFamily({}), false);
+  ok('⑪e parseOsRelease / isDebianFamily：诊断与"换 AppImage"建议的依据');
+}
+
 // ---------- ⑪c `.sig` 候选 URL（v0.9.2：跟随选中线路） ----------
 {
   const candidates = D.sigUrlCandidates({
@@ -268,7 +326,13 @@ const FEED_OK = [
   assert.ok(mainSrc.includes('updateDownloadPage()'), 'deb 分支的「去官网下载」必须走 downloadPageUrl（跟随选中线路），不得再写死 URL');
   assert.ok(debSrc.includes('https://harness.mingdao.ai/updates/'), 'deb-update.js 必须保留官方 feed 默认值（回退香港与历史行为）');
   assert.ok(mainSrc.includes('plan.fallbackHint'), '安装失败弹窗必须展示可复制的回落命令（fallbackHint）');
-  assert.ok(debSrc.includes("fallbackHint: 'sudo dpkg -i '"), 'fallbackHint 必须是可复制执行的 sudo dpkg -i 命令');
+  // v0.12.2：fallbackHint 用**探测到的 dpkg 路径**（绝对路径优先），所以不再是写死的 'sudo dpkg -i '。
+  assert.ok(debSrc.includes("'sudo ' + dpkgArg + ' -i '"), 'fallbackHint 必须是可复制执行的 sudo <dpkg> -i 命令');
+  assert.ok(mainSrc.includes("whichTool('dpkg')"), 'v0.12.2：必须探测 dpkg（真机 127 的根因是只探测了 pkexec）');
+  assert.ok(mainSrc.includes("whichTool('pkexec')"), '必须继续探测 pkexec');
+  assert.ok(mainSrc.includes('explainInstallExit('), 'v0.12.2：126/127 必须分别解释（不能再统一说"安装未完成"）');
+  assert.ok(mainSrc.includes('readOsRelease()') && mainSrc.includes('isDebianFamily('), 'v0.12.2：失败对话框必须带 OS 与发行版判定');
+  assert.ok(/whichTool\('dpkg'\)[\s\S]{0,1200}dpkgAvailable: !!dpkgPath/.test(mainSrc), '探测结果必须传进 installPlan（否则等于没探）');
   assert.doesNotMatch(mainSrc, /deb 安装不支持自动更新/, 'v0.8.3 起 main.js 不得再宣称"deb 安装不支持自动更新"');
   assert.ok(mainSrc.includes('app.relaunch()'), '安装成功后必须能立即重启（app.relaunch + app.exit）');
   assert.match(mainSrc, /退出码/, '安装退出码必须落日志（便于售后定位 126/127）');

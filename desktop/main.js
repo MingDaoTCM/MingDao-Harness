@@ -17,7 +17,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { collectUpdateSignature, evaluateUpdate, keyIdOf, resolveUpdateSignaturePolicy, verifyArtifactSignatureWithKeyring, UPDATE_PUBLIC_KEYS } from './update-verify.js';
 // v0.8.3：deb 安装形态（无 $APPIMAGE）的独立更新通道——feed 解析 / 版本比较 / sha512 / 安装计划
 // 都在这个纯函数模块里（可单测）；本文件只负责 https 下载、对话框与 spawn 安装。
-import { DEB_FEED_FILE, installPlan, isNewer, parseDebFeed, parseSigFile, sigUrlCandidates, verifySha512Base64 } from './deb-update.js';
+import { DEB_FEED_FILE, explainInstallExit, installPlan, isDebianFamily, isNewer, parseDebFeed, parseOsRelease, parseSigFile, sigUrlCandidates, verifySha512Base64 } from './deb-update.js';
 // v0.9.2：更新线路选择（香港 / 深圳）。纯函数 + 注入式探测在 desktop/endpoint.js（可单测），
 // 本文件只做「真实 TTFB 探测 / endpoint.json 读写 / 把选中的 base 应用到每条通道」。
 import {
@@ -756,7 +756,7 @@ async function showUpdateFailure({ title, message, detail, stage = '', type = 'w
  * 先 `which pkexec`，`which` 本身不存在时退 `sh -c 'command -v pkexec'`；找不到返回 ''（绝不抛）。
  * @returns {Promise<string>}
  */
-function whichPkexec() {
+function whichTool(name) {
   return new Promise((resolve) => {
     /** @param {string} cmd @param {string[]} args @param {(found: string) => void} next */
     const attempt = (cmd, args, next) => {
@@ -773,11 +773,36 @@ function whichPkexec() {
       child.on('error', () => next(''));
       child.on('close', (/** @type {number | null} */ code) => next(code === 0 ? out.trim() : ''));
     };
-    attempt('which', ['pkexec'], (found) => {
+    attempt('which', [name], (found) => {
       if (found) { resolve(found); return; }
-      attempt('sh', ['-c', 'command -v pkexec'], (alt) => resolve(alt));
+      attempt('sh', ['-c', 'command -v ' + name], (alt) => {
+        if (alt) { resolve(alt); return; }
+        // which/sh 都没有时兜底看标准路径（v0.12.2：真机 127 的另一半原因是探测缺失）
+        for (const p of ['/usr/bin/' + name, '/bin/' + name, '/usr/sbin/' + name, '/sbin/' + name]) {
+          try { if (fs.existsSync(p)) { resolve(p); return; } } catch {}
+        }
+        resolve('');
+      });
     });
   });
+}
+/** 兼容旧调用（v0.9.2 起只有 pkexec 一个消费者；v0.12.2 泛化成 whichTool）。 */
+function whichPkexec() {
+  return whichTool('pkexec');
+}
+
+/**
+ * 读 `/etc/os-release`（诊断用，失败返回空对象）。缓存一次：同一进程里系统不会变。
+ * @type {{value?: ReturnType<typeof parseOsRelease>}}
+ */
+let osReleaseCache = {};
+function readOsRelease() {
+  if (osReleaseCache.value) return osReleaseCache.value;
+  /** @type {ReturnType<typeof parseOsRelease>} */
+  let value = {};
+  try { value = parseOsRelease(fs.readFileSync('/etc/os-release', 'utf8')); } catch {}
+  osReleaseCache = { value };
+  return value;
 }
 
 /**
@@ -1218,23 +1243,47 @@ async function runDebUpdateFlow({ fromMenu = false } = {}) {
     // ⑦ 安装：**先探测 pkexec**（精简发行版可能没装 polkit）——没有就直接给手动安装指引，
     //    不再 spawn 一个必然 ENOENT 的命令、也不会卡在 spawn 错误里。
     //    有 pkexec 时：`pkexec dpkg -i` 本地文件，不联网，等退出码。
-    const pkexecPath = await whichPkexec();
-    updLog('stage=install 探测提权工具 which pkexec → ' + (pkexecPath || '未找到'));
-    /** @type {{cmd: string, args: string[], fallbackHint: string, manual: boolean}} */
-    const plan = installPlan({ filePath, pkexecAvailable: !!pkexecPath });
+    // v0.12.2（用户真机：下载/校验全过后 `pkexec dpkg -i` 退出码 127）：
+    // 127 = pkexec 找不到要执行的程序。旧实现只探测 pkexec、把裸名 `dpkg` 交给 pkexec 的 PATH 查找；
+    // 系统里没有 dpkg（非 Debian 系）或者 dpkg 不在 pkexec 的 PATH 里，都表现为 127。
+    // 现在**两个都探测**，有绝对路径就用绝对路径；dpkg 缺失直接给"换 AppImage"的明确指引。
+    const pkexecPath = await whichTool('pkexec');
+    const dpkgPath = await whichTool('dpkg');
+    const osInfo = readOsRelease();
+    updLog(
+      `stage=install 探测工具链 which pkexec → ${pkexecPath || '未找到'}；which dpkg → ${dpkgPath || '未找到'}；` +
+        `系统 → ${osInfo.name || osInfo.id || 'unknown'}（ID=${osInfo.id || '?'}，ID_LIKE=${osInfo.idLike || '?'}）`
+    );
+    /** @type {{cmd: string, args: string[], fallbackHint: string, manual: boolean, reason?: string}} */
+    const plan = installPlan({
+      filePath,
+      pkexecAvailable: !!pkexecPath,
+      pkexecPath,
+      dpkgAvailable: !!dpkgPath,
+      dpkgPath,
+    });
     if (plan.manual) {
-      updLog('stage=install 系统没有 pkexec（polkit 未安装），改为手动安装指引');
+      const noDpkg = plan.reason === 'no-dpkg';
+      const debFamily = isDebianFamily(osInfo);
+      updLog(`stage=install 无法自动安装（reason=${plan.reason}），改为手动安装指引`);
       await showUpdateFailure({
         stage: 'install',
-        title: '需要手动安装',
-        message: '系统未提供 pkexec，无法弹出管理员授权窗口',
+        title: noDpkg ? '当前系统没有 dpkg' : '需要手动安装',
+        message: noDpkg
+          ? '这套系统里找不到 dpkg，无法用 .deb 自动安装'
+          : '系统未提供 pkexec，无法弹出管理员授权窗口',
         detail:
           '更新包已下载并通过校验：\n' + filePath + '\n\n' +
-          '请在终端执行（复制粘贴）：\n' + plan.fallbackHint + '\n\n' +
+          (noDpkg
+            ? '检测到的系统：' + (osInfo.name || osInfo.id || 'unknown') +
+              (debFamily ? '（看起来是 Debian 系，但仍未找到 dpkg，可能是精简系统）' : '（不是 Debian 系）') + '\n' +
+              '建议改用 AppImage 版本（无需安装、可直接替换）：' + updateDownloadPage() + '\n'
+            : '') +
+          '如需手动安装，可复制下面的命令：\n' + plan.fallbackHint + '\n\n' +
           '官网下载页：' + updateDownloadPage() + '\n' +
           '镜像下载目录：' + updateDownloadsDir(),
       });
-      return { ok: false, stage: 'install', manual: true };
+      return { ok: false, stage: 'install', manual: true, reason: plan.reason };
     }
     // ⑦.5 v0.11.0（审计 P2）：**spawn 前重新读盘复验**。
     // 旧实现只验内存里的 bytes；从"下载完成校验"到"用户输入管理员密码"之间隔着授权对话框，
@@ -1317,17 +1366,26 @@ async function runDebUpdateFlow({ fromMenu = false } = {}) {
       }
       return { ok: true, installed: true };
     }
-    updLog(`stage=install 安装未完成（退出码 ${exitCode}），已给出可复制命令回落`);
+    // v0.12.2：退出码要能"行动"——126=授权失败、127=找不到 dpkg，两者下一步完全不同。
+    const explain = explainInstallExit(exitCode);
+    updLog(
+      `stage=install 安装未完成（退出码 ${exitCode}）：${explain.message}` +
+        `｜诊断 pkexec=${pkexecPath || '未找到'} dpkg=${dpkgPath || '未找到'} PATH=${String(process.env.PATH || '')}` +
+        `｜系统=${osInfo.name || osInfo.id || 'unknown'}`
+    );
     await showUpdateFailure({
       stage: 'install',
-      title: '安装未完成',
-      message: `安装未完成（退出码 ${exitCode}）`,
+      title: explain.title,
+      message: explain.message,
       detail:
-        '可能取消了管理员授权，或系统未提供 polkit。\n\n' +
+        explain.hint + '\n\n' +
         '可复制下面的命令在终端手动安装：\n' +
         `${plan.fallbackHint}\n\n` +
         `安装包位置：${filePath}\n` +
-        `也可以到官网重新下载：${updateDownloadPage()}`,
+        `当前系统：${osInfo.name || osInfo.id || 'unknown'}\n` +
+        `工具链：pkexec=${pkexecPath || '未找到'}，dpkg=${dpkgPath || '未找到'}\n` +
+        `也可以到官网重新下载：${updateDownloadPage()}，` +
+        (isDebianFamily(osInfo) ? '或在终端按上面的命令安装。' : '或改用 AppImage 版本。'),
     });
     return { ok: false, stage: 'install', exitCode };
   } catch (err) {

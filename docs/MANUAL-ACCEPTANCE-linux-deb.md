@@ -87,3 +87,30 @@ which pkexec                                       # 有则记录路径；没有
 - 结论：☐ 可发布 ☐ 需修复后再发
 
 > 记录里**不要**包含 API Key、账户密码或私人内容。
+
+---
+
+## v0.12.2 新增：无 dpkg / 127 场景（真机事故后补）
+
+> 2026-12-13 真机日志：下载、sha512、来源签名、安装前复验全部通过后，
+> `pkexec dpkg -i` 返回 **127**，界面只说"安装未完成"。
+> 127 = pkexec 找不到要执行的程序（不是授权失败，授权失败是 126）。
+
+**验收项**：
+
+1. **有 dpkg 的系统**（Ubuntu/Debian/deepin）：更新应使用**绝对路径** `/usr/bin/dpkg` 安装；
+   `desktop.log` 出现 `stage=install 探测工具链 which pkexec → …；which dpkg → /usr/bin/dpkg；系统 → …`。
+2. **没有 dpkg 的系统**（Arch/Fedora/NixOS 等）：更新**不再下载 72MB 后才失败在 spawn**——
+   应直接弹出「当前系统没有 dpkg」，给 AppImage 下载页与 `sudo dpkg -i` 命令，日志 `reason=no-dpkg`。
+3. **取消授权**：应显示「管理员授权被取消或失败（pkexec 退出码 126）」+ 重试指引。
+4. **dpkg 存在但安装失败（依赖缺失等）**：对话框必须显示**原始退出码**与可复制的绝对路径命令
+   （终端里能看到 dpkg 的具体报错），日志含 `PATH=` 与系统名。
+
+**怎么模拟**：
+
+```bash
+# 126：在 polkit 弹窗上点"取消"
+# 127：临时把 dpkg 挪走（仅测试机！）
+sudo mv /usr/bin/dpkg /usr/bin/dpkg.bak && # 触发更新 → 应看到"当前系统没有 dpkg" → 再挪回
+sudo mv /usr/bin/dpkg.bak /usr/bin/dpkg
+```

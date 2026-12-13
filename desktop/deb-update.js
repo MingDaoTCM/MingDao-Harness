@@ -192,10 +192,110 @@ export function verifySha512Base64(bytes, expectedBase64) {
  * @param {{filePath?: string, pkexecAvailable?: boolean}} input
  * @returns {{cmd: 'pkexec', args: string[], fallbackHint: string, manual: boolean}}
  */
-export function installPlan({ filePath, pkexecAvailable = true } = {}) {
+export function installPlan({
+  filePath,
+  pkexecAvailable = true,
+  pkexecPath = '',
+  dpkgAvailable = true,
+  dpkgPath = '',
+} = {}) {
   const p = typeof filePath === 'string' ? filePath.trim() : '';
   if (!p) throw new TypeError('installPlan 需要 filePath（已下载并通过校验的 .deb 路径）');
-  return { cmd: 'pkexec', args: ['dpkg', '-i', p], fallbackHint: 'sudo dpkg -i ' + p, manual: pkexecAvailable === false };
+  const pk = String(pkexecPath || '').trim();
+  const dp = String(dpkgPath || '').trim();
+  const hasPkexec = pkexecAvailable !== false;
+  const hasDpkg = dpkgAvailable !== false;
+  // v0.12.2（用户真机：下载/校验全过后 `pkexec dpkg -i` 退出码 **127**）：
+  //   127 = pkexec 找不到要执行的程序。旧实现传裸名 `dpkg`，pkexec 用自己的 PATH 查找，
+  //   非标准路径或非 Debian 系（没有 dpkg）都会 127。现在：
+  //   · 调用方先探测并传入**绝对路径**（pkexecPath / dpkgPath），有就优先用绝对路径；
+  //   · 明确探到 dpkg 不存在时直接 manual（reason='no-dpkg'），不再 spawn 一个必然 127 的命令；
+  //   · 缺 pkexec 仍是 manual（reason='no-pkexec'，v0.9.2 起的既有语义）。
+  const reason = !hasPkexec ? 'no-pkexec' : (!hasDpkg ? 'no-dpkg' : '');
+  const dpkgArg = hasDpkg ? (dp || 'dpkg') : 'dpkg';
+  const manual = reason !== '';
+  return {
+    cmd: pk || 'pkexec',
+    args: [dpkgArg, '-i', p],
+    fallbackHint: 'sudo ' + dpkgArg + ' -i ' + p,
+    manual,
+    reason,
+  };
+}
+
+/**
+ * 解释提权安装进程的退出码（v0.12.2）—— 真机只看到"退出码 127"，没有可行动的说明。
+ *
+ * pkexec 的语义：**126 = 授权失败/被取消**，**127 = 找不到要执行的程序**（常见于系统里没有 dpkg，
+ * 或 pkexec 的 PATH 看不到 dpkg）。这两类用户的下一步完全不同，不能合并成一句"安装未完成"。
+ * @param {number | null | undefined} code
+ * @returns {{ok: boolean, title: string, message: string, hint: string}}
+ */
+export function explainInstallExit(code) {
+  const n = typeof code === 'number' ? code : -1;
+  if (n === 0) return { ok: true, title: '安装完成', message: '安装完成，重启后生效', hint: '' };
+  if (n === 126) {
+    return {
+      ok: false,
+      title: '需要管理员授权',
+      message: '管理员授权被取消或失败（pkexec 退出码 126）',
+      hint: '重新点「更新」并在系统弹窗里输入密码；若没有弹窗，请确认桌面环境的 polkit 认证代理在运行。',
+    };
+  }
+  if (n === 127) {
+    return {
+      ok: false,
+      title: '系统里找不到 dpkg',
+      message: '提权后无法执行 dpkg（pkexec 退出码 127）——当前系统可能不是 Debian 系（Ubuntu/Debian/deepin 才有 dpkg）',
+      hint: '请改用 AppImage 版本，或按发行版方式安装；也可以复制下面的命令在终端手动安装（若系统确有 dpkg）。',
+    };
+  }
+  if (n === -1) {
+    return {
+      ok: false,
+      title: '安装程序未能启动',
+      message: '安装进程没有正常启动（未能获得退出码）',
+      hint: '请复制下面的命令在终端手动安装；若仍有问题，请打开日志反馈。',
+    };
+  }
+  return {
+    ok: false,
+    title: '安装未完成',
+    message: `安装过程返回退出码 ${n}`,
+    hint: '可能缺少依赖或安装被中断。可复制下面的命令在终端手动安装——终端会显示 dpkg 的具体报错。',
+  };
+}
+
+/**
+ * 解析 `/etc/os-release`（v0.12.2：真机诊断缺这一条，只能靠猜）。
+ * 只取诊断需要的三个字段；解析失败返回空对象（绝不抛——更新流程不该被诊断代码打断）。
+ * @param {string} text
+ * @returns {{id?: string, idLike?: string, name?: string}}
+ */
+export function parseOsRelease(text) {
+  /** @type {{id?: string, idLike?: string, name?: string}} */
+  const out = {};
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const m = /^([A-Z_]+)=(.*)$/.exec(line.trim());
+    if (!m) continue;
+    const key = m[1];
+    const value = m[2].replace(/^["']|["']$/g, '');
+    if (key === 'ID') out.id = value;
+    else if (key === 'ID_LIKE') out.idLike = value;
+    else if (key === 'PRETTY_NAME') out.name = value;
+  }
+  return out;
+}
+
+/**
+ * 是否 Debian 系（能直接 `dpkg -i`）。用于在失败对话框里给出**可执行**的建议：
+ * Debian 系 → 终端 `sudo dpkg -i`；非 Debian 系 → 改用 AppImage / 发行版安装方式。
+ * @param {{id?: string, idLike?: string}} os
+ * @returns {boolean}
+ */
+export function isDebianFamily(os) {
+  const fam = String((os && (os.idLike || os.id)) || '').toLowerCase();
+  return /debian|ubuntu/.test(fam);
 }
 
 /**

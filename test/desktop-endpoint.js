@@ -372,10 +372,12 @@ const NOW = 1_800_000_000_000; // 固定时间戳（避免测试依赖真实时�
   assert.match(mainSrc, /stage=download 进度/, '每整十百分比必须记一行日志');
   assert.match(mainSrc, /打开日志/, '失败对话框必须统一带「打开日志」按钮');
   assert.match(mainSrc, /shell\.openPath\(file\)/, '「打开日志」必须真的打开日志文件');
-  assert.match(mainSrc, /whichPkexec\(\)/, '安装前必须探测 pkexec');
-  assert.match(mainSrc, /attempt\('which', \['pkexec'\]/, '探测方式必须是 which pkexec');
-  assert.match(mainSrc, /installPlan\(\{ filePath, pkexecAvailable: !!pkexecPath \}\)/, '没有 pkexec 时必须走手动安装分支（不 spawn 必然 ENOENT 的命令）');
-  assert.match(mainSrc, /需要手动安装/, '没有 pkexec 时必须有"手动安装"对话框');
+  // v0.12.2：探测泛化成 whichTool(name)（pkexec 与 dpkg 都要探——真机 127 的根因是只探了 pkexec）。
+  assert.match(mainSrc, /whichTool\('pkexec'\)/, '安装前必须探测 pkexec');
+  assert.match(mainSrc, /attempt\('which', \[name\]/, '探测方式必须走 which（不是只靠 command -v）');
+  assert.match(mainSrc, /whichTool\('dpkg'\)/, 'v0.12.2：必须同时探测 dpkg（127 = pkexec 找不到 dpkg）');
+  assert.match(mainSrc, /installPlan\(\{[\s\S]{0,200}pkexecAvailable: !!pkexecPath[\s\S]{0,200}dpkgAvailable: !!dpkgPath[\s\S]{0,40}\}\)/, '没有 pkexec/dpkg 时必须走手动安装分支（不 spawn 必然 127/ENOENT 的命令）');
+  assert.match(mainSrc, /当前系统没有 dpkg/, '没有 dpkg 时必须有"改用 AppImage"的明确对话框');
   assert.match(mainSrc, /stage=confirm 用户选择稍后/, '确认阶段必须记录用户选择（区分"稍后"与"静默无响应"）');
   for (const st of ['feed', 'confirm', 'download', 'save', 'verify', 'sig', 'install', 'reverify']) {
     assert.ok(mainSrc.includes('stage=' + st), `日志必须能定位 stage=${st}`);
