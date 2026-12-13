@@ -69,8 +69,9 @@ M.mutate({
 M.mutate({
   name: '⑤ installPlan 的 pkexec 改成 sh -c（提权被绕过）',
   file: DEB,
-  from: "  return { cmd: 'pkexec', args: ['dpkg', '-i', p], fallbackHint: 'sudo dpkg -i ' + p, manual: pkexecAvailable === false };",
-  to: "  return { cmd: 'sh', args: ['-c', 'dpkg -i ' + p], fallbackHint: 'sudo dpkg -i ' + p, manual: pkexecAvailable === false }; // 变异：pkexec 改 sh -c（提权被绕过）",
+  // v0.12.2：installPlan 改为多行返回（绝对路径 / reason），锚点跟随新源码——语义不变：仍钉"必须走 pkexec"。
+  from: "    cmd: pk || 'pkexec',\n    args: [dpkgArg, '-i', p],",
+  to: "    cmd: 'sh',\n    args: ['-c', dpkgArg + ' -i ' + p], // 变异：pkexec 改 sh -c（提权被绕过）",
   expect: ['必须走 pkexec'],
   run: SUITE,
 });
