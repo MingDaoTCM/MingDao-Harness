@@ -11,6 +11,28 @@
 > tarball 与 tag 树的 sha256，已写入 RELEASE-CHECKLIST），并在下一个版本重新发布修正后的包。
 > 桌面版 / GitHub Release / feed / 镜像的 0.9.0 **没有**此问题。**已在 v0.9.1 修正 npm 包。**
 
+## v0.12.3（2026-12-13）— 发版提速：变异分片 + tag 不再跑全量 CI + MirrorSync 自动触发
+
+> **patch，纯工程效率**（不改产品行为、不改测试强度）。
+> 背景：v0.12.1 实测从 CI 先行到 released **3 小时 20 分**，其中约 2 小时是同一套全量变异
+> 在 5 条 CI 腿各跑一遍（36–51 min/腿），并且 **tag 推送又触发一次同样的 60 分钟 CI**。
+>
+> **① CI 变异分片**：`test/mutate/shard.mjs` 新增 `--print-shard i/N`（与本地并行同一套 LPT 分桶），
+> `ci.yml` 矩阵给每条腿分配 `shard 0..3`，每条腿只跑一片（~10–13 min）。4 片并集仍覆盖全部 95 批 / 1024 条变异。
+> **② tag 不再触发全量 CI**：`ci.yml` 去掉 `tags: ['v*']`；tag 树由 `desktop.yml` 的 test job
+> （preflight + smoke + strict + doc-lint + run-all）与**新增的 `mutate` 4 片矩阵 job** 守，且 `publish` 依赖二者。
+> 依据：打 tag 前的硬不变式是 `git diff <main>..<tag> -- src test packs` 为空（只差版本号）。
+> **③ Desktop 变异拆片**：原 test job 串行 `mutate:shard`（12.5 min）拆成 4 片并行 job（~3–4 min）。
+> **④ MirrorSync 自动触发**：`on: release: types: [published]`，发版后无需人工派发；
+> 手动 dispatch 保留用于补发历史 tag。
+>
+> **验证**：`--print-shard` 4 片并集 = 95/95 批（smoke §167 每次必算）；CI 形态命令
+> `--only` 实跑验证；三份 workflow 通过 YAML 解析；门禁 typecheck/strict 0、preflight、doc-lint、
+> smoke、`run-all` **73/73**、本地 `mutate:shard` **1024 条 4/4 片全中**。
+> **预期**：发版墙钟 3h20m → **~1h**（CI 60→~20 min，tag CI 60→0，Desktop 门禁 21→~12 min）。
+> **取舍（如实记录）**：变异从"5 个平台各跑一遍全量"变为"全量跑一次、分散到平台"；
+> 跨平台语义差异的批次（如 win32 跳过路径）只会在它被分到的腿上验证。
+>
 ## v0.12.2（2026-12-13）— Linux deb 更新修复：`pkexec` 退出码 127（找不到 dpkg）
 
 > **patch，纯修复**。用户真机：下载 / sha512 / 来源签名 / 安装前复验全部通过后，`pkexec dpkg -i` 退出码 **127**，

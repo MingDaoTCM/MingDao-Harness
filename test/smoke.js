@@ -19325,4 +19325,44 @@ return { traceRoundView, toolStepView, traceSummaryText, traceRoundData, mergeSu
   ok('v0.12.1 §166：聊天交付物卡操作 + latest_reminder platform 渠道映射（真机事故回归网）');
 }
 
+// —— v0.12.3 §167：发版提速的四处改动（每条都有静态绊线，防止"改了但没生效"） ——
+/** 同步跑一个 node 子进程并返回 stdout（只给 §167 的分片计算用）。 */
+const repoDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+function runNode(args) {
+  const r = spawnSync(process.execPath, args, { cwd: repoDir, encoding: 'utf8' });
+  if (r.status !== 0) throw new Error(`node ${args.join(' ')} 退出码 ${r.status}：${(r.stderr || '').slice(0, 200)}`);
+  return r.stdout || '';
+}
+{
+  const ci = fs.readFileSync(path.join(repoDir, '.github', 'workflows', 'ci.yml'), 'utf8');
+  const desk = fs.readFileSync(path.join(repoDir, '.github', 'workflows', 'desktop.yml'), 'utf8');
+  const mirror = fs.readFileSync(path.join(repoDir, '.github', 'workflows', 'mirror-sync.yml'), 'utf8');
+  // ① CI 变异分片：每条腿只跑一片
+  assert.ok(/--print-shard \$\{\{ matrix\.shard \}\}\/4/.test(ci), 'ci.yml 必须按 matrix.shard 分片跑变异（v0.12.3）');
+  assert.ok(!/node test\/mutate\/run\.mjs\s*$/.test(ci.trim()), 'ci.yml 不得再整片跑 run.mjs（那会回到每腿 40+ 分钟）');
+  assert.ok((ci.match(/shard: [0-3]/g) || []).length >= 4, 'ci.yml 矩阵必须给每条腿声明 shard 0..3（4 片覆盖全量）');
+  // ② tag 不再触发全量 CI（tag 树由 desktop 的 test + mutate 守）
+  assert.doesNotMatch(ci, /tags: \[['"]v\*['"]\]/, 'ci.yml 不得再在 tag 推送时触发（tag 树由 desktop.yml 守）');
+  assert.match(ci, /push:\s*\n\s+branches: \[main, master\]/, 'ci.yml 仍要守 main 分支推送');
+  // ③ desktop：变异拆成 4 片矩阵 job，publish 依赖它
+  assert.match(desk, /^  mutate:\s*$/m, 'desktop.yml 必须有独立的 mutate job（tag 树全量变异）');
+  assert.match(desk, /shard: \[0, 1, 2, 3\]/, 'desktop.yml 的 mutate job 必须 4 片并行');
+  assert.match(desk, /needs: \[build, test, mutate\]/, 'publish 必须依赖 mutate（否则 tag 树变异不阻塞发布）');
+  assert.doesNotMatch(desk, /run: npm run mutate:shard/, 'desktop.yml 的 test job 不得再串行跑 mutate:shard（已拆到 mutate job）');
+  // ④ MirrorSync 发版自动触发
+  assert.match(mirror, /release:\s*\n\s+types: \[published\]/, 'mirror-sync.yml 必须在 release published 时自动触发（v0.12.3）');
+  assert.match(mirror, /github\.event\.release\.tag_name \|\| inputs\.tag/, 'release 事件必须用 release.tag_name，手动仍用 inputs.tag');
+  // ⑤ 分片算法：4 片并集必须等于全部批次（否则"分片"会静默漏跑）
+  const allBatches = fs.readdirSync(path.join(repoDir, 'test', 'mutate')).filter((f) => /^batch.*\.mjs$/.test(f));
+  const seen = new Set();
+  for (let i = 0; i < 4; i += 1) {
+    const out = runNode(['test/mutate/shard.mjs', '--print-shard', i + '/4']).trim();
+    const files = out ? out.split(',') : [];
+    assert.ok(files.length > 0, `shard ${i}/4 不能为空`);
+    for (const f of files) seen.add(f);
+  }
+  assert.equal(seen.size, allBatches.length, `4 片并集必须覆盖全部 ${allBatches.length} 批（实际 ${seen.size}）`);
+  ok('v0.12.3 §167：CI 变异分片 / tag 不跑全量 CI / desktop 4 片矩阵 / MirrorSync 自动触发 / 分片并集覆盖');
+}
+
 process.exit(0);

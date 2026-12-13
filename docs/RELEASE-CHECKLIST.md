@@ -527,3 +527,27 @@ node scripts/verify-npm-tarball.mjs <版本>   # 从 registry 拉 tarball，与 
 `src/deepseek-app.js` / `src/app-protocol.js` 必须与 tag **sha256 逐字一致**，版本号必须等于目标版本。
 不一致 → **不要移动 tag**，改发一个修正版本（patch）。
 
+
+---
+
+## 发版流水线与预期耗时（v0.12.3 起）
+
+> v0.12.1 实测 3h20m，其中约 2h 是重复的全量变异。v0.12.3 起：
+
+| 阶段 | 位置 | 预期 | 说明 |
+| --- | --- | --- | --- |
+| 本地门禁 | 本机 | ~25 min | typecheck/strict/preflight/doc-lint/smoke/run-all/mutate:shard |
+| CI 先行（main） | `ci.yml` 5 腿 | **~20 min** | 变异按 `shard 0..3` 分到 5 条腿，每条腿只跑一片 |
+| tag | `github` | 秒级 | **不再触发全量 CI**（`ci.yml` 无 tag trigger） |
+| tag 门禁 | `desktop.yml` test + mutate | **~12 min**（与 build 并行） | test：tag==version/preflight/smoke/strict/doc-lint/run-all；mutate：4 片矩阵全量变异；publish needs 二者 |
+| Desktop 构建 | `desktop.yml` build 4 台 | ~5 min | mac/win/linux 打包 |
+| OSS 直传 | `mirror-sync.yml` | ~1 min | **release published 自动触发**，无需人工派发 |
+| npm / 签名 / feed / 官网 / 深圳镜像 / verify | 发布清单 | ~15 min | 各步 1–3 min |
+
+**硬不变式（打 tag 前必须成立）**：
+`git diff <main>..<tag> -- src test packs` 为空（只允许版本号两处）；这是"tag 不再跑全量 CI"的依据。
+
+**出问题时先看哪里**：
+1. CI 变异红 → 日志里 `本腿 shard i/4：N 批`，本地 `node test/mutate/shard.mjs --print-shard i/4` 复现清单；
+2. tag 树红 → `desktop.yml` 的 `test` 或 `mutate` job（publish 不会执行）；
+3. MirrorSync 没跑 → 检查 Release 是否 `published`（草稿不触发）；手动 dispatch 仍可补。

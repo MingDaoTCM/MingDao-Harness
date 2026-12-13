@@ -7,6 +7,10 @@ name: MirrorSync
 #
 # 用法：Actions → MirrorSync → Run workflow → tag 填 v0.6.39
 on:
+  # v0.12.3：**发版自动触发**——Desktop 的 publish job 建好 Release 后无需再人工派发一次。
+  # 手动入口保留：补发/重跑某个历史 tag 时仍可 dispatch。
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       tag:
@@ -29,9 +33,12 @@ jobs:
       - name: 下载 Release 资产
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # release 事件 → release.tag_name；手动 dispatch → inputs.tag
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
           set -euo pipefail
-          TAG="${{ inputs.tag }}"
+          if [ -z "$TAG" ]; then echo "::error title=缺少 tag::既非 release 触发也没有 inputs.tag"; exit 1; fi
+          echo "同步 tag：$TAG"
           mkdir -p dist
           gh release download "$TAG" -R "${{ github.repository }}" -D dist --clobber
           echo "资产数：$(ls dist | wc -l)"; du -sh dist

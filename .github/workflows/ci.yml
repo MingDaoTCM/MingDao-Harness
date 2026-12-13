@@ -5,7 +5,13 @@ name: CI
 on:
   push:
     branches: [main, master]
-    tags: ['v*']
+  # v0.12.3：**不再在 tag 推送时跑全量 CI**。
+  # 依据：① 打 tag 前的硬不变式是 `git diff <main>..<tag> -- src test packs` 为空（只差版本号两行），
+  #        即 tag 树 = 已在 main 上通过 CI 的那棵树；
+  #      ② desktop.yml 的 test job 在 **tag 树**上重跑 preflight + smoke + strict + doc-lint + run-all
+  #        + 全量 mutate:shard，而且 publish **needs: test**，红则不发布；
+  #      ③ 旧行为让同一条 60 分钟的变异全量在 tag 上白跑一遍（v0.12.1 实测 tag CI 60.3 分钟）。
+  # 代价：tag 树上的变异不再按平台各跑一遍，而是由 desktop 的 4 片 shard 覆盖全量（每条变异仍至少跑一次）。
   pull_request:
 
 # v0.11.1（审计 H-3）：最小权限。ci.yml 只需读仓库，不写 Release/不动 issue；
@@ -26,16 +32,23 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # v0.12.3：`shard` 决定这条腿跑哪一片变异（4 片覆盖全量）。
+          # 5 条腿 / 4 片 → macOS 与 ubuntu-18 共用 shard 0（多跑一次，但 mac 腿其余步骤本来就短）。
           - os: ubuntu-latest
             node: 18
+            shard: 0
           - os: ubuntu-latest
             node: 20
+            shard: 1
           - os: ubuntu-latest
             node: 22
+            shard: 2
           - os: windows-latest
             node: 20
+            shard: 3
           - os: macos-latest
             node: 20
+            shard: 0
     runs-on: ${{ matrix.os }}
     # v0.11.1（审计 H-3）：job 级超时。整条腿的顺序是「全量测试套件 + 变异全量 + tsc」，
     # 其中变异全量本身自述 20+ 分钟（test/mutate/run.mjs:37），本机实测全腿约 40 分钟量级；
@@ -1128,13 +1141,22 @@ jobs:
         # v0.6.8（文档审计 §7.7）：把"文档与代码不一致"变成 CI 红——此前全靠人肉复查，
         # 结果 ARCHITECTURE 停在 v0.1.x、PACK-API 列了未实现的 kind、README 的 CI 矩阵与模型 id 过时。
         run: node scripts/doc-lint.mjs
-      - name: 变异验证（自审闸门是否真的能抓到改坏）
+      - name: 变异验证（分片：本腿跑 1/4）
         # v0.6.8（报告一 M-6/K-10）：报告点名的欠账——「发布说明写 28/28，但 CI 从不跑它」。
         # 每一批的 mutate 脚本都必须在这里跑：断言抓不到变异 = 断言没意义。
-        # v0.11.1（审计 H-3）：这是全 job 最慢的一步（test/mutate/run.mjs:37 自述 20+ 分钟），
-        # 单独给它 60 分钟上限——挂死时在变异这一步就断，不必等整个 job 的 90 分钟。
-        timeout-minutes: 60
-        run: node test/mutate/run.mjs
+        # v0.12.3（发版慢的根因）：此前**每条腿都跑全量**，v0.12.1 实测 5 条腿各 36–51 分钟，
+        # CI 墙钟被这一步钉死在 60 分钟。现在按 `--print-shard` 把 95 批分成 4 片，
+        # 每条腿只跑自己那片（约 10–13 分钟），4 片合起来仍覆盖全部 1024 条变异。
+        # 分片清单由 shard.mjs 计算（与本地 `npm run mutate:shard` 同一套 LPT 分桶）。
+        timeout-minutes: 35
+        shell: bash
+        run: |
+          set -euo pipefail
+          files="$(node test/mutate/shard.mjs --print-shard ${{ matrix.shard }}/4)"
+          if [ -z "$files" ]; then echo "::error title=变异分片为空::shard ${{ matrix.shard }} 没有分到批次，分片算法可能坏了"; exit 1; fi
+          echo "本腿 shard ${{ matrix.shard }}/4：$(printf '%s' "$files" | tr ',' '\n' | wc -l | tr -d ' ') 批"
+          echo "批次：$files"
+          node test/mutate/run.mjs --only "$files"
       - name: 类型门禁（tsc --checkJs 全量严格，与 strict 棘轮同一 tsconfig.full.json）
         # v0.11.1（审计 H-3）：不用 `npx tsc`——npx 在本地解析不到 typescript 时会去 registry
         # 拉已废弃的 `tsc` 存根（退出 1、无 error 行），门禁会以「0 条错误」假绿。

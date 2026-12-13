@@ -6,9 +6,13 @@
 //   ② 同一工作树里改文件会互相踩：每个分片用**自己的 `git worktree`**。
 //
 // 用法：
-//   node test/mutate/shard.mjs            # 默认 4 片
+//   node test/mutate/shard.mjs            # 默认 4 片（本机并行）
 //   node test/mutate/shard.mjs --shards 6
 //   node test/mutate/shard.mjs --shards 2 --only batch78-queue.mjs,batch81-steering.mjs
+//   node test/mutate/shard.mjs --print-shard 2/4
+//       # 只**打印**第 2 片的批次清单（逗号分隔），不跑。v0.12.3 起 CI 用它把全量变异
+//       # 分摊到 5 条矩阵腿（每条腿跑一片，不再每腿跑全量 40–50 分钟）。
+//       # 分桶算法与并行模式**同一套**（按批次体积 LPT），所以"本地 4 片"与"CI 每腿一片"覆盖一致。
 //
 // 退出码：0 = 所有分片都全中；1 = 有分片报逃逸/失败（并把失败分片的日志尾部打出来）。
 import fs from 'node:fs';
@@ -21,7 +25,9 @@ const dir = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(dir, '..', '..');
 const argv = process.argv.slice(2);
 const shardsIdx = argv.indexOf('--shards');
-const SHARDS = Math.max(1, Math.min(12, Number(argv[shardsIdx + 1] || 4)));
+// v0.12.3：只有真的给了 `--shards` 才解析它。否则 `argv[shardsIdx+1]` 会取到 argv[0]（例如 `--print-shard`），
+// Number('--print-shard') = NaN → buckets 长度 NaN → 运行时崩（本地 `--help` 也踩到过）。
+const SHARDS = shardsIdx >= 0 ? Math.max(1, Math.min(12, Number(argv[shardsIdx + 1] || 4) || 4)) : 4;
 const onlyIdx = argv.indexOf('--only');
 const only = onlyIdx >= 0 && argv[onlyIdx + 1] ? argv[onlyIdx + 1].split(',').map((s) => s.trim()).filter(Boolean) : null;
 
@@ -30,6 +36,32 @@ if (!all.length) { console.error('没有匹配的批次'); process.exit(1); }
 
 // 按"文件体积"做 LPT 贪心分配（批次的耗时大致与体积正相关），比轮询更均衡
 const sized = all.map((f) => ({ f, w: fs.statSync(path.join(dir, f)).size })).sort((a, b) => b.w - a.w);
+
+// v0.12.3：`--print-shard i/N` —— 只打印该片的批次清单（CI 分片用），不创建 worktree、不跑。
+// 必须在**同一套分桶算法**上计算：LPT（按批次文件体积从大到小，塞进当前最轻的桶）。
+{
+  const printIdx = argv.indexOf('--print-shard');
+  if (printIdx >= 0) {
+    const spec = String(argv[printIdx + 1] || '');
+    const m = /^(\d+)(?:\/(\d+))?$/.exec(spec);
+    if (!m) { console.error('用法：--print-shard <i>/<N>（i 从 0 开始）'); process.exit(2); }
+    const total = Number(m[2] || SHARDS);
+    const idx = Number(m[1]);
+    if (!Number.isInteger(total) || total < 1 || total > 12 || !Number.isInteger(idx) || idx < 0 || idx >= total) {
+      console.error(`分片参数越界：${spec}（N 取 1–12，i 取 0–N-1）`);
+      process.exit(2);
+    }
+    const buckets2 = Array.from({ length: total }, () => ({ files: /** @type {string[]} */ ([]), w: 0 }));
+    for (const it of sized) {
+      const b = buckets2.reduce((x, y) => (y.w < x.w ? y : x), buckets2[0]);
+      b.files.push(it.f);
+      b.w += it.w;
+    }
+    process.stdout.write(buckets2[idx].files.join(',') + '\n');
+    process.exit(0);
+  }
+}
+
 const buckets = Array.from({ length: SHARDS }, () => ({ files: [], w: 0 }));
 for (const it of sized) {
   const b = buckets.reduce((m, x) => (x.w < m.w ? x : m), buckets[0]);
