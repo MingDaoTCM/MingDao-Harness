@@ -58,7 +58,7 @@ jobs:
       # v0.11.1（审计 H-3）：Action 按 **commit SHA** 钉版本，不用可变的 v4 大版本 tag。
       # tag 可被上游重指（供应链漂移），SHA 不可变。行尾注释标出对应版本便于升级检索。
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
       # 审计修复（v0.4.6）：npm ci 必须排在 strict 棘轮之前——此前它排在最后，而棘轮用
