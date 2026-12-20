@@ -340,7 +340,10 @@ function runWithHeld(fn) {
  *   · `{ok:false, code:'EACCES'|'EPERM'|'EBUSY', error}` —— Windows 的**瞬时拒绝**：NTFS
  *     delete-pending / 杀软/索引器扫描 / 共享冲突。它既不是"权限配错"也不是"长期持锁"，
  *     由调用方走独立的 2s 退避预算；预算耗尽时抛 `error`（保留 errno 原文）。
- * 其余错误（路径非法等）仍**直接抛出**——那不是争用，装成争用只会掩盖真问题。
+ *   · `{ok:false, code:'ENOENT', error}` —— v0.12.6（M-06）：Windows 锁竞争里的**瞬态**：
+ *     父目录刚被并发清理 / 锁的 delete-pending 窗口里 open 会报 ENOENT。调用方在每次重试前
+ *     `mkdirSync(dirname, {recursive:true})` 重建父目录；重建失败（非法路径/盘符）则立刻抛原始错误，
+ *     仍在同一份 2s 预算内有界退出。其余错误（路径非法等）仍**直接抛出**。
  * @param {string} lockPath
  * @returns {{ok: true} | {ok: false, code: string, error: any}}
  */
@@ -350,7 +353,7 @@ function tryAcquire(lockPath) {
     fd = fs.openSync(lockPath, 'wx');
   } catch (err) {
     const code = String(/** @type {any} */ (err)?.code || '');
-    if (code === 'EEXIST' || isTransientDenyCode(code)) return { ok: false, code, error: err };
+    if (code === 'EEXIST' || code === 'ENOENT' || isTransientDenyCode(code)) return { ok: false, code, error: err };
     throw err;
   }
   try {
@@ -486,6 +489,15 @@ export function withFileLockSync(/** @type {string} */ lockPath, /** @type {() =
         if (Date.now() - t0 > timeoutMs) throw lockTimeoutError(lockPath, timeoutMs);
       } else {
         // EACCES/EPERM/EBUSY：Windows 的瞬时拒绝，走独立的 2s 预算；耗尽时抛原始 errno。
+        if (got.code === 'ENOENT') {
+          // M-06（v0.12.6）：每次重试前重建父目录（锁竞争窗口里父目录可能刚被并发清理）。
+          // 建不回来 = 永久路径错误（非法盘符/路径被普通文件占用）：立刻抛原始 errno，不空转 2s。
+          try {
+            fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+          } catch (mkdirErr) {
+            if (!isTransientDenyCode(/** @type {any} */ (mkdirErr)?.code)) throw got.error;
+          }
+        }
         if (!transientSince) transientSince = Date.now();
         if (Date.now() - transientSince >= TRANSIENT_RETRY_BUDGET_MS) throw got.error;
       }
@@ -533,6 +545,14 @@ export async function withFileLock(/** @type {string} */ lockPath, /** @type {()
         reclaimIfStale(lockPath, staleMs);
         if (Date.now() - t0 > timeoutMs) throw lockTimeoutError(lockPath, timeoutMs);
       } else {
+        // M-06（v0.12.6）：与同步版一致——ENOENT 纳入有界重试，每次重试前重建父目录。
+        if (got.code === 'ENOENT') {
+          try {
+            fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+          } catch (mkdirErr) {
+            if (!isTransientDenyCode(/** @type {any} */ (mkdirErr)?.code)) throw got.error;
+          }
+        }
         if (!transientSince) transientSince = Date.now();
         if (Date.now() - transientSince >= TRANSIENT_RETRY_BUDGET_MS) throw got.error;
       }

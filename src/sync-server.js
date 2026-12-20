@@ -1110,13 +1110,18 @@ async function doChangePassword(username, body) {
  */
 function doShareCreate(username, name) {
   if (!isValidSessionName(name)) return { error: `会话名非法：${name}` };
-  if (!fs.existsSync(path.join(sessionsDir(username), name))) return { notFound: '你还没有这个会话' };
-  const shares = readShares();
-  const shareId = crypto.randomBytes(8).toString('hex'); // 16 位分享码（64bit，抗在线爆破；审计 P2-11 修正注释）
-  shares[shareId] = { owner: username, name, createdAt: Date.now(), pulls: 0 };
-  writeShares(shares);
-  log('share-create', username, name, shareId);
-  return { ok: true, shareId, name };
+  // M-02（v0.12.6）：创建/撤销分享与其它写操作共用同一把 withWriteLock，并在**锁内重读**
+  // shares.json 后再改——锁外快照写回会把并发的 create/revoke/accept 结果覆盖掉（分享丢失、
+  // 或撤销后的分享被旧快照写回而"复活"）。存在性检查也放进锁内，避免与并发删除竞态。
+  return withWriteLock(() => {
+    if (!fs.existsSync(path.join(sessionsDir(username), name))) return { notFound: '你还没有这个会话' };
+    const shares = readShares();
+    const shareId = crypto.randomBytes(8).toString('hex'); // 16 位分享码（64bit，抗在线爆破；审计 P2-11 修正注释）
+    shares[shareId] = { owner: username, name, createdAt: Date.now(), pulls: 0 };
+    writeShares(shares);
+    log('share-create', username, name, shareId);
+    return { ok: true, shareId, name };
+  });
 }
 
 /** @param {any} username */
@@ -1141,13 +1146,16 @@ function doShareList(username) {
  * @param {any} shareId
  */
 function doShareRevoke(username, shareId) {
-  const shares = readShares();
-  const s = shares[shareId];
-  if (!s) return { notFound: '分享不存在' };
-  if (s.owner !== username) return { forbidden: '只能撤销自己的分享' };
-  delete shares[shareId];
-  writeShares(shares);
-  return { ok: true, shareId };
+  // M-02（v0.12.6）：与 doShareCreate / doShareAccept 同一把写锁 + 锁内重读 shares.json。
+  return withWriteLock(() => {
+    const shares = readShares();
+    const s = shares[shareId];
+    if (!s) return { notFound: '分享不存在' };
+    if (s.owner !== username) return { forbidden: '只能撤销自己的分享' };
+    delete shares[shareId];
+    writeShares(shares);
+    return { ok: true, shareId };
+  });
 }
 
 // 接受/刷新分享：克隆（或更新）到接受者自己的会话列表。
@@ -1489,7 +1497,7 @@ async function handle(req, res, listenHost) {
     }
     if (req.method === 'POST' && p === '/api/share/create') {
       const body = await parseBody(req);
-      const r = doShareCreate(dev.username, String(body.name || '').trim());
+      const r = await doShareCreate(dev.username, String(body.name || '').trim());
       if (r.error) return json(res, 400, r);
       if (r.notFound) return json(res, 404, r);
       return json(res, 200, r);
@@ -1499,7 +1507,7 @@ async function handle(req, res, listenHost) {
     }
     if (req.method === 'POST' && p === '/api/share/revoke') {
       const body = await parseBody(req);
-      const r = doShareRevoke(dev.username, String(body.shareId || '').trim());
+      const r = await doShareRevoke(dev.username, String(body.shareId || '').trim());
       if (r.notFound) return json(res, 404, r);
       if (r.forbidden) return json(res, 403, r);
       return json(res, 200, r);
@@ -1540,6 +1548,19 @@ export function runSyncServer({ port, host, dataDir, cert, key } = {}) {
   const keyFile = key || KEY;
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const loopback = isLoopbackHost(listenHost);
+  const insecureAllowed = String(process.env.SYNC_ALLOW_INSECURE || '') === '1';
+  // v0.12.6（MDH-M-008）：非回环 + 无 TLS 默认**拒绝启动**。此前这里只在启动日志里警告一次，
+  // 然后照常以明文 HTTP 监听——公网/局域网部署"以为配了安全"却全程裸奔。
+  // 回环 HTTP 默认仍可启动；证书/私钥缺一仍 fail-closed（见下）；只有显式 SYNC_ALLOW_INSECURE=1
+  // 才允许非回环明文，并且会**持续**输出风险日志（不只是启动时一次，见下方 HTTP 分支）。
+  if (!certFile && !keyFile && !loopback && !insecureAllowed) {
+    throw new Error(
+      `拒绝启动：监听地址 ${listenHost} 不是回环地址，且未配置 TLS（SYNC_CERT / SYNC_KEY）。` +
+        '明文 HTTP 会让密码、设备 token 与全部会话内容在网络上裸奔。' +
+        '请配置 SYNC_CERT/SYNC_KEY 直接启用 HTTPS（或只监听回环并经 HTTPS 反向代理对外）；' +
+        '确需内网明文，必须显式设置 SYNC_ALLOW_INSECURE=1 确认风险（服务将周期性输出安全告警）。'
+    );
+  }
   // v0.6.29（M-14）：把安全默认与迁移方式直接打在启动日志里，不要求部署方去翻文档。
   log(
     loopback
@@ -1583,6 +1604,8 @@ export function runSyncServer({ port, host, dataDir, cert, key } = {}) {
     });
   };
   let server;
+  /** @type {ReturnType<typeof setInterval> | null} */
+  let insecureWarnTimer = null;
   // P2 修复（v0.4.6）：只配了 SYNC_CERT / SYNC_KEY 之一时必须拒绝启动，而不是静默降级成明文。
   // 此前「配了证书但漏配私钥」会得到一个监听 443 的 http.Server，部署方以为在跑 HTTPS，
   // 实际密码、设备 token、全部会话内容都在明文里传（实测：仅设 SYNC_CERT → server 非 https.Server）。
@@ -1592,21 +1615,29 @@ export function runSyncServer({ port, host, dataDir, cert, key } = {}) {
         '拒绝以降级为明文 HTTP 的方式启动——请补齐另一个环境变量，或两者都不设并显式设置 SYNC_ALLOW_INSECURE=1 使用内网明文模式。'
     );
   }
-  const insecureAllowed = String(process.env.SYNC_ALLOW_INSECURE || '') === '1';
   if (certFile && keyFile) {
     server = https.createServer({ cert: fs.readFileSync(certFile), key: fs.readFileSync(keyFile) }, handler);
     console.log(new Date().toISOString(), 'HTTPS 模式（证书 ' + certFile + '）');
   } else {
     server = http.createServer(handler);
     console.log(new Date().toISOString(), '警告：HTTP 明文模式（仅限内网/过渡，公网请配置 SYNC_CERT/SYNC_KEY）');
-    // 非回环绑定时再加一条醒目告警：明文模式下密码/设备 token/会话内容都在网络上裸奔。
-    // 不直接拒绝启动，以免破坏 README 记载的 `mingdao sync-server 443` 内网用法。
-    if (!loopback && !insecureAllowed) {
-      console.log(
-        new Date().toISOString(),
-        `⚠ 安全警告：正在 ${listenHost}（非回环）上以明文 HTTP 提供同步服务——密码、设备 token 与全部会话内容均可被网络窃听。` +
-          '请务必配置 SYNC_CERT/SYNC_KEY 启用 HTTPS；确需内网明文可设置 SYNC_ALLOW_INSECURE=1 显式确认并消除本告警。'
-      );
+    // 非回环绑定时只可能是显式 SYNC_ALLOW_INSECURE=1（否则上面已拒绝启动）。
+    // 风险日志**持续**输出（默认每 60s，可用 SYNC_INSECURE_WARN_INTERVAL_MS 调小供诊断/测试），
+    // 而不是只在启动时提醒一次——长驻服务在线的每一段时间都应能看到仍在明文裸奔。
+    if (!loopback) {
+      const warnInsecure = () => {
+        console.log(
+          new Date().toISOString(),
+          `⚠ 安全警告：正在 ${listenHost}（非回环）上以明文 HTTP 提供同步服务（SYNC_ALLOW_INSECURE=1 显式允许）——` +
+            '密码、设备 token 与全部会话内容均可被网络窃听。请尽快配置 SYNC_CERT/SYNC_KEY 启用 HTTPS。'
+        );
+      };
+      warnInsecure();
+      const rawInterval = Number(process.env.SYNC_INSECURE_WARN_INTERVAL_MS);
+      const warnEveryMs = Number.isFinite(rawInterval) && rawInterval >= 10 ? Math.floor(rawInterval) : 60000;
+      insecureWarnTimer = setInterval(warnInsecure, warnEveryMs);
+      // 告警定时器绝不能阻止进程退出：server.close() 后事件循环要能正常收尾。
+      insecureWarnTimer.unref?.();
     }
   }
   // 质检 M5：全局并发连接上限（防连接耗尽）
@@ -1637,7 +1668,13 @@ export function runSyncServer({ port, host, dataDir, cert, key } = {}) {
       }
     }
   });
-  server.on('close', () => clearBootstrapCode(true));
+  server.on('close', () => {
+    if (insecureWarnTimer) {
+      clearInterval(insecureWarnTimer);
+      insecureWarnTimer = null;
+    }
+    clearBootstrapCode(true);
+  });
   return server;
 }
 

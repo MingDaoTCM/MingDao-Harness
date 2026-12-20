@@ -188,7 +188,31 @@ function deleteSessionFamilyLocked(fam, io) {
  * @returns {{ok: boolean, error: string|null, removed: string[]}}
  */
 export function deleteSessionFamily(sessionFile, { io = fs } = {}) {
-  const fam = sessionFileFamily(sessionFile);
+  // S-01（v0.12.6）：纵深防御——即便调用方绕过了路由层的 `resolveSessionFile`，这里也**拒绝**
+  // 任何不是 `<...>/<name>.jsonl` 普通文件的输入。旧实现的 `path.join(home,'sessions','..')`
+  // 就是 MINGDAO_HOME 本身（`'.'` 是 sessions 目录），会被当成"文件族"递归 rmSync 整棵删掉。
+  const raw = String(sessionFile ?? '');
+  const base = path.basename(raw);
+  if (!raw || base === '.' || base === '..' || !base.endsWith('.jsonl')) {
+    return { ok: false, error: '拒绝删除：sessionFile 必须是以 .jsonl 结尾的会话文件（不得是目录、. 或 ..）', removed: [] };
+  }
+  // `.undo` 是撤销备份目录（恢复用），不属于会话文件族——任何层级出现都拒绝。
+  if (raw.split(/[\\/]/).includes('.undo')) {
+    return { ok: false, error: '拒绝删除：不得删除 .undo 撤销备份', removed: [] };
+  }
+  // 主文件存在时必须是**普通文件**：目录（哪怕名字以 .jsonl 结尾）或符号链接一律拒绝。
+  // 不存在（lstat 抛错）保持既有「无可删」语义，由下面的快路径/锁内二次确认返回。
+  /** @type {any} */
+  let st = null;
+  try {
+    st = io.lstatSync(raw);
+  } catch {
+    st = null;
+  }
+  if (st && (st.isSymbolicLink() || !st.isFile())) {
+    return { ok: false, error: '拒绝删除：会话主文件不是普通文件（目录/符号链接一律拒绝）', removed: [] };
+  }
+  const fam = sessionFileFamily(raw);
   // 快路径：整族都不存在 → 没有可删的（也不创建锁文件）。
   if (!sessionFamilyExists(fam.main, io)) return { ok: true, error: null, removed: [] };
   try {

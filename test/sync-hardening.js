@@ -628,7 +628,10 @@ await test('M-14 默认监听 127.0.0.1 + 注册 closed（显式允许后本机�
 
 await test('M-14 绑定非回环地址（0.0.0.0）时默认拒绝自助注册', async () => {
   // 同进程的注册入口已为其它用例显式设为 open；默认值必须用独立子进程验证（env 由 helper 清空）。
-  const child = await startServerChild({ SYNC_HOST: '0.0.0.0' });
+  // v0.12.6（MDH-M-008）：非回环 + 无 TLS 现在**默认拒绝启动**（此前只警告一次）。
+  // 本用例只验证「非回环绑定时注册仍默认 closed」，因此显式 SYNC_ALLOW_INSECURE=1 让明文服务起来；
+  // 拒绝启动 / 持续风险告警由 test/sync-tls-fence.js 专门覆盖。
+  const child = await startServerChild({ SYNC_HOST: '0.0.0.0', SYNC_ALLOW_INSECURE: '1' });
   try {
     const res = await post(child.port, '/api/register', { username: 'remoteuser', password: 'password123' });
     assert.equal(res.status, 403, `非回环绑定默认必须拒绝注册（实际 ${res.status} ${res.text}）`);

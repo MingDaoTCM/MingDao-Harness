@@ -486,7 +486,20 @@ let base = await startWeb(work1);
   const gone = await fetch(base + '/api/session?file=' + encodeURIComponent(rename.file));
   assert.equal(gone.status, 404, '删除后应不可载入');
   const badDel = await fetch(base + '/api/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'delete', file: '../credentials.json' }) });
-  assert.equal(badDel.status, 404, '路径穿越应被 basename 防护拒绝');
+  // S-01（v0.12.6）：旧实现先 `path.basename()` 再查存在性，`../credentials.json` 被 basename 成
+  // `credentials.json` → 404，因此这条旧断言根本没覆盖到"输入本身就是 . / .."的情形。
+  // 现在 delete/rename 统一先走 resolveSessionFile → 路径穿越明确 400（不是 404）。
+  assert.equal(badDel.status, 400, '路径穿越应由 resolveSessionFile 严格拒绝（400）');
+  // 旧实现里真正致命的两条：`..` = MINGDAO_HOME 本身（会被递归删除）；`.` = 整个 sessions 目录。
+  for (const evil of ['..', '.']) {
+    for (const action of ['delete', 'rename']) {
+      const r = await fetch(base + '/api/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, file: evil, title: 'x' }) });
+      assert.equal(r.status, 400, `${action} file=${JSON.stringify(evil)} 必须 400 拒绝`);
+    }
+  }
+  assert.ok(fs.existsSync(home), 'S-01：MINGDAO_HOME 必须仍然存在（不得被 .. 删除）');
+  assert.ok(fs.existsSync(path.join(home, 'sessions')), 'S-01：sessions 目录必须仍然存在（不得被 . 删除）');
+  assert.ok(fs.existsSync(path.join(home, 'credentials.json')), 'S-01：credentials.json 必须仍然存在');
   ok('会话管理：重命名 / 删除 / 路径防护');
 }
 

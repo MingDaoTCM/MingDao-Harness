@@ -157,10 +157,24 @@ const post = async (p, body, opts) => {
   assert.equal(miss.status, 404, '不存在会话应 404');
   const noFile = await get('/api/session');
   assert.equal(noFile.status, 400, '缺 file 应 400');
-  const del = await post('/api/session', { action: 'delete', file: 'no-such.json' });
-  assert.equal(del.status, 404, '删除不存在会话应 404');
-  const badAct = await post('/api/session', { action: 'nope', file: 'x' });
-  assert.equal(badAct.status, 404, '会话不存在先于操作校验');
+  // S-01（v0.12.6）：delete/rename 统一先走 resolveSessionFile（只接受 sessions 下 .jsonl 普通文件）。
+  // 旧断言用 'no-such.json' 测 404 只是「basename 后恰好不存在」；现在非 .jsonl 名先被 400 拒绝。
+  const del = await post('/api/session', { action: 'delete', file: 'no-such.jsonl' });
+  assert.equal(del.status, 404, '删除不存在会话应 404（合法 .jsonl 名但不存在）');
+  const delBadName = await post('/api/session', { action: 'delete', file: 'no-such.json' });
+  assert.equal(delBadName.status, 400, '非 .jsonl 的 file 名应 400');
+  // 未知 action：先解析会话（合法存在的 .jsonl）→ 400「未知操作」，且会话不得被误改/误删。
+  fs.mkdirSync(path.join(home, 'sessions'), { recursive: true });
+  fs.writeFileSync(path.join(home, 'sessions', 'contract-action.jsonl'), JSON.stringify({ role: 'user', content: '契约测试' }) + '\n', { mode: 0o600 });
+  const badAct = await post('/api/session', { action: 'nope', file: 'contract-action.jsonl' });
+  assert.equal(badAct.status, 400, '未知操作应 400');
+  assert.ok(fs.existsSync(path.join(home, 'sessions', 'contract-action.jsonl')), '未知操作不得改动/删除会话');
+  // 真正致命的输入（. = sessions、.. = MINGDAO_HOME）：解析阶段就 400，且 home/sessions 必须仍在。
+  for (const evil of ['.', '..', '../credentials.json']) {
+    const r = await post('/api/session', { action: 'delete', file: evil });
+    assert.equal(r.status, 400, `delete file=${JSON.stringify(evil)} 应 400`);
+  }
+  assert.ok(fs.existsSync(home) && fs.existsSync(path.join(home, 'sessions')), '路径穿越不得删除 home/sessions');
   const finNoFile = await post('/api/session-finalize', {});
   assert.equal(finNoFile.status, 400, 'finalize 缺 file 应 400');
   const draft = await post('/api/draft', { file: 's1', text: '草稿内容' });

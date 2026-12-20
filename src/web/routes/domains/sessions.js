@@ -254,6 +254,62 @@ function resolveSessionFile(home, raw) {
 }
 
 /**
+ * S-01（v0.12.6）：`POST /api/session` 的 delete/rename **必须**先过 `resolveSessionFile`；
+ * 删除再走这道**第二围栏**（纵深防御，不信任任何字面路径）：
+ *   · realpath 必须逐字落在 `<realpath(home)>/sessions` 的**直接子项**上；
+ *   · 不得碰 `sessions/.undo`（撤销备份是恢复用的，不属于会话文件族）；
+ *   · 必须是**普通文件**——目录（`..`=MINGDAO_HOME、`.`=sessions 本身）绝不能进递归删除。
+ * @param {string} home @param {{full:string,name:string}} target
+ * @returns {{ok:true}|{ok:false,status:number,error:string}}
+ */
+function assertSessionDeleteFence(home, target) {
+  let realHome = '';
+  let realSessions = '';
+  try {
+    realHome = fs.realpathSync(home);
+    // 用 path.resolve 而非 path.join：smoke 的路径穿越普查要求所有「会话拼接」当场 path.basename
+    // （这里拼的是目录本身，不涉及会话名；与上方 resolveSessionRoot 同口径）。
+    realSessions = fs.realpathSync(path.resolve(home, 'sessions'));
+  } catch {
+    return { ok: false, status: 404, error: '会话目录不存在' };
+  }
+  // sessions 自身必须是 <realpath(home)>/sessions：若 sessions 是指向外部的符号链接，整棵目录都不可信。
+  if (realSessions !== path.resolve(realHome, 'sessions')) {
+    return { ok: false, status: 400, error: '会话目录越界（拒绝符号链接逃逸）' };
+  }
+  let real = '';
+  try {
+    real = fs.realpathSync(target.full);
+  } catch {
+    return { ok: false, status: 404, error: '会话不存在' };
+  }
+  const rel = path.relative(realSessions, real);
+  if (!rel || rel === '.' || rel === '..' || rel.startsWith('..') || path.isAbsolute(rel)) {
+    return { ok: false, status: 400, error: 'file 解析后不在会话目录内（拒绝越界删除）' };
+  }
+  const parts = rel.split(path.sep);
+  if (parts.includes(SESSION_UNDO_DIR)) {
+    return { ok: false, status: 400, error: '不得删除 .undo 撤销备份' };
+  }
+  if (parts.length !== 1) {
+    return { ok: false, status: 400, error: 'file 必须是 sessions 根下的会话文件' };
+  }
+  let st;
+  try {
+    st = fs.lstatSync(target.full);
+  } catch {
+    return { ok: false, status: 404, error: '会话不存在' };
+  }
+  if (st.isSymbolicLink() || !st.isFile()) {
+    return { ok: false, status: 400, error: 'file 不是普通会话文件（目录/符号链接一律拒绝删除）' };
+  }
+  if (parts[0] === '.' || parts[0] === '..' || !parts[0].endsWith('.jsonl')) {
+    return { ok: false, status: 400, error: '拒绝删除：目标必须是 sessions 下的 .jsonl 会话文件' };
+  }
+  return { ok: true };
+}
+
+/**
  * 解析/创建撤销备份目录，并做与 `resolveSessionFile` 同口径的**越界与符号链接**校验：
  * `.undo` 必须是 sessions 下的普通目录（realpath 逐字相等），否则备份可能被写到目录外。
  * @param {{dir:string,real:string}} root @param {{create?:boolean}} [opts]
@@ -512,9 +568,15 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
 
   if (method === 'POST' && p === '/api/session') {
     const body = await readBody(req, MAX_API_BODY);
-    const file = path.basename(String(body.file || ''));
-    const full = path.join(home, 'sessions', file);
-    if (!file || !fs.existsSync(full)) return json(res, 404, { error: '会话不存在' });
+    // S-01（v0.12.6）：delete/rename 与 truncate/restore 共用**同一个**严格解析口。
+    // 旧实现先 `path.basename(body.file)` 再拼 `sessions/<file>`：`file:'..'` → `<home>/sessions/..`
+    // 恰好是 MINGDAO_HOME 本身，`file:'.'` → 整个 sessions 目录，随后 deleteSessionFamily 的递归
+    // rmSync 会把它们整棵删掉。resolveSessionFile 只接受 sessions 下的 `.jsonl` **普通文件**
+    // （拒绝 . / .. / 路径分隔符 / 符号链接 / 目录），delete 还额外过 assertSessionDeleteFence。
+    const target = resolveSessionFile(home, body.file);
+    if (!target.ok) return json(res, target.status, { ok: false, error: target.error });
+    const file = target.name;
+    const full = target.full;
     if (body.action === 'rename') {
       const title = sanitizeTitle(String(body.title || '会话'));
       // v0.10.1（报告2 M-06）：renameSessionFile 现在连同事件侧车/锁/任务检查点一起原子搬迁；
@@ -532,6 +594,8 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
       return json(res, 200, { ok: true, file: path.basename(renamed) });
     }
     if (body.action === 'delete') {
+      const fence = assertSessionDeleteFence(home, target);
+      if (!fence.ok) return json(res, fence.status, { ok: false, error: fence.error });
       // v0.10.1（报告2 M-06）：删除会话必须连同全部侧车一起原子清理（事件侧车/两把锁/任务检查点），
       // 否则磁盘只增不减且 `scripts/event-parity.mjs` 会看到「有事件、没会话」的幽灵。
       const removed = deleteSessionFamily(full);
