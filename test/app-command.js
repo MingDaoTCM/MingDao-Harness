@@ -80,7 +80,8 @@ async function runApp(argv, overrides = {}) {
       output += `${text}\n`;
     },
   };
-  const ret = await handleApp('app', argv, { ...overrides, out });
+  // v0.12.6（H-05）：上传文件在对话后会被清理；默认注入「删除成功」桩，避免离线单测真发 DELETE。
+  const ret = await handleApp('app', argv, { deleteAppFile: async () => ({ ok: true }), ...overrides, out });
   const exitCode = Number(process.exitCode || 0);
   process.exitCode = prev;
   return { ret, exitCode, output };
@@ -262,6 +263,10 @@ function virtualBytes(/** @type {number} */ byteLength) {
     thinking: true,
     safetyLevel: 'low',
     title: true,
+    // v0.12.6：应用模式端点 + 上传文件生命周期（默认 1 小时过期、对话后清理）
+    baseUrl: 'https://api.deepseek.com',
+    cleanupFiles: true,
+    fileExpiresSeconds: 3600,
   });
   assert.equal(normalizeAppApi({}).readUrl, true, 'readUrl 缺省默认 true');
   assert.equal(normalizeAppApi({}).title, true, 'title 缺省默认 true');

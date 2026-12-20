@@ -192,8 +192,23 @@ function sseBody(frames) {
   const entries = [...formBody.entries()];
   assert.equal(entries[0][0], 'purpose', 'purpose 必须排在 file 之前（官方明确要求，否则 400）');
   assert.equal(entries[0][1], 'user_data');
-  assert.equal(entries[1][0], 'file');
-  ok('⑫ 文件上传：beta 头 + purpose 先于 file + file_id 解析');
+  // v0.12.6（审计 H-05）：默认带 1 小时过期，字段名按官方 Files API（expires_after[anchor]/[seconds]）。
+  assert.equal(entries[1][0], 'expires_after[anchor]', '过期 anchor 必须排在 file 之前');
+  assert.equal(entries[1][1], 'created_at');
+  assert.equal(entries[2][0], 'expires_after[seconds]');
+  assert.equal(entries[2][1], '3600', '默认 1 小时过期（不设则官方永久保存）');
+  assert.equal(entries[3][0], 'file');
+  assert.equal(r.expiresAfterSeconds, 3600, '返回值也带实际过期秒数');
+  ok('⑫ 文件上传：beta 头 + purpose/expires_after 先于 file + file_id 解析');
+
+  // expiresAfterSeconds:null → 显式省略（仅 API 调用方；配置层非法值一律回落默认）
+  let noExpiryForm = null;
+  const noExpiryFetch = async (url, init) => { noExpiryForm = init.body; return new Response(JSON.stringify({ id: 'file-noexp' }), { status: 200 }); };
+  const noExpiry = await uploadAppFile({ baseUrl: 'https://api.deepseek.com', apiKey: 'k', data: 'x', filename: 'b.txt', purpose: 'user_data', expiresAfterSeconds: null, fetchImpl: /** @type {any} */ (noExpiryFetch) });
+  assert.equal(noExpiry.ok, true);
+  const noExpiryKeys = [...noExpiryForm.keys()];
+  assert.equal(noExpiryKeys.some((k) => k.startsWith('expires_after')), false, 'null 时不得携带 expires_after 字段');
+  ok('⑫-b 上传过期：显式 null 可省略字段；配置层非法值不得到达这里');
 
   const badFetch = async () => new Response(JSON.stringify({ error: { message: '解析失败' } }), { status: 400 });
   const bad = await uploadAppFile({ baseUrl: 'https://api.deepseek.com', data: 'x', filename: 'a.pdf', fetchImpl: /** @type {any} */ (badFetch) });

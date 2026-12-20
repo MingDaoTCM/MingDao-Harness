@@ -85,6 +85,10 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
   const { cfg, home, state, providerCache, invalidateProviderCache, getProviderFor, mcpFacade } = deps;
   // 可注入的保存实现（单测用假 `{ok:false}` 复现磁盘满/只读；生产默认真实 saveConfigAsync）。
   const persist = typeof deps.saveConfigAsync === 'function' ? deps.saveConfigAsync : saveConfigAsync;
+  // v0.12.6（审计 M-01）：开机自启属于「外部副作用」——必须等 persist 成功后才执行；
+  // 另留注入点，单测可断言「写盘失败时 enable/disable 一次都没被调用」。
+  const enableAuto = typeof deps.enableAutostart === 'function' ? deps.enableAutostart : enableAutostart;
+  const disableAuto = typeof deps.disableAutostart === 'function' ? deps.disableAutostart : disableAutostart;
   /** 保存失败 → 500 + `ok:false` + 原因；成功 → true（调用方再返回既有成功形状）。
    * @param {any} [candidate] 要落盘的配置对象（默认当前内存 cfg）。
    * @returns {Promise<boolean>} */
@@ -322,11 +326,12 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
       draft.reasoningByModel = draft.reasoningByModel || {};
       draft.reasoningByModel[state.modelName] = re;
     }
-    let autostartChanged = false;
+    // v0.12.6（审计 M-01）：先只记下「想要的自启状态」，等配置写入成功后再动系统自启文件。
+    // 旧实现先 enableAutostart() 再 persistConfig：写盘失败时 500 说「未保存」，系统却已开机自启。
+    /** @type {null | boolean} */
+    let autostartDesired = null;
     if (body.autostart !== undefined) {
-      autostartChanged = true;
-      const okAuto = body.autostart === true || body.autostart === 'on' ? enableAutostart() : disableAutostart();
-      if (!okAuto) return json(res, 500, { error: '开机自启设置失败' });
+      autostartDesired = body.autostart === true || body.autostart === 'on';
     }
     if (body.notify !== undefined) {
       next.notify = body.notify === true || body.notify === 'on';
@@ -346,9 +351,16 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
       else cfg[k] = draft[k];
     }
     state.modelName = draft.model;
+    // 外部副作用只在 persist 成功后执行（失败时绝不改系统自启状态）。
+    if (autostartDesired !== null) {
+      const okAuto = autostartDesired ? enableAuto() : disableAuto();
+      if (!okAuto) {
+        return json(res, 500, { ok: false, error: '配置已保存，但开机自启设置失败（未生效）；请检查系统自启目录权限后重试' });
+      }
+    }
     // 超时在 createProvider 时按 cfg 固化进实例，改后清缓存让新值即时生效（否则要重启）
     if (timeoutChanged) dropProviderCache('timeout');
-    json(res, 200, { ok: true, model: state.modelName, permission: cfg.permission, sandbox: cfg.sandbox, routing: cfg.routing?.enabled, contextBudget: cfg.contextBudget, reasoningEffort: cfg.reasoningByModel?.[state.modelName] ?? cfg.reasoningEffort, autostart: autostartChanged ? autostartStatus() : undefined, notify: cfg.notify !== false });
+    json(res, 200, { ok: true, model: state.modelName, permission: cfg.permission, sandbox: cfg.sandbox, routing: cfg.routing?.enabled, contextBudget: cfg.contextBudget, reasoningEffort: cfg.reasoningByModel?.[state.modelName] ?? cfg.reasoningEffort, autostart: autostartDesired !== null ? autostartStatus() : undefined, notify: cfg.notify !== false });
     return true;
   }
 
@@ -428,70 +440,33 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
       dropProviderCache('removeProviderKey'); // 质检：Key 删除立即生效
       return json(res, 200, { ok: true, provider });
     }
-    // —— 自定义模型增删改 ——
     if (action === 'addCustom' || action === 'updateCustom') {
-      const name = String(body.name || '').trim();
-      if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(name)) {
-        return json(res, 400, { error: '模型名非法：字母/数字开头，可含 . _ -，1–64 位' });
-      }
-      if (/** @type {Record<string, any>} */ (MODELS)[name]) return json(res, 400, { error: `${name} 与内置模型同名，请换一个名字` });
-      const label = String(body.label || '').trim();
-      const baseUrl = String(body.baseUrl || '').trim();
-      if (!baseUrl) return json(res, 400, { error: 'API 地址（baseUrl）不能为空' });
-      const vurl = await shared.validateRemoteUrl(baseUrl); // 质检 S1：SSRF 防护
-      if (vurl.error) return json(res, 400, { error: vurl.error });
-      if (action === 'addCustom' && (cfg.customModels || {})[name]) {
-        return json(res, 400, { error: `自定义模型 ${name} 已存在（可修改）` });
-      }
-      // v0.4.7（T21）：updateCustom 此前等同 upsert——名字打错会静默创建一个新模型（垃圾条目）。
-      // 「修改」的语义必须是「必须已存在」。
-      if (action === 'updateCustom' && !(cfg.customModels || {})[name]) {
-        return json(res, 400, { error: `自定义模型 ${name} 不存在（如需新增请用「添加」）` });
-      }
-      // v0.6.5：同一类越权链的**第二个入口**，随 P1-20 一并收口（主审用打桩端点复现）——
-      // 「修改」一个**已有**自定义模型时把 baseUrl 改到别处，同样会把该模型已存储的 Key
-      // 发往新地址：`updateCustom` → 清 provider 缓存 → 一次对话，攻击者端点即收到
-      // `Bearer sk-victim-CUSTOM-KEY-…`。addCustom 不需要这道门：它的 Key 来自同一请求，
-      // 没有"已存储的秘密"可被劫持。必须在**改写 cfg 之前**判定，否则 400 会留下内存态脏数据。
-      if (action === 'updateCustom') {
-        const curPc = resolveProviderConfig(cfg, name) || {};
-        const denied = endpointChangeGuard(curPc, { ...curPc, baseUrl }, body.apiKey || body.key);
-        if (denied) return json(res, 400, { needKey: true, error: denied });
-      }
-      cfg.customModels = cfg.customModels || {};
-      // 修改时保留未提交字段（tokenizer/contextWindow/maxOutputTokens/vision）——
-      // 前端「修改」只发 baseUrl+label，整体替换会丢这些声明，导致本地模型窗口回退兜底
-      const prev = action === 'updateCustom' ? (cfg.customModels[name] || {}) : {};
-      cfg.customModels[name] = {
-        label,
-        baseUrl,
-        envKey: String(body.envKey || '').trim() || prev.envKey || undefined,
-        vision: body.vision === true || body.vision === 'on' ? true : prev.vision === true ? true : undefined,
-        ...(prev.tokenizer ? { tokenizer: prev.tokenizer } : {}),
-        // v0.3.2 本地模型自适应：显式声明上下文窗口/最大输出，预算据此推导（不撑爆窗口）
-        ...(Number(body.contextWindow) > 0 ? { contextWindow: Math.round(Number(body.contextWindow)) } : (prev.contextWindow ? { contextWindow: prev.contextWindow } : {})),
-        ...(Number(body.maxOutputTokens) > 0 ? { maxOutputTokens: Math.round(Number(body.maxOutputTokens)) } : (prev.maxOutputTokens ? { maxOutputTokens: prev.maxOutputTokens } : {})),
-      };
-      if (String(body.key || '').trim()) {
-        const sk3 = await setStoredKeyAsync(`custom:${name}`, String(body.key).trim());
-        if (sk3 && sk3.ok === false) return json(res, 400, { error: sk3.error }); // v0.6.7（M-1）
-      }
-      if (!(await persistConfig())) return true;
-      // baseUrl 改动影响 isLocal 判定 → 超时档位变化；清缓存让新超时/新端点即时生效
-      dropProviderCache('customModel');
-      return json(res, 200, { ok: true, name });
+      return handleCustomModelUpsert({ cfg, body, action, shared, json, res, persistConfig, dropProviderCache });
     }
     if (action === 'removeCustom') {
       const name = String(body.name || '').trim();
       if (!(cfg.customModels || {})[name]) return json(res, 400, { error: `自定义模型 ${name} 不存在` });
-      delete cfg.customModels[name];
-      await removeStoredKeyAsync(`custom:${name}`);
+      // v0.12.6（审计 M-01）：副本上删除，写盘成功后才提交内存、切默认模型、删凭证、清缓存。
+      const draft = /** @type {any} */ ({ ...cfg });
+      draft.customModels = { ...(cfg.customModels || {}) };
+      delete draft.customModels[name];
+      let nextModel = state.modelName;
       if (state.modelName === name) {
         // §3.67：回退到 API 名单里的 flash 官方名；拿不到才用家族代表名（兜底会告警）。
-        state.modelName = (await resolveDefaultModel(cfg, 'executor')).model;
-        cfg.model = state.modelName;
+        nextModel = (await resolveDefaultModel(cfg, 'executor')).model;
+        draft.model = nextModel;
       }
-      if (!(await persistConfig())) return true;
+      if (!(await persistConfig(draft))) return true;
+      // —— persist 成功后才提交内存与外部副作用（删 Key） ——
+      cfg.customModels = draft.customModels;
+      if (state.modelName === name) {
+        state.modelName = nextModel;
+        cfg.model = nextModel;
+      }
+      const rk = await removeStoredKeyAsync(`custom:${name}`);
+      if (rk && rk.ok === false) {
+        return json(res, 500, { ok: false, error: `模型配置已保存并移除，但凭证库中的 Key 删除失败：${rk.error || '未知原因'}` });
+      }
       dropProviderCache('removeCustom');
       return json(res, 200, { ok: true, name, model: state.modelName });
     }
@@ -500,11 +475,18 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
       const name = String(body.name || '').trim();
       const cm = (cfg.customModels || {})[name];
       if (!cm) return json(res, 400, { error: `自定义模型 ${name} 不存在` });
-      const pc = resolveProviderConfig(cfg, name);
+      // v0.12.6（审计 H-02）：测试连通性也不得使用环境变量——旧配置若残留 envKey，**剥掉**它再解析
+      // （只用 `custom:<name>` 凭证库里的专属 Key）。`createProvider` 也必须拿剥离后的配置，
+      // 否则它内部的 resolveProviderConfig 仍会把宿主环境变量当 Bearer 发出去。
+      const testCfg = /** @type {any} */ ({
+        ...cfg,
+        customModels: { ...(cfg.customModels || {}), [name]: { ...cm, envKey: undefined } },
+      });
+      const pc = resolveProviderConfig(testCfg, name);
       if (!pc.apiKey) return json(res, 400, { error: '该模型未设置 API Key，请先「设Key」再测试' });
       const t0 = Date.now();
       try {
-        const tp = await createProvider(cfg, name);
+        const tp = await createProvider(testCfg, name);
         const r = await tp.chat({ model: name, messages: [{ role: 'user', content: 'ping' }], tools: [], temperature: 0, maxTokens: 8 });
         return json(res, 200, { ok: true, name, latencyMs: Date.now() - t0, reply: String(r.text || r.reasoning || '').slice(0, 60) || '（空回复，但连接成功）' });
       } catch (/** @type {any} */ e) {
@@ -557,4 +539,82 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
   }
 
   return false;
+}
+
+/**
+ * `addCustom` / `updateCustom` 的校验与事务提交（v0.12.6：H-02 禁任意 envKey + M-01 draft→persist→commit）。
+ *
+ * 从 `handle()` 抽出以守住 structure-limits（单函数 ≤500 行）；行为与原先的 inline 分支一致。
+ * @param {{cfg:any, body:any, action:string, shared:any, json:any, res:any, persistConfig:(draft:any)=>Promise<boolean>, dropProviderCache:(reason:string)=>void}} ctx
+ * @returns {Promise<boolean>}
+ */
+async function handleCustomModelUpsert(ctx) {
+  const { cfg, body, action, shared, json, res, persistConfig, dropProviderCache } = ctx;
+  const name = String(body.name || '').trim();
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(name)) {
+    return json(res, 400, { error: '模型名非法：字母/数字开头，可含 . _ -，1–64 位' });
+  }
+  if (/** @type {Record<string, any>} */ (MODELS)[name]) return json(res, 400, { error: `${name} 与内置模型同名，请换一个名字` });
+  const label = String(body.label || '').trim();
+  const baseUrl = String(body.baseUrl || '').trim();
+  if (!baseUrl) return json(res, 400, { error: 'API 地址（baseUrl）不能为空' });
+  const vurl = await shared.validateRemoteUrl(baseUrl); // 质检 S1：SSRF 防护
+  if (vurl.error) return json(res, 400, { error: vurl.error });
+  // v0.12.6（审计 H-02）：Web 配置 API **禁止请求指定任意 envKey**——旧实现把任意名字落盘，
+  // `testCustom` / 解析链随后用 `process.env[envKey]` 读宿主任意变量（如 STRIPE_API_KEY）并作为
+  // Bearer 发往调用方给的 baseUrl。UI 从未使用 envKey；这里直接拒绝非空值（不落盘、不读取）。
+  if (String(body.envKey || '').trim()) {
+    return json(res, 400, {
+      code: 'CUSTOM_ENVKEY_FORBIDDEN',
+      error: 'Web 配置接口不接受 envKey：自定义模型请用「设 Key」把专属密钥写入凭证库（custom:<模型名>），移除 envKey 后重试。',
+    });
+  }
+  if (action === 'addCustom' && (cfg.customModels || {})[name]) {
+    return json(res, 400, { error: `自定义模型 ${name} 已存在（可修改）` });
+  }
+  // v0.4.7（T21）：updateCustom 此前等同 upsert——名字打错会静默创建一个新模型（垃圾条目）。
+  // 「修改」的语义必须是「必须已存在」。
+  if (action === 'updateCustom' && !(cfg.customModels || {})[name]) {
+    return json(res, 400, { error: `自定义模型 ${name} 不存在（如需新增请用「添加」）` });
+  }
+  // v0.6.5：同一类越权链的**第二个入口**，随 P1-20 一并收口（主审用打桩端点复现）——
+  // 「修改」一个**已有**自定义模型时把 baseUrl 改到别处，同样会把该模型已存储的 Key
+  // 发往新地址：`updateCustom` → 清 provider 缓存 → 一次对话，攻击者端点即收到
+  // `Bearer sk-victim-CUSTOM-KEY-…`。addCustom 不需要这道门：它的 Key 来自同一请求，
+  // 没有"已存储的秘密"可被劫持。必须在**改写 cfg 之前**判定，否则 400 会留下内存态脏数据。
+  if (action === 'updateCustom') {
+    const curPc = resolveProviderConfig(cfg, name) || {};
+    const denied = endpointChangeGuard(curPc, { ...curPc, baseUrl }, body.apiKey || body.key);
+    if (denied) return json(res, 400, { needKey: true, error: denied });
+  }
+  // v0.12.6（审计 M-01）：draft → persist → commit。先在副本上构造新的 customModels，
+  // 写盘成功后才写回内存 cfg / 写 Key / 清缓存——旧实现在 persist 之前就改了 cfg.customModels
+  // 并写凭证，失败时返回 500「本次修改未保存」但进程里已经生效。
+  const draft = /** @type {any} */ ({ ...cfg });
+  draft.customModels = { ...(cfg.customModels || {}) };
+  // 修改时保留未提交字段（tokenizer/contextWindow/maxOutputTokens/vision）——
+  // 前端「修改」只发 baseUrl+label，整体替换会丢这些声明，导致本地模型窗口回退兜底。
+  // 旧配置若带 envKey，更新时一并丢弃（Web 路径不再携带宿主机环境变量名）。
+  const prev = action === 'updateCustom' ? (cfg.customModels[name] || {}) : {};
+  draft.customModels[name] = {
+    label,
+    baseUrl,
+    vision: body.vision === true || body.vision === 'on' ? true : prev.vision === true ? true : undefined,
+    ...(prev.tokenizer ? { tokenizer: prev.tokenizer } : {}),
+    // v0.3.2 本地模型自适应：显式声明上下文窗口/最大输出，预算据此推导（不撑爆窗口）
+    ...(Number(body.contextWindow) > 0 ? { contextWindow: Math.round(Number(body.contextWindow)) } : (prev.contextWindow ? { contextWindow: prev.contextWindow } : {})),
+    ...(Number(body.maxOutputTokens) > 0 ? { maxOutputTokens: Math.round(Number(body.maxOutputTokens)) } : (prev.maxOutputTokens ? { maxOutputTokens: prev.maxOutputTokens } : {})),
+  };
+  if (!(await persistConfig(draft))) return true;
+  // —— persist 成功后才提交内存与外部副作用 ——
+  cfg.customModels = draft.customModels;
+  if (String(body.key || '').trim()) {
+    const sk3 = await setStoredKeyAsync(`custom:${name}`, String(body.key).trim());
+    if (sk3 && sk3.ok === false) {
+      return json(res, 500, { ok: false, error: `模型配置已保存，但 Key 写入凭证库失败：${sk3.error || '未知原因'}` });
+    }
+  }
+  // baseUrl 改动影响 isLocal 判定 → 超时档位变化；清缓存让新超时/新端点即时生效
+  dropProviderCache('customModel');
+  return json(res, 200, { ok: true, name });
 }

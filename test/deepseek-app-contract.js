@@ -8,7 +8,7 @@
 // **夹具来源**（v0.8.2 移植时如实登记）：
 //   · 官方文档：https://api-docs.deepseek.com/guides/build_a_chatbot（Messages/SSE 形状、流内 error、refusal、title）
 //               https://api-docs.deepseek.com/guides/web_tools（server_tool_use / web_search_tool_result / tool_use_id）
-//               https://api-docs.deepseek.com/guides/document_parsing（files 上传顺序、purpose、anthropic-beta、20 个/32MiB 限制）
+//               https://api-docs.deepseek.com/guides/document_parsing（files 上传顺序、purpose、anthropic-beta、20 个/解析文本 8MiB、100MiB/32MiB 原文件）
 //               https://api-docs.deepseek.com/guides/asr 与 https://api-docs.deepseek.com/guides/tts（Bearer 鉴权、WAV/8MiB/120s、10000 字符）
 //   · 获取日期：2026-11-15（对照仓库 docs/DEEPSEEK-APP-API.md 的字段表与官方 demo 形状）
 //   · 是否线上录制：**未录制**，按官方文档形状手工构造（全部用假 fetch / 假流，不产生真实网络与费用）。
@@ -135,6 +135,8 @@ async function runApp(argv, overrides = {}) {
     const handled = await C.handleApp('app', argv, {
       cfg: CFG,
       resolveProviderConfig: () => PC_OK,
+      // v0.12.6（H-05）：上传文件对话结束后会 DELETE；默认给「删除成功」桩，避免离线用例真发网络。
+      deleteAppFile: async () => ({ ok: true }),
       ...overrides,
       out,
     });
@@ -477,17 +479,43 @@ test('DS-25 恰好 20 个文件必须放行（数量上限是含 20 的 >，不�
   assert.equal(uploads, 20, '20 个文件都必须上传');
 });
 
-test('DS-26 请求内文档合计超过 32 MiB 必须本地失败（单文件均未超 100 MiB）', async () => {
+test('DS-26 删除「原文件合计 32 MiB」伪闸：17×2 MiB user_data 与 33 MiB PDF 都不得被本地拒（解析文本 8 MiB 由服务端校验）', async () => {
+  // 旧实现把**原始文件**合计 32 MiB 当协议闸：17×2 MiB 被本地拒，33 MiB PDF 也被拒。
+  // 官方限制是「富解析单文件 100 MiB / user_data 原文件 32 MiB / ≤20 个 / 解析文本合计 8 MiB（服务端）」。
+  // 解析文本本地拿不到 → 不做伪合计闸，只按 purpose 判单文件。
   let uploads = 0;
-  const files = Array.from({ length: 17 }, (_, index) => `p${index}.txt`);
-  const result = await runApp(['question', ...files.flatMap((file) => ['--file', file])], {
-    readFile: () => virtualBytes(2 * 1024 * 1024),
-    uploadAppFile: async () => { uploads += 1; return { ok: true, fileId: 'should-not-upload' }; },
-    streamAppChat: async () => { throw new Error('合计超限时不应进入对话请求'); },
+  const okResult = () => ({
+    ok: true, text: 'ok', thinking: '', title: '', searches: [], citations: [], fetches: [], usage: null, stopReason: 'end_turn',
   });
-  assert.notEqual(result.exitCode, 0, '合计超 32 MiB 必须非零退出');
-  assert.equal(uploads, 0, '合计超 32 MiB 不得上传任何文件');
-  assert.match(result.output, /32\s*MiB|合计|超过/, '错误必须说明合计上限 32 MiB');
+  const files = Array.from({ length: 17 }, (_, index) => `p${index}.txt`);
+  const many = await runApp(['question', ...files.flatMap((file) => ['--file', file])], {
+    readFile: () => virtualBytes(2 * 1024 * 1024),
+    uploadAppFile: async () => { uploads += 1; return { ok: true, fileId: `id-${uploads}` }; },
+    streamAppChat: async () => okResult(),
+  });
+  assert.equal(many.exitCode, 0, '17×2 MiB（单文件均 <32 MiB user_data、合计 34 MiB）必须本地放行');
+  assert.equal(uploads, 17, '17 个文件都应上传');
+  uploads = 0;
+  const bigPdf = await runApp(['question', '--file', 'big.pdf'], {
+    readFile: () => virtualBytes(33 * 1024 * 1024),
+    uploadAppFile: async () => { uploads += 1; return { ok: true, fileId: 'big-id' }; },
+    streamAppChat: async () => okResult(),
+  });
+  assert.equal(bigPdf.exitCode, 0, '33 MiB PDF 必须本地放行（官方富解析单文件上限 100 MiB）');
+  assert.equal(uploads, 1, '33 MiB PDF 必须上传（旧实现被「合计 32 MiB」伪闸误拒）');
+  assert.equal(P.DOCS_PARSED_TEXT_MAX_BYTES, 8 * 1024 * 1024, '解析文本合计 8 MiB 是服务端限制，常量仅作提示');
+});
+
+test('DS-26b user_data 原文件单文件 >32 MiB 必须本地失败（与富解析 100 MiB 分开）', async () => {
+  let uploads = 0;
+  const result = await runApp(['question', '--file', 'big.txt'], {
+    readFile: () => virtualBytes(32 * 1024 * 1024 + 1),
+    uploadAppFile: async () => { uploads += 1; return { ok: true, fileId: 'should-not-upload' }; },
+    streamAppChat: async () => { throw new Error('user_data 超 32 MiB 时不应进入对话请求'); },
+  });
+  assert.notEqual(result.exitCode, 0, 'user_data 原文件超 32 MiB 必须非零退出');
+  assert.equal(uploads, 0, 'user_data 超 32 MiB 不得上传任何文件');
+  assert.match(result.output, /user_data|32\s*MiB/, '错误必须点名 user_data 与 32 MiB');
 });
 
 test('DS-27 TTS 请求体超过 64 KiB 必须本地拒绝（与字符上限分开）', () => {
@@ -497,17 +525,28 @@ test('DS-27 TTS 请求体超过 64 KiB 必须本地拒绝（与字符上限分�
   assert.match(String(budget.error), /64 KiB|请求体/, '错误必须说明 64 KiB 请求体上限');
 });
 
-test('DS-28 单文件 100 MiB 规则必须独立成立（不能被 32 MiB 合计掩盖）', () => {
-  // 100 MiB > 32 MiB，所以一个超 100 MiB 的文件也必然超合计；但**单文件规则先判**，
-  // 文案必须点名「单文件上限」——否则单独把 100 MiB 改大时行为看起来没变化（合计兜底）。
-  const single = P.checkDocumentsBudget([{ name: 'huge.pdf', bytes: 100 * 1024 * 1024 + 1 }]);
-  assert.equal(single.ok, false, '单文件超 100 MiB 必须拒绝');
-  assert.match(String(single.error), /单文件上限/, '单文件超限必须点名单文件上限（先于合计判定）');
+test('DS-28 单文件规则按 purpose 分开：富解析 100 MiB / user_data 32 MiB；无「原文件合计」闸', () => {
+  const single = P.checkDocumentsBudget([{ name: 'huge.pdf', bytes: 100 * 1024 * 1024 + 1, purpose: 'rich_layout_recognition' }]);
+  assert.equal(single.ok, false, '富解析单文件超 100 MiB 必须拒绝');
+  assert.match(String(single.error), /单文件上限/, '富解析超限必须点名单文件上限');
   assert.match(String(single.error), /100\s*MiB/, '文案必须给出 100 MiB 上限');
-  // 边界：恰好 100 MiB 不触发单文件规则（严格 >），由合计规则兜底——两条规则互不替代。
-  const boundary = P.checkDocumentsBudget([{ name: 'edge.pdf', bytes: 100 * 1024 * 1024 }]);
-  assert.equal(boundary.ok, false, '恰好 100 MiB 仍超合计 32 MiB');
-  assert.match(String(boundary.error), /合计/, '恰好 100 MiB 由合计规则兜底（单文件是严格 >）');
+  // 边界：恰好 100 MiB 富解析文档允许（旧实现被「合计 32 MiB」伪闸误拒）。
+  const boundary = P.checkDocumentsBudget([{ name: 'edge.pdf', bytes: 100 * 1024 * 1024, purpose: 'rich_layout_recognition' }]);
+  assert.equal(boundary.ok, true, '恰好 100 MiB 富解析文档必须允许（单文件是严格 >）');
+  // user_data 原文件另有 32 MiB 上限。
+  const udOver = P.checkDocumentsBudget([{ name: 'big.txt', bytes: 32 * 1024 * 1024 + 1, purpose: 'user_data' }]);
+  assert.equal(udOver.ok, false, 'user_data 原文件超 32 MiB 必须拒绝');
+  assert.match(String(udOver.error), /user_data/, 'user_data 超限文案必须点名 user_data');
+  assert.match(String(udOver.error), /32\s*MiB/, 'user_data 文案必须给出 32 MiB 上限');
+  const udEdge = P.checkDocumentsBudget([{ name: 'edge.txt', bytes: 32 * 1024 * 1024, purpose: 'user_data' }]);
+  assert.equal(udEdge.ok, true, '恰好 32 MiB user_data 原文件必须允许');
+  // 原文件合计 >32 MiB 的多个富解析文档允许（没有伪合计闸）；解析文本合计才是服务端的 8 MiB。
+  const many = P.checkDocumentsBudget([
+    { name: 'a.pdf', bytes: 40 * 1024 * 1024, purpose: 'rich_layout_recognition' },
+    { name: 'b.pdf', bytes: 40 * 1024 * 1024, purpose: 'rich_layout_recognition' },
+  ]);
+  assert.equal(many.ok, true, '原文件合计 80 MiB 不应被本地伪闸拒绝');
+  assert.equal(P.DOCS_PARSED_TEXT_MAX_BYTES, 8 * 1024 * 1024, '解析文本合计 8 MiB（服务端校验）常量必须保留');
 });
 
 // ---------- 模型能力与入口一致性：M-05 ----------
@@ -594,4 +633,85 @@ test('DS-27 渠道 → platform 映射（App/Web 之外的取值一律回落 Web
   assert.match(D.appLatestReminder({ now, channel: 'App' }), /,App,/);
   assert.match(D.appLatestReminder({ now, channel: 'Web' }), /,Web,/);
   assert.match(D.appLatestReminder({ now, channel: 'desktop' }), /,Web,/);
+});
+
+// —— v0.12.6（完整审计 M-03）：TTS 计费字符 + ASR 采样率/声道白名单 ——
+function wavOf({ sampleRate = 24000, channels = 1, seconds = 1 } = {}) {
+  const dataSize = Math.round(seconds * sampleRate * channels * 2);
+  const buffer = Buffer.alloc(44 + dataSize);
+  buffer.write('RIFF', 0);
+  buffer.writeUInt32LE(36 + dataSize, 4);
+  buffer.write('WAVEfmt ', 8);
+  buffer.writeUInt32LE(16, 16);
+  buffer.writeUInt16LE(1, 20); // PCM
+  buffer.writeUInt16LE(channels, 22);
+  buffer.writeUInt32LE(sampleRate, 24);
+  buffer.writeUInt32LE(sampleRate * channels * 2, 28);
+  buffer.writeUInt16LE(channels * 2, 32);
+  buffer.writeUInt16LE(16, 34);
+  buffer.write('data', 36);
+  buffer.writeUInt32LE(dataSize, 40);
+  return buffer;
+}
+
+test('DS-29 TTS 计费字符：汉字 2 / 其它 1（按 Unicode 码点）；6000 汉字=12000 拒绝、恰好 10000 放行', () => {
+  assert.equal(P.ttsBilledChars('你好'), 4, '两个汉字 = 4 计费字符');
+  assert.equal(P.ttsBilledChars('a1 '), 3, '字母/数字/空格各 1');
+  assert.equal(P.ttsBilledChars('汉a汉'), 5, '混排逐码点累加：2+1+2');
+  assert.equal(P.ttsBilledChars('𠀀'), 2, '扩展 B 区汉字（astral）必须算 2 且只算一个码点');
+  assert.equal(P.ttsBilledChars('😀'), 1, 'emoji 算 1（不因 UTF-16 代理对算成 2）');
+  assert.equal(P.ttsBilledChars('，。'), 2, '中文标点按「其它」计 1（官方只把汉字单列）');
+  const over = P.checkTtsBudget('汉'.repeat(6000));
+  assert.equal(over.ok, false, '6000 汉字 = 12000 计费字符，必须本地拒绝');
+  assert.match(String(over.error), /12000/, '错误必须给出实际计费字符数 12000');
+  assert.match(String(over.error), /10000/, '错误必须给出上限 10000');
+  const edge = P.checkTtsBudget('汉'.repeat(5000));
+  assert.equal(edge.ok, true, '5000 汉字 = 恰好 10000 计费字符必须放行');
+  assert.equal(edge.chars, 10000, '返回的 chars 是计费字符数');
+  assert.equal(P.checkTtsBudget('a'.repeat(10000)).ok, true, '10000 ASCII = 10000 放行');
+  assert.equal(P.checkTtsBudget('a'.repeat(10001)).ok, false, '10001 ASCII 拒绝');
+  assert.equal(P.checkTtsBudget('汉'.repeat(2500) + 'a'.repeat(5000)).ok, true, '2500 汉字+5000 ASCII=10000 放行');
+  assert.equal(P.checkTtsBudget('汉'.repeat(2500) + 'a'.repeat(5001)).ok, false, '10001 计费字符拒绝');
+});
+
+test('DS-30 CLI TTS 6000 汉字：本地按 12000 计费字符拒绝、零合成请求', async () => {
+  let calls = 0;
+  const result = await runApp(['--tts', '汉'.repeat(6000)], {
+    synthesizeSpeech: async () => { calls += 1; return { ok: true, pcm: new Uint8Array([1]) }; },
+    writeFile: () => {},
+  });
+  assert.notEqual(result.exitCode, 0, '6000 汉字（12000 计费字符）必须本地失败');
+  assert.equal(calls, 0, '计费字符超限不得发起合成请求');
+  assert.match(result.output, /12000|计费字符/, '错误必须说明实际计费字符');
+});
+
+test('DS-31 ASR WAV 白名单：96000/11025 拒绝、七档采样率放行；3 声道拒绝、双声道放行', () => {
+  for (const sr of [8000, 16000, 22050, 24000, 32000, 44100, 48000]) {
+    const ok = P.checkAsrAudio('a.wav', wavOf({ sampleRate: sr, channels: 1, seconds: 0.2 }));
+    assert.equal(ok.ok, true, `${sr}Hz 单声道必须接受`);
+  }
+  for (const sr of [96000, 11025, 4000]) {
+    const bad = P.checkAsrAudio('a.wav', wavOf({ sampleRate: sr, channels: 1, seconds: 0.2 }));
+    assert.equal(bad.ok, false, `${sr}Hz 必须本地拒绝`);
+    assert.match(String(bad.error), /采样率|Hz/, '错误必须说明采样率不支持');
+  }
+  const stereo = P.checkAsrAudio('a.wav', wavOf({ sampleRate: 48000, channels: 2, seconds: 0.2 }));
+  assert.equal(stereo.ok, true, '双声道必须接受（立体声只识别左声道）');
+  const three = P.checkAsrAudio('a.wav', wavOf({ sampleRate: 24000, channels: 3, seconds: 0.2 }));
+  assert.equal(three.ok, false, '3 声道必须本地拒绝');
+  assert.match(String(three.error), /声道/, '错误必须说明声道不支持');
+});
+
+test('DS-32 CLI ASR 96000Hz / 3 声道：本地拒绝、零转写请求（零网络）', async () => {
+  for (const opt of [{ sampleRate: 96000, channels: 1 }, { sampleRate: 24000, channels: 3 }]) {
+    let calls = 0;
+    const wav = wavOf({ ...opt, seconds: 0.2 });
+    const result = await runApp(['--asr', 'talk.wav'], {
+      readFile: () => wav,
+      transcribeAudio: async () => { calls += 1; return { ok: true, text: 'x' }; },
+      recordUsage: () => ({ ok: true }),
+    });
+    assert.notEqual(result.exitCode, 0, `${JSON.stringify(opt)} 必须本地失败`);
+    assert.equal(calls, 0, `${JSON.stringify(opt)} 不得发起转写请求`);
+  }
 });

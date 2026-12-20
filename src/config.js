@@ -8,7 +8,13 @@ import { PROVIDERS, modelPreset, providerPreset, pickFamilyModel, normalizeModel
 import { setStoredKey, resolveApiKey, maskKey } from './credentials.js';
 import { atomicWriteFileSync, withFileLock, withFileLockSync as withStateFileLockSync } from './atomic-write.js';
 import { setEventLogEnabled } from './session-events.js';
-import { APP_DEFAULT_MODEL } from './deepseek-app.js';
+import {
+  APP_DEFAULT_MODEL,
+  APP_API_DEFAULT_BASE_URL,
+  APP_FILE_DEFAULT_EXPIRES_SECONDS,
+  APP_FILE_MIN_EXPIRES_SECONDS,
+  APP_FILE_MAX_EXPIRES_SECONDS,
+} from './deepseek-app.js';
 
 export function mingdaoHome() {
   return process.env.MINGDAO_HOME || path.join(os.homedir(), '.mingdao');
@@ -316,6 +322,12 @@ export const DEFAULT_APP_API = Object.freeze({
   thinking: false,
   safetyLevel: 'high',
   title: true,
+  // v0.12.6（审计 H-03）：应用模式端点只由 appApi.baseUrl 决定，**不受全局 cfg.baseUrl 影响**。
+  baseUrl: APP_API_DEFAULT_BASE_URL,
+  // v0.12.6（审计 H-05）：对话结束（成功/失败/拒答）默认删除已上传的 Files；显式 false 可保留。
+  cleanupFiles: true,
+  // v0.12.6（审计 H-05）：上传文件默认 1 小时过期（官方 3600–2592000 秒）；非法值回落 3600。
+  fileExpiresSeconds: APP_FILE_DEFAULT_EXPIRES_SECONDS,
 });
 
 /** safetyLevel 白名单：其余值一律回落 high。 */
@@ -324,12 +336,18 @@ const APP_SAFETY_LEVELS = new Set(['high', 'low', 'off']);
 /**
  * 归一化 `appApi` 配置：任何非法值都回落到安全默认，绝不抛错（配置坏了只降级）。
  * @param {any} raw
- * @returns {{enabled: boolean, model: string, search: boolean, readUrl: boolean, thinking: boolean, safetyLevel: 'high'|'low'|'off', title: boolean}}
+ * @returns {{enabled: boolean, model: string, search: boolean, readUrl: boolean, thinking: boolean, safetyLevel: 'high'|'low'|'off', title: boolean, baseUrl: string, cleanupFiles: boolean, fileExpiresSeconds: number}}
  */
 export function normalizeAppApi(raw) {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const model = typeof src.model === 'string' && src.model.trim() ? src.model.trim() : APP_DEFAULT_MODEL;
   const level = APP_SAFETY_LEVELS.has(src.safetyLevel) ? /** @type {'high'|'low'|'off'} */ (src.safetyLevel) : 'high';
+  const baseUrl = typeof src.baseUrl === 'string' && src.baseUrl.trim() ? src.baseUrl.trim() : APP_API_DEFAULT_BASE_URL;
+  const expires = Number(src.fileExpiresSeconds);
+  const fileExpiresSeconds =
+    Number.isFinite(expires) && expires >= APP_FILE_MIN_EXPIRES_SECONDS && expires <= APP_FILE_MAX_EXPIRES_SECONDS
+      ? Math.round(expires)
+      : APP_FILE_DEFAULT_EXPIRES_SECONDS;
   return {
     enabled: src.enabled === true,
     model,
@@ -339,6 +357,10 @@ export function normalizeAppApi(raw) {
     thinking: src.thinking === true,
     safetyLevel: level,
     title: src.title === undefined || src.title === null ? true : src.title === true,
+    baseUrl,
+    // 默认 true 的开关：键缺省才取 true，显式给出时只认字面量 true（"false" 字符串不会被当成关）。
+    cleanupFiles: src.cleanupFiles === undefined || src.cleanupFiles === null ? true : src.cleanupFiles === true,
+    fileExpiresSeconds,
   };
 }
 

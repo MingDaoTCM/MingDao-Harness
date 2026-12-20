@@ -4,10 +4,12 @@
 // 审计 M-03/M-04 的根因就是「CLI 一套、别处一套」的漂移规则；发请求前的本地失败也要求
 // 「零网络调用」，所以校验器必须是**无 IO 的纯函数**（调用方先量体积/读头，再决定是否发网络）。
 //
-// 规则出处（v0.8.2 修复执行清单 T05）：
-//   · Files API：单文件 100 MiB、请求内文档合计 32 MiB、单请求最多 20 个文档；
-//   · ASR：仅 16-bit PCM WAV 或 Ogg Opus，最大 8 MiB、最长 120 秒；
-//   · TTS：文本最多 10000 计费字符、请求体最大 64 KiB。
+// 规则出处（v0.12.6 对齐官方 Files API / File Parsing / ASR / TTS 文档）：
+//   · Files API：富解析文档单文件 100 MiB；`user_data` 原文件单文件 32 MiB；单请求最多 20 个文档；
+//     「解析文本合计 8 MiB」由**服务端**校验（本地拿不到解析结果，不做伪协议闸）；
+//   · ASR：仅 16-bit PCM WAV 或 Ogg Opus，最大 8 MiB、最长 120 秒；WAV 采样率只允许
+//     8000/16000/22050/24000/32000/44100/48000 Hz，声道只允许 1 或 2；
+//   · TTS：最多 10000 **计费字符**（汉字 2、其它 1，按 Unicode 码点）、请求体最大 64 KiB。
 //
 // 零运行时依赖；本模块不读文件、不发网络。
 
@@ -23,14 +25,25 @@ export const APP_REFUSAL_MESSAGE =
 
 /** 单次请求最多可带的文档数（Files API 引用块）。 */
 export const DOC_MAX_FILES = 20;
-/** 单个文档体积上限：100 MiB。 */
+/** 富解析文档（PDF/Word/PPT/图片）单文件体积上限：100 MiB。 */
 export const DOC_MAX_BYTES = 100 * 1024 * 1024;
-/** 一次请求内所有文档的合计体积上限：32 MiB。 */
-export const DOCS_TOTAL_MAX_BYTES = 32 * 1024 * 1024;
+/** `user_data`（纯文本/表格/电子书等不解析的原文件）单文件体积上限：32 MiB。 */
+export const DOC_USER_DATA_MAX_BYTES = 32 * 1024 * 1024;
+/**
+ * 单请求内**解析后文本**的合计上限：8 MiB。
+ *
+ * 注意：这是**服务端**校验的协议上限（解析文本由服务端产出，本地拿不到），只作文档与提示用；
+ * 绝不要把原始文件字节合计拿来和它比较（v0.12.5 审计 H-02 的伪协议闸）。
+ */
+export const DOCS_PARSED_TEXT_MAX_BYTES = 8 * 1024 * 1024;
 /** ASR 音频体积上限：8 MiB。 */
 export const ASR_MAX_BYTES = 8 * 1024 * 1024;
 /** ASR 音频时长上限：120 秒。 */
 export const ASR_MAX_SECONDS = 120;
+/** ASR 的 WAV 采样率白名单（官方仅支持这七档；其它档位必须本地拒绝、零网络）。 */
+export const ASR_WAV_SAMPLE_RATES = Object.freeze([8000, 16000, 22050, 24000, 32000, 44100, 48000]);
+/** ASR 的 WAV 声道数上限：单声道或双声道（立体声只识别左声道）。 */
+export const ASR_WAV_MAX_CHANNELS = 2;
 /** TTS 文本上限：10000 计费字符。 */
 export const TTS_MAX_CHARS = 10000;
 /** TTS 请求体上限：64 KiB（JSON 序列化后的字节数）。 */
@@ -54,7 +67,13 @@ export function formatMiB(bytes) {
  * 文档预算校验（**上传/转换之前**调用；只吃已量好的体积，不读文件）。
  *
  * 超限时 `error` 里同时给出实际值、上限与单位（DS-21/DS-22 的可读断言就钉在这上面）。
- * @param {Array<{name?: string, bytes: number}>} entries 每个待上传文件的名字与字节数
+ *
+ * v0.12.6（完整审计 H-02）：官方限制分三类——①富解析单文件 ≤100 MiB；②`user_data` 原文件
+ * 单文件 ≤32 MiB；③单请求 ≤20 个文档；另外「解析文本合计 ≤8 MiB」由服务端校验。
+ * 旧实现把**原始文件**合计 32 MiB 当协议闸是误读：33 MiB 的 PDF 官方允许（解析文本才受限），
+ * 本地按原始字节合计拒绝会误伤大 PDF。这里删掉该伪闸，按 `purpose` 分别判单文件上限；
+ * 文本合计留给服务端（本地无法预知解析结果）。
+ * @param {Array<{name?: string, bytes: number, purpose?: string}>} entries 每个待上传文件的名字、字节数与 purpose
  * @returns {{ok: true, totalBytes: number} | {ok: false, error: string}}
  */
 export function checkDocumentsBudget(entries) {
@@ -70,20 +89,20 @@ export function checkDocumentsBudget(entries) {
     const bytes = Number(entry?.bytes);
     const size = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
     const name = String(entry?.name || '（未命名文件）');
-    if (size > DOC_MAX_BYTES) {
+    // 只有明确标为 `user_data` 的原文件受 32 MiB 约束；富解析文档（含未知 purpose 的保守路径）100 MiB。
+    const isUserData = String(entry?.purpose || '') === 'user_data';
+    const limit = isUserData ? DOC_USER_DATA_MAX_BYTES : DOC_MAX_BYTES;
+    if (size > limit) {
       return {
         ok: false,
-        error: `文件 ${name} 大小 ${formatMiB(size)} 超过单文件上限 ${formatMiB(DOC_MAX_BYTES)}（100 MiB）——本次未读取/未上传任何文件。`,
+        error: isUserData
+          ? `文件 ${name}（user_data）大小 ${formatMiB(size)} 超过 user_data 原文件上限 ${formatMiB(DOC_USER_DATA_MAX_BYTES)}（32 MiB）——本次未读取/未上传任何文件。`
+          : `文件 ${name} 大小 ${formatMiB(size)} 超过单文件上限 ${formatMiB(DOC_MAX_BYTES)}（100 MiB）——本次未读取/未上传任何文件。`,
       };
     }
     totalBytes += size;
   }
-  if (totalBytes > DOCS_TOTAL_MAX_BYTES) {
-    return {
-      ok: false,
-      error: `请求内文档合计 ${formatMiB(totalBytes)} 超过上限 ${formatMiB(DOCS_TOTAL_MAX_BYTES)}（32 MiB）——本次未上传任何文件。`,
-    };
-  }
+  // 不再按原始文件字节合计设闸（那是伪协议限制）。解析文本合计 8 MiB 由服务端校验。
   return { ok: true, totalBytes };
 }
 
@@ -170,8 +189,19 @@ export function parseWavHeader(audio) {
   if (fmt.bitsPerSample !== 16) {
     return { ok: false, error: `WAV 位深 ${fmt.bitsPerSample}-bit 不是 16-bit——ASR 只接受 16-bit PCM WAV。` };
   }
-  if (!(fmt.channels > 0) || !(fmt.sampleRate > 0)) {
-    return { ok: false, error: 'WAV 头的声道数/采样率非法——无法在本地确认音频时长。' };
+  // v0.12.6（M-03）：官方仅支持 8000/16000/22050/24000/32000/44100/48000 Hz 与单/双声道。
+  // 其它档位不本地拒绝就会白发一次必然 400 的请求（违背「本地预算失败零网络」）。
+  if (fmt.channels !== 1 && fmt.channels !== 2) {
+    return {
+      ok: false,
+      error: `WAV 声道数 ${fmt.channels} 不受支持——ASR 只接受单声道或双声道（立体声只识别左声道）；本次未发起转写请求。`,
+    };
+  }
+  if (!ASR_WAV_SAMPLE_RATES.includes(fmt.sampleRate)) {
+    return {
+      ok: false,
+      error: `WAV 采样率 ${fmt.sampleRate}Hz 不受支持——ASR 只支持 ${ASR_WAV_SAMPLE_RATES.join('/')} Hz；本次未发起转写请求。`,
+    };
   }
   const durationSeconds = dataSize / (fmt.sampleRate * fmt.channels * 2);
   return { ok: true, ...fmt, durationSeconds };
@@ -258,20 +288,61 @@ export function checkAsrAudio(filename, audio) {
 }
 
 /**
- * TTS 预算：文本字符数 + JSON 请求体字节数（**合成请求之前**调用）。
+ * 判断一个 Unicode 码点是否按「汉字」计费（TTS：汉字 2 个计费字符，其它 1 个）。
  *
- * 字符数按 Unicode 码点计（官方「计费字符」口径；`[...text].length` 不会把 emoji 算两次）。
+ * 覆盖 CJK 统一表意文字（含扩展 A/B/C/D/E/F/G/H/I）、兼容表意文字与「〇」（U+3007）。
+ * 标点、假名、谚文与拉丁字母按官方口径一律算 1（官方只把「汉字」单列）。
+ * @param {number} cp Unicode 码点
+ * @returns {boolean}
+ */
+export function isHanCodePoint(cp) {
+  return (
+    cp === 0x3007 ||
+    (cp >= 0x3400 && cp <= 0x4dbf) ||
+    (cp >= 0x4e00 && cp <= 0x9fff) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0x20000 && cp <= 0x2a6df) ||
+    (cp >= 0x2a700 && cp <= 0x2b73f) ||
+    (cp >= 0x2b740 && cp <= 0x2b81f) ||
+    (cp >= 0x2b820 && cp <= 0x2ceaf) ||
+    (cp >= 0x2ceb0 && cp <= 0x2ebef) ||
+    (cp >= 0x2f800 && cp <= 0x2fa1f) ||
+    (cp >= 0x30000 && cp <= 0x3134f)
+  );
+}
+
+/**
+ * TTS 计费字符数：官方「汉字算 2 个字符，英文字母、数字、空格等其他字符算 1 个」。
+ *
+ * 按 Unicode **码点**遍历（emoji / 扩展区汉字不会被拆成两个 UTF-16 码元多算）。
+ * @param {string} text
+ * @returns {number}
+ */
+export function ttsBilledChars(text) {
+  let billed = 0;
+  for (const ch of String(text ?? '')) {
+    const cp = ch.codePointAt(0) ?? 0;
+    billed += isHanCodePoint(cp) ? 2 : 1;
+  }
+  return billed;
+}
+
+/**
+ * TTS 预算：**计费字符**数 + JSON 请求体字节数（**合成请求之前**调用）。
+ *
+ * 计费字符按官方口径：汉字 2、其它 1（`ttsBilledChars`）——旧实现只按码点数计，
+ * 6000 汉字实际计 12000、本地却放行，到上游才失败（v0.12.5 审计 M-03）。
  * @param {string} text
  * @param {{voice?: string}} [opts] 与真实请求体一致的 voice（请求体大小与它有关）
  * @returns {{ok: true, chars: number, bodyBytes: number} | {ok: false, error: string}}
  */
 export function checkTtsBudget(text, opts = {}) {
   const value = String(text ?? '');
-  const chars = [...value].length;
+  const chars = ttsBilledChars(value);
   if (chars > TTS_MAX_CHARS) {
     return {
       ok: false,
-      error: `TTS 文本 ${chars} 字符超过上限 ${TTS_MAX_CHARS} 字符——本次未发起合成请求。`,
+      error: `TTS 文本 ${chars} 计费字符（汉字 2、其它 1）超过上限 ${TTS_MAX_CHARS} 计费字符——本次未发起合成请求。`,
     };
   }
   // 与 deepseek-app.js 的 synthesizeSpeech 请求体保持同形（字段顺序也一致，便于边界对齐）。
@@ -317,4 +388,49 @@ export function appUsageToCost(usage) {
     out.prompt_cache_miss_tokens = input + cacheWrite;
   }
   return out;
+}
+
+/**
+ * 应用接口 usage 是否「完整可计价」（v0.12.6，MDH-M-003）。
+ *
+ * 判据：prompt 侧（`input_tokens` / `prompt_tokens`）与 output 侧（`output_tokens` /
+ * `completion_tokens`）**都必须**是有限非负数，且两者之和 > 0。undefined / null / 空对象 /
+ * 只给一半 / 全 0 都算不完整——账本必须记 `usageUnknown: true`、金额保持未知（null），
+ * 不能当成 ¥0（那会让护栏与报表把“没记账”看成“没花钱”）。
+ * @param {any} usage
+ * @returns {boolean}
+ */
+export function appUsageComplete(usage) {
+  if (!usage || typeof usage !== 'object') return false;
+  const u = /** @type {any} */ (usage);
+  const inputRaw = u.input_tokens ?? u.prompt_tokens;
+  const outputRaw = u.output_tokens ?? u.completion_tokens;
+  if (inputRaw === undefined || inputRaw === null || outputRaw === undefined || outputRaw === null) return false;
+  const input = Number(inputRaw);
+  const output = Number(outputRaw);
+  if (!Number.isFinite(input) || !Number.isFinite(output) || input < 0 || output < 0) return false;
+  return input + output > 0;
+}
+
+/**
+ * 组装一次应用调用要写进 cache-stats 的入参（纯函数，Web / CLI 共用同一口径）。
+ *
+ * 审计 MDH-M-003：Web 此前在 `appUsageToCost()` 返回 null 时直接 return → 缺 usage 的调用
+ * 在账本里完全消失；CLI 只在“归一失败”时补 usageUnknown，**部分字段**（如只有 input）
+ * 仍按可计价金额落账。现在两端都调用本函数：不完整 → `usageUnknown: true`（金额未知），
+ * 已拿到的 token 仍原样保留；完整 → 与旧口径相同（正常金额与 token 统计不回归）。
+ *
+ * @param {any} usage 应用接口原始 usage
+ * @param {number} [requestStartAt] 请求发起时刻（峰谷价锚点）
+ * @returns {{usage: {prompt_tokens?: number, completion_tokens?: number, prompt_cache_hit_tokens?: number, prompt_cache_miss_tokens?: number}, perf: {requestStartAt?: number, usageUnknown?: true}, usageUnknown: boolean}}
+ */
+export function appUsageRecord(usage, requestStartAt) {
+  const normalized = appUsageToCost(usage);
+  const complete = appUsageComplete(usage);
+  /** @type {{requestStartAt?: number, usageUnknown?: true}} */
+  const perf = {};
+  if (Number(requestStartAt) > 0) perf.requestStartAt = Number(requestStartAt);
+  if (!complete) perf.usageUnknown = true;
+  // 归一失败记空用量（{}）而非假造 0 token：cachestats 在 usageUnknown 下把金额记 null（未知 ≠ 0）。
+  return { usage: normalized || {}, perf, usageUnknown: !complete };
 }

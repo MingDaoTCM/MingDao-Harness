@@ -10,7 +10,7 @@
 // 新增修复没有守卫 = 下一版可以悄悄改回去。本批把「改坏必须当场红」变成可回归的脚本。
 //
 // 覆盖（15 条）：
-//   预算器（src/app-protocol.js）：单文件 100 MiB / 合计 32 MiB / 数量 20（差一）/ ASR 8 MiB /
+//   预算器（src/app-protocol.js）：单文件 100 MiB / user_data 32 MiB / 数量 20（差一）/ ASR 8 MiB /
 //     ASR 120 秒 / TTS 10000 字符 / TTS 请求体 64 KiB / ASR 扩展名白名单放行 .mp3；
 //   文件引用（src/commands/app.js）：图片退回 `image` 块（v0.8.1 的 400 缺陷）；
 //   流终态机（src/deepseek-app.js）：缺 `message_stop` 当成功 / `event:error` 只按 payload.type 识别 /
@@ -37,13 +37,14 @@ M.mutate({
   run: CONTRACT,
 });
 
-// ② 请求内文档合计 32 MiB 改大：17×2 MiB（每个都未超 100 MiB）不再被拒，合计预算形同虚设。
+// ② v0.12.6：原「请求内文档合计 32 MiB」伪闸已删除（官方是解析文本合计 8 MiB，由服务端校验）。
+//    改钉 user_data 原文件的 32 MiB 上限：改大后 32 MiB+1 的 .txt 不再本地失败（会继续上传）。
 M.mutate({
-  name: '② 请求内文档合计 32 MiB 上限改大',
+  name: '② user_data 原文件 32 MiB 上限改大',
   file: PROTOCOL,
-  from: '  if (totalBytes > DOCS_TOTAL_MAX_BYTES) {',
-  to: '  if (totalBytes > DOCS_TOTAL_MAX_BYTES * 2) { // 变异：合计上限改大',
-  expect: ['合计超 32 MiB 不得上传'],
+  from: 'export const DOC_USER_DATA_MAX_BYTES = 32 * 1024 * 1024;',
+  to: 'export const DOC_USER_DATA_MAX_BYTES = 64 * 1024 * 1024; // 变异：user_data 32 MiB 上限改大',
+  expect: ['user_data 超 32 MiB 不得上传任何文件'],
   run: CONTRACT,
 });
 

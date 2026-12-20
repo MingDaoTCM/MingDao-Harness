@@ -17,7 +17,7 @@ export { isMemoryPressureError };
 import { modelPreset, providerPreset } from '../models.js';
 import { mingdaoHome } from '../config.js';
 import { resolveApiKey, getStoredKey } from '../credentials.js';
-import { streamAppChat } from '../deepseek-app.js';
+import { streamAppChat, resolveAppEndpoint } from '../deepseek-app.js';
 import { isLocalBaseUrl } from '../model-caps.js';
 import { atomicWriteJsonSync, withFileLockSync as withStateFileLockSync } from '../atomic-write.js';
 
@@ -541,7 +541,10 @@ export function resolveProviderConfig(/** @type {any} */ cfg, /** @type {any} */
       );
     }
     const envVal = safeEnvKey ? process.env[safeEnvKey] || '' : '';
-    const storedKey = getStoredKey(`custom:${modelName}`) || getStoredKey('custom') || '';
+    // v0.12.6（审计 H-02）：**只能**用该模型自己的凭证 `custom:<模型名>`。
+    // 旧实现会回退 `getStoredKey('custom')`——旧的「custom 服务商」Key 会被任意自定义模型继承，
+    // 与新模型自己的 Key 错配（既可能把旧 Key 发给新端点，也让「每个自定义模型显式设 Key」不成立）。
+    const storedKey = getStoredKey(`custom:${modelName}`) || '';
     const apiKey = envVal || storedKey || '';
     return {
       name: `custom:${modelName}`,
@@ -567,6 +570,47 @@ export function resolveProviderConfig(/** @type {any} */ cfg, /** @type {any} */
     apiKey,
     envHint: pp.envKey || 'MINGDAO_API_KEY',
     isCustom: !providerPreset(name),
+  };
+}
+
+/**
+ * 解析应用模式（DeepSeek 应用全家桶）的端点与凭证（v0.12.6，审计 H-03）。
+ *
+ * 与普通 `resolveProviderConfig` 的关键差别：**baseUrl 只来自 appApi.baseUrl / 显式环境变量 /
+ * 官方默认根**，绝不被全局 `cfg.baseUrl` 覆盖——`apiKey` 仍走 DeepSeek 凭据解析（环境变量 →
+ * 凭证库 → cfg.apiKey），二者永远指向同一个受信任端点。端点 origin 不在允许列表时返回
+ * `{ok:false, code, error}`（调用方必须 fail-closed，不发请求）。
+ *
+ * `opts.resolveProviderConfig` 仅供 CLI 单测注入（现有测试以桩函数提供 apiKey）。
+ * @param {any} cfg
+ * @param {{model?: string, resolveProviderConfig?: (cfg: any, model: string) => any}} [opts]
+ * @returns {{ok: true, baseUrl: string, origin: string, source: string, allowedOrigins: string[], apiKey: string, envHint: string, name: string} | {ok: false, code: string, error: string}}
+ */
+export function resolveAppProviderConfig(cfg, opts = {}) {
+  const model = String(opts.model || 'deepseek-flash');
+  const endpoint = resolveAppEndpoint(cfg);
+  if (!endpoint.ok) return endpoint;
+  const resolver = typeof opts.resolveProviderConfig === 'function' ? opts.resolveProviderConfig : resolveProviderConfig;
+  /** @type {any} */
+  let pc = {};
+  try {
+    pc = resolver(cfg, model) || {};
+  } catch (err) {
+    return {
+      ok: false,
+      code: 'APP_PROVIDER_RESOLVE_FAILED',
+      error: `解析应用模式凭证失败：${String(/** @type {any} */ (err)?.message || err)}`,
+    };
+  }
+  return {
+    ok: true,
+    baseUrl: endpoint.baseUrl,
+    origin: endpoint.origin,
+    source: endpoint.source,
+    allowedOrigins: endpoint.allowedOrigins,
+    apiKey: String(pc.apiKey || ''),
+    envHint: String(pc.envHint || 'DEEPSEEK_API_KEY'),
+    name: String(pc.name || 'deepseek'),
   };
 }
 
@@ -831,14 +875,17 @@ export async function createProvider(/** @type {any} */ cfg, /** @type {any} */ 
      *
      * 与 `chat` 是**两条协议、两条路径**：这里走 Anthropic Messages 风格端点
      * （`POST {base}/anthropic/v1/messages`，`x-api-key` 鉴权），服务端工具不能与客户端
-     * 工具同时声明，所以不参与 Agent 的工具循环；`baseUrl/apiKey` 取自同一次
-     * `resolveProviderConfig` 解析（与 `chat` 用同一套 key 优先级：环境变量 → 凭证库 → config）。
+     * 工具同时声明，所以不参与 Agent 的工具循环。`apiKey` 按模型解析（环境变量 → 凭证库 → config）；
+     * **`baseUrl` 只由 `resolveAppEndpoint` 决定**（appApi.baseUrl / MINGDAO_APP_BASEURL / 官方默认根），
+     * 不再吃 `resolveProviderConfig` 里的全局 `cfg.baseUrl`（v0.12.6 审计 H-03）。端点非法时抛错，不请求。
      * 调用方可显式传 `baseUrl`/`apiKey` 覆盖（`...opts` 在后）。
      * @param {any} opts
      * @returns {ReturnType<typeof streamAppChat>}
      */
     appChat(opts) {
-      return streamAppChat({ baseUrl: pc.baseUrl, apiKey: pc.apiKey, ...opts });
+      const endpoint = resolveAppEndpoint(cfg);
+      if (!endpoint.ok) throw new Error(endpoint.error);
+      return streamAppChat({ baseUrl: endpoint.baseUrl, apiKey: pc.apiKey, ...opts });
     },
   };
 }

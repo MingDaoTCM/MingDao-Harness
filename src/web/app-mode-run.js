@@ -20,10 +20,10 @@
 
 import { appFrameOf, buildAppMessages, appModelInfoOf, APP_NO_KEY_MESSAGE } from './app-mode.js';
 import { APP_DEFAULT_MODEL, appLatestReminder, streamAppChat, withLatestReminder } from '../deepseek-app.js';
-import { resolveProviderConfig } from '../providers/index.js';
+import { resolveAppProviderConfig } from '../providers/index.js';
 import { recordUsageAsync } from '../cachestats.js';
 import { checkCostGuard } from '../cost-guard.js';
-import { APP_REFUSAL_MESSAGE, appUsageToCost } from '../app-protocol.js';
+import { APP_REFUSAL_MESSAGE, appUsageRecord } from '../app-protocol.js';
 
 /**
  * 执行一轮 WebUI 应用模式对话。调用方（handleChat）负责：已通过 `body.appMode === true &&
@@ -55,11 +55,19 @@ export async function runAppModeChat(deps) {
     const modelInfo = appModelInfoOf(cfg);
     const appModel = modelInfo.model;
     const appCfg = /** @type {any} */ (cfg?.appApi) || {};
-    const pc = resolveProviderConfig(cfg, appModel) || {};
-    // 可注入点（v0.8.1）：`MINGDAO_APP_BASEURL` 显式优先于 provider 配置——自托管网关/测试桩用
-    // （不写配置文件）。缺省仍走 config.json / provider 预设的 baseUrl。
-    const appBaseUrl = String(process.env.MINGDAO_APP_BASEURL || pc.baseUrl || '');
-    const appApiKey = String(pc.apiKey || '');
+    // v0.12.6（审计 H-03）：应用模式端点**只**由 appApi.baseUrl / MINGDAO_APP_BASEURL / 官方默认根
+    // 决定，不再使用 resolveProviderConfig 的 baseUrl（它会被全局 cfg.baseUrl 覆盖 → DeepSeek Key
+    // 发往其他服务商）。apiKey 仍按 DeepSeek 凭据解析；端点 origin 不在允许列表时 fail-closed。
+    const appProvider = resolveAppProviderConfig(cfg, { model: appModel });
+    if (!appProvider.ok) {
+      entry.status = 'failed';
+      srvlog(`chat 应用模式端点被拒绝 ${taskId} ${appProvider.error}`);
+      send({ type: 'error', message: appProvider.error });
+      finishChat();
+      return;
+    }
+    const appBaseUrl = String(appProvider.baseUrl || '');
+    const appApiKey = String(appProvider.apiKey || '');
     if (!appApiKey) {
       // 与 CLI 同一口径：缺 Key 说明去哪填，而不是把 401 原文丢给用户。
       entry.status = 'failed';
@@ -124,10 +132,11 @@ export async function runAppModeChat(deps) {
      * @param {any} usage
      */
     const recordAppUsage = async (usage) => {
-      const normalized = appUsageToCost(usage);
-      if (!normalized) return;
+      // v0.12.6（MDH-M-003）：与 CLI 共用 appUsageRecord——缺 usage / 空对象 / 部分字段都写
+      // usageUnknown:true（金额未知，不是 0）；不再在 appUsageToCost 返回 null 时直接 return。
+      const rec = appUsageRecord(usage, requestStartAt);
       try {
-        const written = await recordUsageAsync(appModel, normalized, { requestStartAt });
+        const written = await recordUsageAsync(appModel, rec.usage, rec.perf);
         if (written && written.ok === false) {
           srvlog(`chat 应用模式用量记账失败（warn，不影响回答） ${taskId} ${written.error || '未知原因'}`);
         }

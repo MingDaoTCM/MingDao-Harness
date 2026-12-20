@@ -68,12 +68,27 @@
    `signature`——与「读用户给的链接」不是一回事。
 8. **流内 `error` 事件**：生成中途失败时 HTTP 仍是 200，流以 `type: "error"` 收尾（可能带 `usage`）。
    不识别就会把半截回答当成功——`streamAppChat` 用 `streamError` 判 `ok:false`，但保留已产出正文。
-9. **文件上传顺序**：multipart 里 `purpose` 必须在 `file` **之前**（官方明确，否则 400）；引用文件的
-   对话请求要带 `anthropic-beta: files-api-2025-04-14`。单请求最多 20 个文档、文本合计 8 MiB。
+9. **文件上传顺序与预算（v0.12.6 对齐官方）**：multipart 里 `purpose`（以及可选过期字段
+   `expires_after[anchor]` / `expires_after[seconds]`）必须排在 `file` **之前**（官方明确，否则 400）；
+   引用文件的对话请求要带 `anthropic-beta: files-api-2025-04-14`。官方限制：**单请求最多 20 个文档**；
+   富解析（`rich_layout_recognition` / `text_recognition`）**单文件 ≤100 MiB**；`user_data` 原文件
+   **单文件 ≤32 MiB**；**解析后文本合计 ≤8 MiB 由服务端校验**（本地拿不到解析结果，所以 MDH 不再按
+   「原文件字节合计 32 MiB」做伪协议闸——例如 33 MiB 的 PDF 官方允许、本地也必须放行）。
+   MDH 本地只在读取/上传前判：数量 ≤20、富解析单文件 ≤100 MiB、`user_data` 原文件 ≤32 MiB。
 10. **usage 口径**：`message_start.message.usage` 只覆盖第一步推理；最终用量读 `message_delta.usage`
     （含 `server_tool_use` 的次数统计）。
 11. **`max_tokens` 停止原因**：搜索/读链接后上下文耗尽也会是 `max_tokens`，别一概当成「输出太长」。
 12. **带 web 工具的回复不能续写**（continue → 400），要重发上一轮请求。
+13. **上传文件的生命周期（v0.12.6，审计 H-05）**：官方 Files API 在**不传 `expires_after` 时文件永久保存**。
+    MDH 上传默认带 `expires_after[anchor]=created_at` + `expires_after[seconds]=3600`（1 小时；
+    可用 `appApi.fileExpiresSeconds` 配置，官方范围 3600–2592000 秒即 1 小时~30 天，非法值回落 3600）。
+    对话结束（成功 / 失败 / 拒答 / 中途上传失败）后，对每个已上传 `file_id` 调
+    `DELETE {base}/anthropic/v1/files/{file_id}`（带 `anthropic-beta` 与 `x-api-key`）。
+    删除失败**不吞**：stderr 必打印、人读模式 stdout 再打一行，告警含 `file_id` 与失败原因（`--json`
+    的 stdout 保持纯 JSON，只走 stderr）；文件仍留在 DeepSeek 端直到过期，用户可凭 file_id 手动清理。
+    `appApi.cleanupFiles=false` 可关闭 DELETE 调用（上传仍默认 1 小时过期，不会变成永久）。
+    **假设边界**：以上字段名按官方 Files API 文档（`expires_after[anchor]`/`expires_after[seconds]`）；
+    若旧服务端/第三方网关忽略该字段，文件会按官方默认永久保存——本地假 fetch 只能验证我们发送了字段。
 
 响应块到 UI 的映射（详见 [官方 Build a Chatbot](https://api-docs.deepseek.com/guides/build_a_chatbot)）：
 
@@ -118,6 +133,15 @@ mingdao app "问题" --file report.pdf  # 文件输入（自动上传 + 引用 f
 ```
 
 - 配置项 `appApi` **默认关闭**：不开就不把请求发往应用端点，避免悄悄换掉默认链路。
+- `appApi` 字段（v0.12.6）：
+  - `baseUrl`（默认 `https://api.deepseek.com`）：应用模式端点的**唯一**配置来源（另有显式
+    `MINGDAO_APP_BASEURL` 环境变量覆盖，供自托管网关/测试桩）。**全局 `cfg.baseUrl` / `provider` /
+    `customModels` 一律不参与**；请求前校验最终 origin 属于允许列表（官方 origin + 显式
+    `appApi.baseUrl` / `MINGDAO_APP_BASEURL` 的 origin；只允许 https，本机回环可 http），否则
+    fail-closed（可读错误、零请求）——防止 DeepSeek Key 被发往其他服务商 baseUrl。
+  - `cleanupFiles`（默认 `true`）：对话结束后是否删除本次上传的 Files。
+  - `fileExpiresSeconds`（默认 `3600`）：上传文件过期秒数（3600–2592000；0/负值/非法值回落 3600）。
+  - 既有字段：`enabled`（默认 false）、`model`、`search`、`readUrl`、`thinking`、`safetyLevel`、`title`。
 - **分工**：需要工具/改文件/多步操作的走 **Agent 工具循环**；纯问答、搜索、读链接、文件问答走
   **app 模式**。原因是 §3.1 的互斥——两者不可能塞进同一个请求。
 
@@ -129,7 +153,10 @@ mingdao app "问题" --file report.pdf  # 文件输入（自动上传 + 引用 f
 - 文件：上传解析成功时**按页**计费；`user_data` 类（纯文本/表格/电子书）上传不收费；对话里只按输入 token。
 - 安全复审消耗的 token 计入 output，并在 `usage.output_tokens_details.safety_tokens` 单列；
   输入被拦（400）时输入 token 仍按缓存命中价计费。
-- ASR 按音频时长、TTS 按字符计费。
+- ASR 按音频时长计费（按秒，不足 1 秒算 1 秒）；TTS 按**计费字符**计费：**汉字 2、其它 1**
+  （按 Unicode 码点；`ttsBilledChars()`），单请求最多 10000 计费字符，请求体 ≤64 KiB。
+  ASR 的 WAV 采样率只支持 8000/16000/22050/24000/32000/44100/48000 Hz，声道 1 或 2
+  （立体声只识别左声道）；超限由 MDH 本地拒绝、零网络。
 
 官方入口：[Web Tools](https://api-docs.deepseek.com/guides/web_tools)、
 [File Parsing](https://api-docs.deepseek.com/guides/document_parsing)、
@@ -140,13 +167,20 @@ mingdao app "问题" --file report.pdf  # 文件输入（自动上传 + 引用 f
 - **对外提供服务必须开 `safety_check: {level:'high'}`**。它只提供基础风控，不替代你的主体责任：
   内容安全审核、大模型登记（备案）、AI 生成内容标识等义务由服务提供方**自行承担**。
 - 拒答是正常返回路径，不是异常：UI 必须能替换答案（§3.5），日志里不要只记「空回答」。
-- 用户上传的文件/语音可能含个人信息：MDH 侧不做长期留存（上传后仅引用 `file_id`），
-  但你要在隐私政策里说明会转交 DeepSeek 服务端解析。
+- 用户上传的文件/语音可能含个人信息：MDH 侧不做长期留存（上传后仅引用 `file_id`）；上传默认设
+  1 小时过期（`expires_after`）并在对话结束后尝试 `DELETE`。**DeepSeek 端在未传过期字段时默认永久保存**；
+  删除失败时文件会保留到过期（默认最长 1 小时，按 `appApi.fileExpiresSeconds`），告警会打印 file_id。
+  你仍要在隐私政策里说明会转交 DeepSeek 服务端解析及保留时长。
 
 ## 8. 维护者清单
 
 - 改 `src/deepseek-app.js` 后必须跑：`node test/deepseek-app.js` → `node test/mutate/batch90-app-api.mjs`
   → `node scripts/preflight.mjs` → `node scripts/doc-lint.mjs`。
+- v0.12.6 新增回归：`node test/app-endpoint-binding.js`（H-03 端点绑定，CLI/Web/appChat）、
+  `node test/app-security-lifecycle.js`（H-02 envKey/回退、H-05 文件生命周期、M-01 配置事务）、
+  `node test/deepseek-app-contract.js` 的 DS-26/26b/28（预算）与 DS-29~32（TTS 计费字符 / ASR 白名单）；
+  变异 `node test/mutate/batch111-app-security-protocol.mjs`（27 条）。改 `app-protocol.js` /
+  `commands/app.js` / `web/routes/domains/config.js` 的相应锚点时同步 batch111（以及 batch91 的 user_data 锚点）。
 - 改协议形状（请求字段/块类型）时，`batch90` 的 `from` 锚点要同步更新，否则批次会报「变异点未找到」。
 - 已知未覆盖：ASR 的 `Bearer` 头没有独立断言（改坏不会被现有测试抓到），见 `batch90` 注释。
 - 多轮回放（v0.11.1 已修）：`applyAppEvent` 额外产出 `out.rawBlocks`——`content_block_start` 的

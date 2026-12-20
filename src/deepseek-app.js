@@ -40,6 +40,31 @@ export const APP_TOOL_MODEL_IDS = Object.freeze([APP_DEFAULT_MODEL]);
 /** 引用 Files API 上传文件时必带的 beta 头。 */
 export const FILES_BETA = 'files-api-2025-04-14';
 
+/** 上传文件默认有效期：1 小时（官方 expires_after[seconds] 下限也是 3600）。 */
+export const APP_FILE_DEFAULT_EXPIRES_SECONDS = 3600;
+/** 官方 expires_after[seconds] 允许范围：1 小时 ~ 30 天。 */
+export const APP_FILE_MIN_EXPIRES_SECONDS = 3600;
+export const APP_FILE_MAX_EXPIRES_SECONDS = 30 * 24 * 60 * 60;
+
+/**
+ * 归一化上传文件的过期秒数：未给/非法 → 默认 1 小时；**显式 null** → 0（不设过期，仅 API 调用方用）。
+ *
+ * 官方 Files API：`expires_after[anchor]=created_at` + `expires_after[seconds]` 必须成对出现，
+ * seconds 介于 3600 与 2592000 之间；两字段都省略时文件**永久**保存（v0.12.5 审计 H-05）。
+ * 配置层 `normalizeAppApi` 对 0/负值/越界一律回落默认 3600（保守：绝不因配置写错变成永久）。
+ * @param {any} value
+ * @returns {number}
+ */
+export function normalizeAppFileExpiresSeconds(value) {
+  if (value === null) return 0;
+  if (value === undefined) return APP_FILE_DEFAULT_EXPIRES_SECONDS;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < APP_FILE_MIN_EXPIRES_SECONDS || n > APP_FILE_MAX_EXPIRES_SECONDS) {
+    return APP_FILE_DEFAULT_EXPIRES_SECONDS;
+  }
+  return Math.round(n);
+}
+
 /** TTS 返回的裸 PCM 参数（官方：24kHz、单声道、16-bit 小端）。 */
 export const TTS_SAMPLE_RATE = 24000;
 
@@ -55,6 +80,111 @@ export function apiRoot(baseUrl) {
   s = s.replace(/\/anthropic\/v1$/i, '').replace(/\/+$/, '');
   s = s.replace(/\/v1$/i, '').replace(/\/+$/, '');
   return s;
+}
+
+// ---------------------------------------------------------------------------
+// 应用模式端点绑定（v0.12.6，审计 H-03）
+//
+// 缺陷：应用模式从 `resolveProviderConfig(cfg, 'deepseek-flash')` 取 `baseUrl`，而该函数用
+// **全局** `cfg.baseUrl` 覆盖 provider 预设；`apiKey` 却按 provider 名（deepseek）解析。于是
+// `{provider:'openai', baseUrl:'https://api.openai.com/v1', model:'gpt-5'}` 时应用模式回落
+// `deepseek-flash`、拿 DeepSeek Key、却把请求发往 api.openai.com（Key 外泄）。
+//
+// 修法：应用模式端点**只**由应用专属配置决定（`MINGDAO_APP_BASEURL` 显式覆盖 > `appApi.baseUrl`
+// > 官方默认根）；全局 `cfg.baseUrl` / `provider` / `customModels` 一律不参与。请求前再校验最终
+// origin 属于允许列表（官方 origin + 显式 appApi.baseUrl 的 origin + 显式环境变量覆盖的 origin），
+// 不一致即 fail-closed 并给出可读错误——**不发任何请求**。
+// ---------------------------------------------------------------------------
+
+/** 应用接口官方默认 API 根（固定值；绝不读取全局 cfg.baseUrl）。 */
+export const APP_API_DEFAULT_BASE_URL = 'https://api.deepseek.com';
+/** 应用接口始终允许的官方 origin。 */
+export const APP_API_OFFICIAL_ORIGINS = Object.freeze(['https://api.deepseek.com']);
+
+/** @param {string} hostname */
+function isLoopbackHostname(hostname) {
+  const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  return h === 'localhost' || h === '127.0.0.1' || h === '::1';
+}
+
+/**
+ * 校验一个应用接口 baseUrl 的 URL 形态（语法 / 协议 / 凭据 / 回环）。
+ * 只判 URL 本身，不判 allowlist；allowlist 由 `resolveAppEndpoint` 统一判定。
+ * @param {string} raw
+ * @returns {{ok: true, origin: string, root: string} | {ok: false, error: string}}
+ */
+export function checkAppEndpointUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return { ok: false, error: '应用接口地址为空' };
+  /** @type {URL} */
+  let u;
+  try {
+    u = new URL(s);
+  } catch {
+    return { ok: false, error: `应用接口地址不是合法 URL：${s}` };
+  }
+  if (u.username || u.password) {
+    return { ok: false, error: '应用接口地址不得包含用户名/口令（userinfo）' };
+  }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') {
+    return { ok: false, error: `应用接口地址协议 ${u.protocol} 不受支持（仅 https；本机回环可 http）` };
+  }
+  if (u.protocol === 'http:' && !isLoopbackHostname(u.hostname)) {
+    return { ok: false, error: `应用接口地址必须使用 https（仅本机回环允许 http）：${u.origin}` };
+  }
+  return { ok: true, origin: u.origin, root: apiRoot(s) };
+}
+
+/**
+ * 最终 origin 是否在允许列表内（默认只允许官方 origin；显式 appApi.baseUrl / MINGDAO_APP_BASEURL
+ * 的 origin 由 `resolveAppEndpoint` 加入列表后再调用本函数）。
+ * @param {string} origin
+ * @param {readonly string[]} [allowedOrigins]
+ * @returns {boolean}
+ */
+export function isAppEndpointOriginAllowed(origin, allowedOrigins = APP_API_OFFICIAL_ORIGINS) {
+  return Array.isArray(allowedOrigins) && allowedOrigins.includes(String(origin || ''));
+}
+
+/**
+ * 解析应用模式最终的 API 根（CLI / Web / provider.appChat 的单一来源）。
+ *
+ * 选择顺序：`MINGDAO_APP_BASEURL`（显式运维/测试注入） > `cfg.appApi.baseUrl` > 官方默认根。
+ * 最终 origin 必须属于允许列表；允许列表 = 官方 origin ∪ 显式配置的 appApi.baseUrl origin ∪
+ * 显式 MINGDAO_APP_BASEURL origin。**全局 cfg.baseUrl 从不参与选择，也不进入允许列表**——
+ * 即使未来有代码误把全局 baseUrl 塞进候选，这里的 origin 校验也会 fail-closed。
+ * @param {any} cfg
+ * @param {Record<string, string|undefined>} [env]
+ * @returns {{ok: true, baseUrl: string, origin: string, source: 'env'|'config'|'default', allowedOrigins: string[]} | {ok: false, code: string, error: string}}
+ */
+export function resolveAppEndpoint(cfg, env = globalThis.process?.env || {}) {
+  const envRaw = String(env?.MINGDAO_APP_BASEURL || '').trim();
+  const configuredRaw = String(cfg?.appApi?.baseUrl || '').trim();
+  /** @type {Set<string>} */
+  const allowed = new Set(APP_API_OFFICIAL_ORIGINS);
+  for (const raw of [configuredRaw, envRaw]) {
+    if (!raw) continue;
+    const checked = checkAppEndpointUrl(raw);
+    if (checked.ok) allowed.add(checked.origin);
+  }
+  const source = envRaw ? 'env' : configuredRaw ? 'config' : 'default';
+  const chosenRaw = envRaw || configuredRaw || APP_API_DEFAULT_BASE_URL;
+  const chosen = checkAppEndpointUrl(chosenRaw);
+  if (!chosen.ok) {
+    return {
+      ok: false,
+      code: 'APP_ENDPOINT_REJECTED',
+      error: `应用接口地址被拒绝（${source}，fail-closed，本次未发送任何请求）：${chosen.error}`,
+    };
+  }
+  if (!isAppEndpointOriginAllowed(chosen.origin, [...allowed])) {
+    return {
+      ok: false,
+      code: 'APP_ENDPOINT_REJECTED',
+      error: `应用接口地址 origin ${chosen.origin} 不在允许列表（${[...allowed].join(', ')}）内——fail-closed，本次未发送任何请求。`,
+    };
+  }
+  return { ok: true, baseUrl: chosen.root, origin: chosen.origin, source, allowedOrigins: [...allowed] };
 }
 
 /**
@@ -762,17 +892,27 @@ function appFail(error, status) {
 
 /**
  * 上传文件到 Files API（PDF/Office → 版面解析；文本/表格/电子书 → user_data）。
- * 注意：`purpose` 必须排在 `file` 之前，否则 400。
- * @param {{baseUrl: string, apiKey?: string, data: Uint8Array|ArrayBuffer|string, filename: string, purpose?: 'rich_layout_recognition'|'user_data', mime?: string, signal?: AbortSignal, fetchImpl?: typeof fetch, timeoutMs?: number}} p
- * @returns {Promise<{ok: boolean, error?: string, status?: number, fileId?: string, bytes?: number}>}
+ * 注意：`purpose` 与 `expires_after[...]` 必须排在 `file` 之前，否则 400。
+ *
+ * v0.12.6（审计 H-05）：上传默认带 `expires_after[anchor]=created_at` +
+ * `expires_after[seconds]=3600`（官方 Files API 字段；1 小时 ~ 30 天）。不传时官方会**永久**保存，
+ * 因此默认 1 小时是隐私安全底线；`expiresAfterSeconds: null` 可显式省略（仅测试/特殊调用方）。
+ * @param {{baseUrl: string, apiKey?: string, data: Uint8Array|ArrayBuffer|string, filename: string, purpose?: 'rich_layout_recognition'|'user_data', mime?: string, expiresAfterSeconds?: number|null, signal?: AbortSignal, fetchImpl?: typeof fetch, timeoutMs?: number}} p
+ * @returns {Promise<{ok: boolean, error?: string, status?: number, fileId?: string, bytes?: number, expiresAfterSeconds?: number}>}
  */
 export async function uploadAppFile({
-  baseUrl, apiKey, data, filename, purpose = 'rich_layout_recognition', mime = 'application/octet-stream', signal, fetchImpl = globalThis.fetch, timeoutMs = 300000,
+  baseUrl, apiKey, data, filename, purpose = 'rich_layout_recognition', mime = 'application/octet-stream', expiresAfterSeconds = APP_FILE_DEFAULT_EXPIRES_SECONDS, signal, fetchImpl = globalThis.fetch, timeoutMs = 300000,
 } = /** @type {any} */ ({})) {
   const root = apiRoot(baseUrl);
   if (!root) return { ok: false, error: '缺少 baseUrl' };
   const form = new FormData();
   form.append('purpose', purpose);
+  // 过期字段先于 file 追加（与 purpose 同序），字段名按官方 Files API：expires_after[anchor] / [seconds]。
+  const expiresSeconds = normalizeAppFileExpiresSeconds(expiresAfterSeconds);
+  if (expiresSeconds > 0) {
+    form.append('expires_after[anchor]', 'created_at');
+    form.append('expires_after[seconds]', String(expiresSeconds));
+  }
   const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
   const blob = new Blob([/** @type {any} */ (bytes)], { type: mime });
   form.append('file', blob, filename);
@@ -790,7 +930,50 @@ export async function uploadAppFile({
     let json = null;
     try { json = JSON.parse(raw); } catch { json = null; }
     if (!json?.id) return { ok: false, status: res.status, error: '上传成功但没有返回 file_id' };
-    return { ok: true, status: res.status, fileId: String(json.id), bytes: Number(json.size_bytes || json.bytes || 0) };
+    return { ok: true, status: res.status, fileId: String(json.id), bytes: Number(json.size_bytes || json.bytes || 0), expiresAfterSeconds: expiresSeconds };
+  } catch (err) {
+    return { ok: false, error: String(/** @type {any} */ (err)?.message || err) };
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener?.('abort', onAbort);
+  }
+}
+
+/**
+ * 删除 Files API 上的文件（v0.12.6，审计 H-05）：`DELETE {root}/anthropic/v1/files/{file_id}`。
+ *
+ * 与 `uploadAppFile` 同一条 Anthropic 兼容端点：带 `anthropic-beta` 与 `x-api-key`。
+ * 成功判定：HTTP 2xx 且响应不是显式 `deleted:false`（官方删除返回 `{id,type:'file_deleted'}`）。
+ * 失败**不抛**，返回 `{ok:false,error,status}`——调用方必须把失败变成**可见告警**（含 file_id）。
+ * @param {{baseUrl: string, apiKey?: string, fileId: string, signal?: AbortSignal, fetchImpl?: typeof fetch, timeoutMs?: number}} p
+ * @returns {Promise<{ok: boolean, error?: string, status?: number}>}
+ */
+export async function deleteAppFile({
+  baseUrl, apiKey, fileId, signal, fetchImpl = globalThis.fetch, timeoutMs = 30000,
+} = /** @type {any} */ ({})) {
+  const root = apiRoot(baseUrl);
+  if (!root) return { ok: false, error: '缺少 baseUrl' };
+  const id = String(fileId || '').trim();
+  if (!id) return { ok: false, error: '缺少 file_id，无法删除服务端文件' };
+  /** @type {Record<string, string>} */
+  const headers = { 'anthropic-beta': FILES_BETA };
+  if (apiKey) headers['x-api-key'] = String(apiKey);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => { try { ctrl.abort(new Error('文件删除超时')); } catch {} }, timeoutMs);
+  const onAbort = () => ctrl.abort(signal?.reason);
+  if (signal?.aborted) onAbort(); else signal?.addEventListener('abort', onAbort, { once: true });
+  try {
+    const res = await fetchImpl(`${root}/anthropic/v1/files/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers,
+      signal: ctrl.signal,
+    });
+    const raw = await res.text().catch(() => '');
+    if (!res.ok) return { ok: false, status: res.status, error: appErrorMessage(raw) || `HTTP ${res.status}` };
+    let json = null;
+    try { json = JSON.parse(raw); } catch { json = null; }
+    if (json && json.deleted === false) return { ok: false, status: res.status, error: '服务端未确认删除（deleted:false）' };
+    return { ok: true, status: res.status };
   } catch (err) {
     return { ok: false, error: String(/** @type {any} */ (err)?.message || err) };
   } finally {

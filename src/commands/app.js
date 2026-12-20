@@ -18,7 +18,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadConfig, normalizeAppApi } from '../config.js';
-import { resolveProviderConfig } from '../providers/index.js';
+import { resolveProviderConfig, resolveAppProviderConfig } from '../providers/index.js';
 import {
   APP_DEFAULT_MODEL,
   TTS_SAMPLE_RATE,
@@ -26,6 +26,7 @@ import {
   appLatestReminder,
   streamAppChat,
   uploadAppFile,
+  deleteAppFile,
   transcribeAudio,
   synthesizeSpeech,
   supportsAppTools,
@@ -40,7 +41,7 @@ import { checkCostGuard } from '../cost-guard.js';
 import {
   APP_REFUSAL_MESSAGE,
   DOC_MAX_FILES,
-  appUsageToCost,
+  appUsageRecord,
   asrContainerOf,
   checkAsrSize,
   checkAsrAudio,
@@ -60,19 +61,23 @@ const HELP = `用法：
   --no-url   关闭服务端阅读链接（默认开）
   --file     可多次；按扩展名决定 purpose：PDF/Word/PPT/图片 → rich_layout_recognition，
              其余（md/txt/csv/未知扩展名）→ user_data；上传后统一以 document(file) 块拼进最后一条
-             user 消息（图片也走 document 引用，不再生成 image+file）。单文件 ≤100 MiB、
-             请求内合计 ≤32 MiB、最多 20 个；超限在读取/上传前本地失败。
+             user 消息（图片也走 document 引用）。富解析单文件 ≤100 MiB、user_data 原文件
+             ≤32 MiB、最多 20 个；解析文本合计 ≤8 MiB 由服务端校验。超限在读取/上传前本地失败。
   --json     输出 {text, thinking, title, searches, citations, fetches, usage, stopReason}
   --voice    stella|tide，聊天后把正文合成裸 PCM（24kHz 单声道 16-bit 小端）
   --out      PCM 输出路径（默认 ./out.pcm）
-  --asr      只转写（仅 16-bit PCM WAV / Ogg Opus，≤8 MiB、≤120 秒；超限本地失败）
-  --tts      只合成（文本 ≤10000 字符、请求体 ≤64 KiB；超限本地失败）
+  --asr      只转写（仅 16-bit PCM WAV / Ogg Opus，≤8 MiB、≤120 秒；WAV 采样率仅
+             8000/16000/22050/24000/32000/44100/48000 Hz，单/双声道；超限本地失败）
+  --tts      只合成（≤10000 计费字符：汉字 2、其它 1；请求体 ≤64 KiB；超限本地失败）
 
 安全拒答：上游返回拒答（stop_reason=refusal）时，已流出的正文会被撤回——终端只打印固定拒答
 文案、退出码非零、会话不落盘；--json 输出 outcome:"refused" 且不含被撤回的正文。
 
 配置（可选）：config.json 的 appApi 提供默认值（model/search/readUrl/thinking/safetyLevel/title），
 未配置时命令默认 search=false、readUrl=true、thinking=false、safetyLevel=high。
+应用模式端点只由 appApi.baseUrl（默认 https://api.deepseek.com）或 MINGDAO_APP_BASEURL 决定，
+不受全局 baseUrl 影响。上传文件默认在 DeepSeek 服务端保留 1 小时，并在对话结束后删除
+（appApi.cleanupFiles=false 可关闭删除；删除失败会打印含 file_id 的告警）。
 未配置 API Key 时先运行 mingdao init 或 mingdao key set deepseek。`;
 
 /** 需要服务端「版面解析」的文件扩展名（PDF/Word/PPT/图片）——其余走 user_data。 */
@@ -486,6 +491,7 @@ export function createDeltaPrinter(write) {
  * @property {{write: (text: string) => void, print: (text?: string) => void}} [out]
  * @property {any} [streamAppChat]
  * @property {any} [uploadAppFile]
+ * @property {any} [deleteAppFile] 清理上传文件（默认 deepseek-app.js 的 DELETE /files/{id}）
  * @property {any} [transcribeAudio]
  * @property {any} [synthesizeSpeech]
  * @property {(file: string) => any} [readFile] 注入读文件（同步/异步均可；v0.8.2 起默认实现是异步有界读）
@@ -517,6 +523,31 @@ function byteLengthOf(data) {
   if (Number.isFinite(n) && n >= 0) return n;
   const len = Number(data?.length);
   return Number.isFinite(len) && len >= 0 ? len : 0;
+}
+
+/**
+ * 清理本次上传到 DeepSeek Files 的文件（v0.12.6，审计 H-05）。
+ *
+ * 对话成功 / 失败 / 拒答 / 上传中途失败后都要删；删除失败**必须可见**（stderr 一定打印，
+ * 人读模式 stdout 再打一行）且带 `file_id`，供用户手动清理——绝不静默吞掉。
+ * `--json` 时 stdout 保持纯 JSON，告警只走 stderr（console.warn）。
+ * @param {{ids: string[], baseUrl: string, apiKey: string, out: {print: (text?: string) => void}, json: boolean, deleteImpl?: any}} p
+ * @returns {Promise<void>}
+ */
+async function cleanupUploadedFiles({ ids, baseUrl, apiKey, out, json, deleteImpl = deleteAppFile }) {
+  for (const fileId of ids) {
+    /** @type {any} */
+    let r;
+    try {
+      r = await deleteImpl({ baseUrl, apiKey, fileId });
+    } catch (err) {
+      r = { ok: false, error: describeError(err) };
+    }
+    if (r?.ok) continue;
+    const warning = `⚠ 上传文件清理失败（file_id=${fileId}）：${r?.error || '未知原因'}——该文件仍保存在 DeepSeek 服务端，请手动删除或等待其过期。`;
+    console.warn(`[MingDao] ${warning}`);
+    if (!json) out.print(style(warning, C.yellow));
+  }
 }
 
 /**
@@ -562,20 +593,26 @@ export async function handleApp(cmd, args, overrides = {}) {
   const model = modelInfo.model;
   const resolveConfig = overrides.resolveProviderConfig || resolveProviderConfig;
   /** @type {any} */
-  let pc;
+  let appProvider;
   try {
-    pc = resolveConfig(cfg, model) || {};
+    // v0.12.6（审计 H-03）：应用模式端点只由 appApi.baseUrl / MINGDAO_APP_BASEURL / 官方默认根决定；
+    // 全局 cfg.baseUrl（如 openai）不再参与。origin 不在允许列表 → fail-closed、零网络。
+    appProvider = resolveAppProviderConfig(cfg, { model, resolveProviderConfig: resolveConfig });
   } catch (err) {
     fail(out, `解析服务商配置失败：${describeError(err)}`);
     return true;
   }
-  const baseUrl = normalizeAppBaseUrl(pc.baseUrl);
-  const apiKey = String(pc.apiKey || '');
+  if (!appProvider?.ok) {
+    fail(out, String(appProvider?.error || '应用接口端点校验失败（fail-closed，未发送请求）'));
+    return true;
+  }
+  const baseUrl = normalizeAppBaseUrl(appProvider.baseUrl);
+  const apiKey = String(appProvider.apiKey || '');
   if (!apiKey) {
     out.print(style('未找到 API Key：应用全家桶接口需要鉴权（x-api-key / Bearer）。', C.red));
     out.print('  · 运行 mingdao key set deepseek 保存密钥，或');
     out.print('  · 运行 mingdao init 重新配置，或');
-    out.print(`  · 设置环境变量 ${pc.envHint || 'DEEPSEEK_API_KEY'}（或 MINGDAO_API_KEY）。`);
+    out.print(`  · 设置环境变量 ${appProvider.envHint || 'DEEPSEEK_API_KEY'}（或 MINGDAO_API_KEY）。`);
     process.exitCode = 1;
     return true;
   }
@@ -667,9 +704,11 @@ export async function handleApp(cmd, args, overrides = {}) {
    * @param {number} requestStartAt
    */
   const recordCostUsage = (usage, requestStartAt) => {
-    const normalized = appUsageToCost(usage);
+    // v0.12.6（MDH-M-003）：与 Web 共用 appUsageRecord——缺 usage / 空对象 / 部分字段统一
+    // usageUnknown:true（金额未知，不是 0）；完整 usage 仍按原口径计价。
+    const rec = appUsageRecord(usage, requestStartAt);
     try {
-      const written = recordUsageFn(model, normalized || {}, { requestStartAt, ...(normalized ? {} : { usageUnknown: true }) });
+      const written = recordUsageFn(model, rec.usage, rec.perf);
       if (written && written.ok === false) {
         console.warn(`[MingDao] 应用模式用量记账失败（不影响输出）：${written.error || '未知原因'}`);
       }
@@ -808,14 +847,15 @@ export async function handleApp(cmd, args, overrides = {}) {
 
   // 数量预算先于一切文件 IO（DS-21：超过 20 个时连读都不读）。
   if (parsed.files.length > DOC_MAX_FILES) {
-    const docCount = checkDocumentsBudget(parsed.files.map((file) => ({ name: path.basename(file), bytes: 0 })));
+    const docCount = checkDocumentsBudget(parsed.files.map((file) => ({ name: path.basename(file), bytes: 0, purpose: purposeForFile(file) })));
     fail(out, docCount.ok ? `附件数量 ${parsed.files.length} 个超过上限 ${DOC_MAX_FILES} 个。` : docCount.error);
     return true;
   }
 
   /**
    * ① 先只量体积（不读正文/不上传），任何超限都在这里失败——
-   *    「读文件/上传之前」的本地预算（DS-21 数量 / DS-22 单文件 100 MiB / 合计 32 MiB）。
+   *    「读文件/上传之前」的本地预算（DS-21 数量 20 / DS-22 富解析单文件 100 MiB /
+   *    user_data 原文件 32 MiB；**不再**按原始文件合计 32 MiB 设伪闸）。
    * @type {Array<{file: string, bytes: number, data?: any}>}
    */
   const measuredFiles = [];
@@ -828,13 +868,21 @@ export async function handleApp(cmd, args, overrides = {}) {
     }
   }
   const docBudget = checkDocumentsBudget(
-    measuredFiles.map((entry) => ({ name: path.basename(entry.file), bytes: entry.bytes })),
+    measuredFiles.map((entry) => ({ name: path.basename(entry.file), bytes: entry.bytes, purpose: purposeForFile(entry.file) })),
   );
   if (!docBudget.ok) {
     fail(out, docBudget.error);
     return true;
   }
 
+  // v0.12.6（审计 H-05）：本次上传的 file_id 统一在 finally 清理（成功/失败/拒答/中途失败都覆盖）。
+  /** @type {string[]} */
+  const uploadedFileIds = [];
+  const cleanupFiles = () =>
+    appCfg.cleanupFiles === false
+      ? Promise.resolve()
+      : cleanupUploadedFiles({ ids: uploadedFileIds, baseUrl, apiKey, out, json: parsed.json, deleteImpl: overrides.deleteAppFile || deleteAppFile });
+  try {
   /** @type {Array<{type: 'document', fileId: string, name: string}>} */
   const attachments = [];
   for (const entry of measuredFiles) {
@@ -858,6 +906,8 @@ export async function handleApp(cmd, args, overrides = {}) {
         filename,
         purpose,
         mime: MIME_BY_EXT[extOf(entry.file)] || 'application/octet-stream',
+        // v0.12.6（审计 H-05）：默认 1 小时过期（appApi.fileExpiresSeconds 可配，非法值归一为 3600）。
+        expiresAfterSeconds: appCfg.fileExpiresSeconds,
       });
     } catch (err) {
       fail(out, `文件上传失败（${entry.file}）：${describeError(err)}`);
@@ -868,6 +918,7 @@ export async function handleApp(cmd, args, overrides = {}) {
       return true;
     }
     attachments.push({ type: blockTypeForFile(entry.file), fileId: String(r.fileId), name: filename });
+    uploadedFileIds.push(String(r.fileId));
     if (!parsed.json) {
       out.print(style(`📎 已上传 ${filename}（purpose=${purpose}，file_id=${r.fileId}）`, C.dim));
     }
@@ -996,4 +1047,7 @@ export async function handleApp(cmd, args, overrides = {}) {
   }
   process.exitCode = 0;
   return true;
+  } finally {
+    await cleanupFiles();
+  }
 }
