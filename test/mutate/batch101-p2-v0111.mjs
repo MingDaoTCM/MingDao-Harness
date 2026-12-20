@@ -21,6 +21,10 @@ import { probeSymlinkSupport } from '../_link-support.js';
 
 const M = makeMutator();
 const SYMLINK_OK = probeSymlinkSupport();
+// v0.12.6（M-11 基线判定）：⑤⑦ 的对照套件 test/sync-registration-hardening.js 在 CI **只挂 Linux 腿**
+// （v0.6.30 起；Windows 未验证），Windows 腿实测**未变异基线 exit=1** → 新判定会记为 baseline-red。
+// 该套件在 Windows 上没有可信基线，⑤⑦ 显式 skipWhen（记 skipped，不算抓到）；Linux ×3 + macOS 仍必须抓到。
+const SYNCREG_BASELINE_OK = process.platform !== 'win32';
 const READPATH = () => M.suite('test/session-read-path.js');
 const REPAIR = () => M.suite('test/session-repair.js');
 const SYNCREG = () => M.suite('test/sync-registration-hardening.js');
@@ -107,7 +111,7 @@ M.mutate({
 // ⑤ sync-server 引导码写盘退回旧形态：existsSync → unlink（失败只 warn）→ writeFileSync。
 M.mutate({
   name: '⑤ 引导码写盘退回 writeFileSync（跟随符号链接 / unlink EPERM 后继续写穿）',
-  skipWhen: () => !SYMLINK_OK,
+  skipWhen: () => !SYMLINK_OK || !SYNCREG_BASELINE_OK,
   file: 'src/sync-server.js',
   from: [
     '  const claimed = claimBootstrapPath(file);',
@@ -169,7 +173,7 @@ mutateUnlessPosixPerm({
 // ⑦ 读取侧不 O_NOFOLLOW：预置符号链接（目标为形状合法的假码）会被跟随读取。
 M.mutate({
   name: '⑦ 引导码读取侧不拒绝符号链接（O_NOFOLLOW 失效）',
-  skipWhen: () => !SYMLINK_OK,
+  skipWhen: () => !SYMLINK_OK || !SYNCREG_BASELINE_OK,
   file: 'src/sync.js',
   from: '    const noFollow = Number(fs.constants && fs.constants.O_NOFOLLOW) || 0;',
   to: '    const noFollow = 0; // 变异：不拒绝符号链接（跟随读取）',

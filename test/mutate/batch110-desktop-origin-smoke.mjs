@@ -184,6 +184,10 @@ M.mutate({
 // ⑮ 可信根清单读不到时 fail-open → 把盘根当成可信根
 M.mutate({
   name: '⑮ gate：readTrustedRoots 抛错时 catch 改成信任盘根（读不到清单即 fail-open）',
+  // v0.12.6（M-11 Windows 腿实测）：本变异"信盘根"取的是 `process.cwd()` 的盘根，而 GitHub Windows
+  // runner 的 cwd 在 D:\、os.tmpdir() 在 C:\ → 变异后 D:\ 仍不覆盖 C:\ 下的可信测试目录，
+  // trustedRootOf 照常拒 → 测试仍绿（该变异在 Windows 上不可观测）。POSIX 上 cwd 盘根即 `/`，必须抓到。
+  skipWhen: () => process.platform === 'win32',
   file: 'desktop/file-actions.js',
   from: "      } catch {\n        roots = []; // 读不到可信根 → 清单为空 → 一律拒（fail-closed）\n      }",
   to: "      } catch {\n        roots = [path.parse(process.cwd()).root]; // 变异：读不到清单就信盘根\n      }",
