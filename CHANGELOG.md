@@ -11,6 +11,60 @@
 > tarball 与 tag 树的 sha256，已写入 RELEASE-CHECKLIST），并在下一个版本重新发布修正后的包。
 > 桌面版 / GitHub Release / feed / 镜像的 0.9.0 **没有**此问题。**已在 v0.9.1 修正 npm 包。**
 
+## v0.12.6（2026-12-20）— v0.12.5 三份第三方审计 P0/P1 修复批（安全 / 应用模式 / 发布门禁）
+
+> **patch，安全与正确性修复批次**。依据 `v0.12.5审计/`：3 份报告（877 + 709 + 572 行）+ 缺陷跟踪表 21 行 +
+> P0-P1 修复任务清单 300 行。逐项分诊见 **`docs/AUDIT-v0.12.5-TRIAGE.md`**。
+>
+> **严重（S-01，仅报告1指出）**
+> - **`POST /api/session` delete/rename 路径穿越**：`path.basename(body.file)` 后拼接 → `file:".."` 可递归删除整个
+>   `MINGDAO_HOME`（含凭据/账本/配置），`file:"."` 删整个 `sessions/`。修：delete/rename 统一 `resolveSessionFile`
+>   （只收 `.jsonl` 普通文件、realpath 在 sessions 内）+ 删除二次围栏（禁目录/`.undo`）+ `deleteSessionFamily` 纵深防御。
+>
+> **桌面信任边界 / Windows**
+> - **H-01/M-04**：Electron `will-navigate` 的 `startsWith` 前缀绕过（`http://127.0.0.1:PORT@evil.example/`）；IPC 不验
+>   发送方且信任渲染层 `root`。修：`new URL().origin` 精确比较 + `will-redirect` + IPC sender/frame/origin 统一校验
+>   + 主进程自持可信 roots（`collectTrustedRoots`）；`pickDirectory` 也验发送方。
+> - **H-04/MDH-M-006**：Windows 默认 Node 路径（含空格）下 smoke 必红 → `mingdao update` 必回滚。
+>   v0.11.1 只修了 1 处，同块里 `closeStdinCmd` / `hooks2` / `hooks3` 仍是裸 `${process.execPath}` → 全改 `JSON.stringify`，
+>   并加含空格/`&`/非 ASCII 路径的引号回归断言。
+>
+> **应用模式凭据 / 协议**
+> - **H-03**：应用模式回落 `deepseek-flash` 但端点仍用全局 `cfg.baseUrl` → DeepSeek Key 被发往他处。
+>   修：`appApi.baseUrl`（默认官方根，**不受全局 baseUrl 影响**）+ origin 允许列表 fail-closed（CLI/Web 同源）。
+> - **H-02**：Web 自定义模型可指定任意 `envKey` 外泄宿主环境变量 + 回退 `getStoredKey('custom')`。修：Web API 拒 `envKey`、
+>   移除 custom 回退、`testCustom` 剥离。
+> - **H-05**：上传文件默认永久保存在 DeepSeek 服务端。修：`expires_after`（默认 3600s，可配）+ `deleteAppFile` +
+>   成功/失败 finally 清理 + 删除失败可见告警（含 file_id）。
+> - **H-02（完整审计）**：文件预算把「原文件合计 32MiB」当协议限制。修：删伪闸；100MiB 单文件 / 20 个 / user_data 32MiB；
+>   「解析文本合计 8MiB 由服务端校验」写进文档。
+> - **M-03**：TTS 中文应计 **2** 个计费字符；ASR 采样率白名单（8k/16k/22.05k/24k/32k/44.1k/48k）+ 声道 1–2。
+> - **M-01**：配置保存失败仍污染内存/Key/autostart。修：draft → persist → commit。
+> - **MDH-M-001**：`appApi.enabled` 双闸门 OR 语义（配置关也可能进应用端点）。修：单一 `resolveAppGate` 硬总闸
+>   `body.appMode && appModeEnabled(cfg)`；被拒发 error 帧 + 可理解原因；**保留**「不支持 runModel → 回落 flash（banner）」。
+> - **MDH-M-002 / 报告3 H-04**：应用历史 rawBlocks 渲染成 `[object Object]`、检索忽略数组。修：共享 `app-projection.js`
+>   `projectAppContent`（渲染/索引/预览同一投影），保留 rawBlocks 回放。
+> - **MDH-M-003**：Web 缺失 usage 直接零落账（CLI 会写 usageUnknown）。修：共用 `appUsageRecord`，缺/空/部分 → `usageUnknown:true`、`cost:null`。
+> - **MDH-L-006**：激活态 `--tint-brand` 未定义。修：深浅主题补齐 + 文字/图标 + `aria-pressed`；顺手修 `--faint`。
+>
+> **持久化 / 同步**
+> - **M-02**：分享 create/revoke 无写锁 → 进 `withWriteLock` 锁内重读。
+> - **M-06**：Windows 锁竞争 `ENOENT` 瞬态 → 2s 有界重试 + 每次重试前 `mkdirSync` 父目录。
+> - **MDH-M-008**：非回环 + 无 TLS 的同步服务默认仅警告。修：默认拒绝启动（非零退出）；`SYNC_ALLOW_INSECURE=1` 显式例外 +
+>   周期风险日志；回环默认可用；证书/私钥缺一仍 fail-closed。
+>
+> **发布工程 / 依赖 / 变异**
+> - **H-06**：`postversion` `git commit --no-verify || true` → 去掉两者，失败非零退出。
+> - **H-01 / MDH-H-002-A**：桌面依赖 21 项公告 → `npm audit fix` 至 18（critical 1、high 9）；生产依赖 0；
+>   双口径审计门禁 + 例外清单（带到期日）+ SBOM。**Electron 31→45 大版本升级留 v0.13.0（H-002-B）**。
+> - **M-11**：变异判定「非零且含关键词」→ 基线绿 + 非零即抓到（关键词或其它断言）；平台跳过单列 `skipped` 不计通过；
+>   `currentPlatform` 夹具改相反 UA。
+> - **MDH-L-004**：发布状态机（候选/已发布/已验证）+ 验证记录；`verify-release` 成功自动升「已验证」；0.12.5 回填。
+> - **文档**：SECURITY 支持版本/默认签名策略、ARCHITECTURE 模块数、README 价率、CONFIG(.en) 补 `appApi` 全字段。
+>
+> **门禁**：`run-all` **89 套**（74 + 15 新）；变异 **1128 条**（1036 + 92）；typecheck/strict 0；preflight/doc-lint/smoke ✓。
+> **未做（v0.13.0，见分诊台账 §2）**：子代理事件侧车、生成中切会话写错会话、只读子代理 fetch、schedule auto、
+> Web 应用模式附件、cost Breakdown 完整版、CLI 长生成缓冲、结构拆分、Electron 大版本、真实上游/桌面验收。
 ## v0.12.5（2026-12-13）— 发布链修复：OSS 签名串用原始 key（含空格产物名 403）
 
 > **patch**。v0.12.4 新增的 publish 直传 OSS 在真机发布时 **8/12 成功、4 个 403**

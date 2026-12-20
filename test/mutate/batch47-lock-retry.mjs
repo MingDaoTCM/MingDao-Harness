@@ -16,8 +16,8 @@ const SEC = () => M.section('156');
 M.mutate({
   name: '① 锁获取把 EACCES 当致命（不重试，直接失败）',
   file: 'src/atomic-write.js',
-  from: "    if (code === 'EEXIST' || isTransientDenyCode(code)) return { ok: false, code, error: err };",
-  to: "    if (code === 'EEXIST') return { ok: false, code, error: err };",
+  from: "    if (code === 'EEXIST' || code === 'ENOENT' || isTransientDenyCode(code)) return { ok: false, code, error: err };",
+  to: "    if (code === 'EEXIST' || code === 'ENOENT') return { ok: false, code, error: err };",
   expect: ['锁获取遇 EACCES 必须视为争用重试'],
   run: SEC,
 });

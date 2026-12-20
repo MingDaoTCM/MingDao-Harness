@@ -33,8 +33,8 @@ M.mutate({
 M.mutate({
   name: '② 应用模式 usage=null 不记账（账本空白、护栏无信号）',
   file: 'src/commands/app.js',
-  from: '    const normalized = appUsageToCost(usage);\n    try {\n      const written = recordUsageFn(model, normalized || {}, { requestStartAt, ...(normalized ? {} : { usageUnknown: true }) });',
-  to: '    const normalized = appUsageToCost(usage);\n    if (!normalized) return; // 变异：用量缺失直接不记账\n    try {\n      const written = recordUsageFn(model, normalized, { requestStartAt });',
+  from: '    const rec = appUsageRecord(usage, requestStartAt);\n    try {\n      const written = recordUsageFn(model, rec.usage, rec.perf);',
+  to: '    const rec = appUsageRecord(usage, requestStartAt);\n    if (usage == null) return; // 变异：用量缺失直接不记账\n    try {\n      const written = recordUsageFn(model, rec.usage, rec.perf);',
   expect: ['usage 缺失'],
   run: HARDENING,
 });

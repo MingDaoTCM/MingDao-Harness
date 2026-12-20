@@ -49,8 +49,8 @@ M.mutate({
 M.mutate({
   name: '④ purpose 排到 file 之后（官方 400）',
   file: F,
-  from: "  form.append('purpose', purpose);\n  const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;\n  const blob = new Blob([/** @type {any} */ (bytes)], { type: mime });\n  form.append('file', blob, filename);",
-  to: "  const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;\n  const blob = new Blob([/** @type {any} */ (bytes)], { type: mime });\n  form.append('file', blob, filename);\n  form.append('purpose', purpose); // 变异：purpose 排到 file 之后",
+  from: "  form.append('purpose', purpose);\n  // 过期字段先于 file 追加（与 purpose 同序），字段名按官方 Files API：expires_after[anchor] / [seconds]。\n  const expiresSeconds = normalizeAppFileExpiresSeconds(expiresAfterSeconds);\n  if (expiresSeconds > 0) {\n    form.append('expires_after[anchor]', 'created_at');\n    form.append('expires_after[seconds]', String(expiresSeconds));\n  }\n  const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;\n  const blob = new Blob([/** @type {any} */ (bytes)], { type: mime });\n  form.append('file', blob, filename);",
+  to: "  const expiresSeconds = normalizeAppFileExpiresSeconds(expiresAfterSeconds);\n  if (expiresSeconds > 0) {\n    form.append('expires_after[anchor]', 'created_at');\n    form.append('expires_after[seconds]', String(expiresSeconds));\n  }\n  const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;\n  const blob = new Blob([/** @type {any} */ (bytes)], { type: mime });\n  form.append('file', blob, filename);\n  form.append('purpose', purpose); // 变异：purpose 排到 file 之后",
   expect: ['purpose 必须排在 file 之前'],
   run: APP,
 });
