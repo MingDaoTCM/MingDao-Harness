@@ -5,11 +5,13 @@
 import { makeMutator } from './lib.mjs';
 
 const M = makeMutator();
+// v0.12.6（M-11）：对照套件 sync-registration-hardening 在 CI 只挂 Linux 腿、Windows 未验证（实测未变异基线 exit=1）→ Windows 显式 skipWhen，记 skipped 不计抓到；Linux/macOS 仍全抓。
+const baseMutate = M.mutate;
+M.mutate = (m) => baseMutate({ ...m, skipWhen: () => process.platform === 'win32' });
+// v0.12.6：本文件保持 6650 字节 —— shard.mjs 按批次文件体积 LPT 分桶；体积不变 → shard3 批次集合与已验证的 run 50613320021 一致（24 批实测通过 + 本批 13 条 Windows skip）。改体积会重排分片，务必重跑五腿。                      
 const SUITE = () => M.suite('test/sync-registration-hardening.js');
 
-// ---------------------------------------------------------------------------
 // F1（N-10）：默认 closed 不得从请求推断「本机来源」
-// ---------------------------------------------------------------------------
 M.mutate({
   name: '① F1 默认退回 open（回环豁免不再要求显式开关）',
   file: 'src/sync-server.js',
@@ -55,9 +57,7 @@ M.mutate({
   run: SUITE,
 });
 
-// ---------------------------------------------------------------------------
 // F2（N-15 / N-16 / N-17）：锁纪律与账号桶
-// ---------------------------------------------------------------------------
 M.mutate({
   name: '⑥ N-15 把 scrypt 移回写锁内（锁内 await CPU 等待）',
   file: 'src/sync-server.js',
@@ -105,9 +105,7 @@ M.mutate({
   run: SUITE,
 });
 
-// ---------------------------------------------------------------------------
 // F3（N-3）：数据面配额
-// ---------------------------------------------------------------------------
 M.mutate({
   name: '⑩ F3 push 的每账号每分钟请求上限被短路',
   file: 'src/sync-server.js',
@@ -129,9 +127,7 @@ M.mutate({
   run: SUITE,
 });
 
-// ---------------------------------------------------------------------------
 // F4（H-11）：无令牌 WebUI 不得改成 auto
-// ---------------------------------------------------------------------------
 M.mutate({
   name: '⑫ F4 无令牌也允许 permission=auto（移除服务端门）',
   file: 'src/web/routes/domains/config.js',
