@@ -1,6 +1,6 @@
 # MingDao Harness v0.12.6 发布说明
 
-> 状态：**已发布**（tag `v0.12.6`）
+> 状态：**已验证**（tag `v0.12.6`）
 > 主题：**v0.12.5 三份第三方审计的 P0/P1 修复批**（安全 / 应用模式 / 持久化 / 发布门禁）
 > 性质：**patch，安全与正确性**
 > 依据：`v0.12.5审计/`（3 份报告 + 缺陷跟踪表 21 行 + P0-P1 任务清单 300 行）；分诊见 `docs/AUDIT-v0.12.5-TRIAGE.md`
@@ -91,3 +91,4 @@ CLI 长生成缓冲（MDH-M-004）· `agent.js`/`app.js` 结构拆分（M-08）�
 ## 状态记录
 
 - 2026-12-20T11:43:26.836Z | 状态：已发布 | commit：a50f3eab3407b224dc6f2f86e9d0d43df6c7fe4a | runner：local/darwin/node24 | by：agent-60 | note：v0.12.6 版本 bump 提交 a50f3ea；tag v0.12.6 随此树打
+- 2026-12-20T12:22:37.084Z | 状态：已验证 | commit：1d36d2db3102575a680b5654d09af3a50e9230a8 | runner：local/darwin/node24 | by：verify-release | note：verify-release：四平台/feed/npm 一致性校验通过
