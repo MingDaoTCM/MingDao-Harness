@@ -1137,6 +1137,34 @@ jobs:
             echo "::error title=desktop-file-actions 失败（${{ runner.os }} / node ${{ matrix.node }})::$msg"
           fi
           exit $code
+      # ── v0.12.6（v0.12.5 三份审计 P0/P1 修复批）：补齐 run-all 里 15 个新套件 ──
+      # 为什么：这 15 套此前只登记进了 `test/run-all.mjs`（本地/发版口径），而 ci.yml 是**逐套显式**
+      # 列出的——不接线 = 五腿 CI 对它们零约束力。v0.11.0（7 套）/ v0.11.1（3 套）/ v0.12.0（5 套）
+      # 都因同一个缺口被审计点过，所以这次同样在进 run-all 的同时接进 CI。
+      # 只挂 Linux 腿：这 15 套在 Windows 上尚未实测，先不引入未知红；tag 树 Desktop test job 的
+      # `node test/run-all.mjs`（Node22 ubuntu）已全量覆盖这 15 套。用循环逐个跑，任一失败以
+      # `::error` 注解点名套件（含断言原文）并 exit 非 0。
+      - name: v0.12.6 审计修复批 15 套件（会话围栏 / 应用模式安全 / 桌面 IPC / 发布门禁）
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set +e
+          suites="session-delete-fence sync-share-lock lock-enoent-retry sync-tls-fence app-endpoint-binding app-security-lifecycle app-gate app-projection app-usage app-ui-tokens desktop-origin-ipc release-scripts dependency-audit release-state mutate-judge"
+          fail=0
+          for s in $suites; do
+            node "test/$s.js" > "/tmp/v0126-$s.out" 2>&1
+            code=$?
+            if [ $code -ne 0 ]; then
+              fail=1
+              tail -40 "/tmp/v0126-$s.out"
+              msg=$(grep -A6 -m1 -E 'AssertionError|Error:|✗' "/tmp/v0126-$s.out" | tr '\n' ' ' | tr -s ' ' | cut -c1-700)
+              [ -n "$msg" ] || msg=$(tail -c 500 "/tmp/v0126-$s.out" | tr '\n' ' ')
+              echo "::error title=$s 失败（${{ runner.os }} / node ${{ matrix.node }}）::$msg"
+            else
+              echo "✓ $s"
+            fi
+          done
+          exit $fail
       - name: 文档守卫（链接 / 命令表 / kind / 模型 id / 架构覆盖 / API 表 / 变异总数）
         # v0.6.8（文档审计 §7.7）：把"文档与代码不一致"变成 CI 红——此前全靠人肉复查，
         # 结果 ARCHITECTURE 停在 v0.1.x、PACK-API 列了未实现的 kind、README 的 CI 矩阵与模型 id 过时。
