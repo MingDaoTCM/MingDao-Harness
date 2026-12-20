@@ -35,8 +35,8 @@ import { MODELS, modelPreset, PROVIDERS } from '../models.js';
 import { routeTask, routingConfig } from '../routing.js';
 import { buildUserContent } from './attachments.js';
 // v0.8.1：应用模式（联网搜索 / 深度思考 / 阅读链接）——纯映射/裁剪 + 服务端编排各一模块。
-import { appModeEnabled, shouldRunAppMode } from './app-mode.js';
-import { supportsAppTools } from '../deepseek-app.js';
+// v0.12.6（MDH-M-001）：状态接口与 chat 入口共用 resolveAppGate 单一闸门（硬总开关语义）。
+import { resolveAppGate } from './app-mode.js';
 import { runAppModeChat } from './app-mode-run.js';
 // v0.11.0 §9：断连监听 / await 边界检查 / 会话 claim 生命周期收进独立模块（行数回收，行为不变）。
 import { attachClientDisconnect, createSessionClaim } from './chat-lifecycle.js';
@@ -1070,8 +1070,8 @@ export async function runWebServer({ host = '127.0.0.1', port = 3820, authToken,
       }
     }
 
-    // v0.8.1：应用模式（联网搜索 / 深度思考 / 阅读链接）——独立路径，实现见 web/app-mode-run.js。
-    if (shouldRunAppMode(body, cfg, runModel)) return await runAppModeChat({ cfg, body, session, built, userMessage, home, taskId, send, srvlog, entry, res, fs, path, withSessionLock, appendMessages, renameSessionFile, moveSessionWorkspace, claimSessionKey: sessionClaim.claim, chatFailure, finishChat });
+    // v0.8.1：应用模式（联网搜索 / 深度思考 / 阅读链接）——独立路径；v0.12.6（MDH-M-001）唯一闸门 resolveAppGate：显式开启但总开关关闭 → 明确失败（不静默走 Agent）。
+    { const appGate = resolveAppGate(cfg, body, runModel); if (appGate.run) return await runAppModeChat({ cfg, body, session, built, userMessage, home, taskId, send, srvlog, entry, res, fs, path, withSessionLock, appendMessages, renameSessionFile, moveSessionWorkspace, claimSessionKey: sessionClaim.claim, chatFailure, finishChat }); if (appGate.requested) { srvlog(`chat 应用模式闸门拒绝 ${taskId} ${appGate.code}`); finishChat(chatFailure(appGate.reason, '')); return; } }
     const systemPrompt = buildSystemPrompt({ workingDir: taskDir, withJournal: body.withJournal === true, projectMemory: projectMemorySnapshot, presetBlock });
     let messages =
       session.messages?.length && session.messages[0]?.role === 'system'
@@ -1427,7 +1427,7 @@ export async function runWebServer({ host = '127.0.0.1', port = 3820, authToken,
               const body = JSON.parse(String(chunk));
               if (body && body.ok === true && Array.isArray(body.permissions)) {
                 body.permissionSource = statePermissionSource();
-                body.defaults = SETTING_DEFAULTS; body.appMode = appModeEnabled(cfg) || supportsAppTools(String(cfg?.model || '')); // v0.8.1：flash 家族模型即显示开关（UI 开关本身是显式同意；appApi.enabled 只决定默认预开启）
+                body.defaults = SETTING_DEFAULTS; { const gate = resolveAppGate(cfg, null, cfg?.model); body.appMode = gate.enabled; body.appModeGate = gate; } // v0.12.6（MDH-M-001）：appMode = 配置硬开关（不再 OR flash 模型）；appModeGate 给 UI 披露原因/实际模型/接收方
                 chunk = JSON.stringify(body);
               }
             }

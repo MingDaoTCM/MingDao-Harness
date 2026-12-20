@@ -302,10 +302,14 @@ const sleep = (/** @type {number} */ ms) => new Promise((r) => setTimeout(r, ms)
   };
 
   try {
-    // —— ④-0 /api/state 暴露 appMode（前端据此决定开关可见性） ——
+    // —— ④-0 /api/state 暴露 appMode（硬总开关）+ appModeGate（v0.12.6：详情/实际模型/接收方） ——
     const st = await (await fetch(base + '/api/state')).json();
     eq(st.appMode, true, '/api/state 必须透出 appMode（cfg.appApi.enabled=true 时前端才显示开关）');
-    ok('服务端：/api/state 透出 appMode 开关可见性');
+    eq(st.appModeGate && st.appModeGate.enabled, true, 'appModeGate.enabled 必须与配置硬开关一致');
+    eq(st.appModeGate && st.appModeGate.appModel, 'deepseek-flash', 'appModeGate 必须给出实际模型（resolveAppModel）');
+    eq(st.appModeGate && st.appModeGate.modelSupported, true, 'appModeGate.modelSupported 断言解析后的 appModel 支持应用工具');
+    eq(st.appModeGate && st.appModeGate.recipient, 'DeepSeek 应用接口', 'appModeGate 必须给出数据接收方（UI 披露）');
+    ok('服务端：/api/state 透出 appMode 硬开关 + appModeGate（实际模型/接收方）');
 
     // —— ④-1 无 Key：明确文案，不发半截正文 ——
     const noKey = await chat({ message: '无 Key 的应用模式', appMode: true });
@@ -422,13 +426,19 @@ const sleep = (/** @type {number} */ ms) => new Promise((r) => setTimeout(r, ms)
   assert.ok(/payload\.search=true/.test(appSrc) && /payload\.think=/.test(appSrc), 'send() 开启态必须带 search/think');
   assert.ok(/ev\.type==='appSearch'/.test(appSrc) && /ev\.type==='appFetch'/.test(appSrc) && /ev\.type==='appCitation'/.test(appSrc), '前端必须渲染 appSearch/appFetch/appCitation');
   assert.ok(/参考：/.test(appSrc), '引用必须汇总成「参考：…」（最多 5 条）');
-  // v0.8.1：闸门 = 配置开启 **或** 显式 UI 开关（与 CLI `mingdao app` 同口径），且模型必须是 flash 家族。
-  assert.ok(/shouldRunAppMode\(body, cfg, runModel\)/.test(serverSrc), '服务端必须用 shouldRunAppMode 单点判据触发应用模式');
+  // v0.12.6（MDH-M-001）：硬总闸 = 本轮显式开启 && 配置总开关。旧契约 `enabled || supportsAppTools(model)`
+  // 为什么错：配置关闭时只要模型是 flash 仍能进入应用端点，与「配置关闭即不发往应用端点」矛盾
+  // （直接 API 请求可绕过总开关）。模型能力只断言「解析后的 appModel 受支持」——不支持的配置
+  // 模型仍由 resolveAppModel 回落 flash 并给可见 banner（v0.11.1 M-9），不能在这里拒绝。
+  assert.ok(/resolveAppGate\(cfg, body, runModel\)/.test(serverSrc), '服务端必须用 resolveAppGate 单点判据触发应用模式');
   const gateSrc = fs.readFileSync(path.join(srcDir, 'web', 'app-mode.js'), 'utf8');
-  assert.ok(/body\.appMode !== true\) return false/.test(gateSrc), 'shouldRunAppMode：非显式开关一律 false');
-  assert.ok(/appModeEnabled\(cfg\) \|\| supportsAppTools\(/.test(gateSrc), 'shouldRunAppMode：配置开启 或 flash 家族模型');
+  assert.ok(/body && body\.appMode === true/.test(gateSrc), 'resolveAppGate：非显式开关一律 false');
+  assert.ok(/if \(!enabled\) \{\s*\n\s*code = 'config-disabled'/.test(gateSrc), 'resolveAppGate：配置关是硬总闸，必须给出 config-disabled 原因');
+  assert.ok(!/appModeEnabled\(cfg\)\s*\|\|\s*supportsAppTools\(/.test(gateSrc), 'OR 语义必须删除：flash 模型不得绕过配置总开关');
+  assert.ok(/resolveAppGate\(cfg, null, cfg\?\.model\)/.test(serverSrc), '状态接口必须与 chat 入口共用同一 resolveAppGate');
+  assert.ok(/appModeGate/.test(serverSrc), '状态接口必须透出 appModeGate 详情（原因/实际模型/接收方）');
   assert.ok(/const agent = createAgent\(/.test(serverSrc), '应用模式分支不得删除 Agent 路径');
-  ok('接线绊线：按钮 / 请求字段 / 三帧渲染 / 服务端双闸门 / Agent 路径仍在');
+  ok('接线绊线：按钮 / 请求字段 / 三帧渲染 / resolveAppGate 硬总闸（无 OR）/ 状态接口共用 / Agent 路径仍在');
 }
 
 // 清理临时 home（Windows 上偶发 EBUSY——尽力而为，失败不影响结论）

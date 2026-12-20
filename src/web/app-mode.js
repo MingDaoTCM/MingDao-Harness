@@ -175,20 +175,67 @@ export function appModeEnabled(cfg) {
 }
 
 /**
- * 是否走应用模式（服务端闸门）。判据集中在这里，`server.js` 只需一行调用——
- * 也让 `handleChat`/`runWebServer` 的函数行数不因这条分支而上涨（结构守卫只许降不许升）。
+ * 应用模式统一闸门（v0.12.6，MDH-M-001）。`/api/state` 与 `/api/chat` 必须共用本函数。
  *
- * v0.8.1 口径：`cfg.appApi.enabled` 是「默认预开启」；UI 开关（`body.appMode===true`）是**显式同意**，
- * 与 CLI `mingdao app` 一致（那条命令也不看这个开关）。仍要求模型是 flash 家族——
- * 服务端工具（`deepseek_web_search`/`deepseek_read_url`）在别的模型上会 400。
+ * **硬总开关**：只有「本轮显式开启（`body.appMode === true`）且配置总开关开启
+ * （`appApi.enabled === true`）」才进入应用端点。v0.8.1 的 `enabled || supportsAppTools(model)`
+ * OR 语义已删除——它让「配置关闭」被 flash 模型绕过，与 README/配置说明「不开不发往应用端点」
+ * 相矛盾（旧契约为什么错：把“默认预开启”与“硬总开关”混成了一句 OR，用户关掉总开关后
+ * 直接 API 请求仍可进入应用端点）。
+ *
+ * 模型能力不在这里拒绝：进入后由 `appModelInfoOf(cfg)`（即 `resolveAppModel`）统一解析实际
+ * 使用的模型，配了不支持的模型时**回落 deepseek-flash 并给出可见 banner**（v0.11.1 M-9）。
+ * 这里只对解析后的 appModel 做能力断言（flash 恒支持）；`runModel` 只用于披露，不参与放行。
+ *
+ * @param {any} cfg
+ * @param {any} body 聊天请求体；状态接口传 null/undefined（只取配置事实，不表示“本轮开启”）
+ * @param {string} [runModel] 本轮 Agent 视角选中的模型（仅用于披露/诊断，不参与放行判定）
+ * @returns {{requested: boolean, enabled: boolean, modelSupported: boolean, runModelSupported: boolean,
+ *   appModel: string, configured: string, fellBack: boolean, recipient: string,
+ *   run: boolean, code: 'ok'|'not-requested'|'config-disabled'|'model-unsupported', reason: string}}
+ */
+export function resolveAppGate(cfg, body, runModel) {
+  const requested = Boolean(body && body.appMode === true);
+  const enabled = appModeEnabled(cfg);
+  const info = appModelInfoOf(cfg);
+  const appModel = info.model;
+  // 对“实际会发出去的模型”做能力断言（resolveAppModel 已保证回落后的值受支持）。
+  const modelSupported = supportsAppTools(String(appModel || ''));
+  const runModelSupported = supportsAppTools(String(runModel ?? cfg?.model ?? ''));
+  const explicitBase = typeof cfg?.appApi?.baseUrl === 'string' ? cfg.appApi.baseUrl.trim() : '';
+  // 数据接收方（UI 披露用）：默认官方应用接口；配置了非 DeepSeek 端点时如实显示自定义端点。
+  const recipient = explicitBase && !/(^|\/\/)([^/]*\.)?api\.deepseek\.com(\/|$)/i.test(explicitBase)
+    ? `自定义端点 ${explicitBase}`
+    : 'DeepSeek 应用接口';
+  /** @type {'ok'|'not-requested'|'config-disabled'|'model-unsupported'} */
+  let code = 'ok';
+  let reason = '';
+  // 先判硬总开关：状态接口即使 requested=false 也要拿到「为什么没开」的可读原因。
+  if (!enabled) {
+    code = 'config-disabled';
+    reason = '应用模式未开启：配置总开关 appApi.enabled 未设为 true（硬总开关）。请在 config.json 里把 appApi.enabled 设为 true 后重试，或关闭本轮「应用模式」开关；本轮未调用应用接口，也没有回退到 Agent。';
+  } else if (!requested) code = 'not-requested';
+  else if (!modelSupported) {
+    // 防御分支：appModelInfoOf 已把不支持的模型回落为 deepseek-flash，正常不会走到这里。
+    code = 'model-unsupported';
+    reason = `解析后的应用模型 ${appModel || '（空）'} 不支持应用工具（仅 deepseek-flash）；本轮未调用应用接口。`;
+  }
+  return {
+    requested, enabled, modelSupported, runModelSupported, appModel,
+    configured: info.configured, fellBack: info.fellBack, recipient,
+    run: code === 'ok', code, reason,
+  };
+}
+
+/**
+ * 兼容旧调用名：等价于 `resolveAppGate(cfg, body, model).run`（v0.8.1 的 OR 语义已删除）。
  * @param {any} body
  * @param {any} cfg
  * @param {string} model
  * @returns {boolean}
  */
 export function shouldRunAppMode(body, cfg, model) {
-  if (!body || body.appMode !== true) return false;
-  return appModeEnabled(cfg) || supportsAppTools(String(model || ''));
+  return resolveAppGate(cfg, body, model).run;
 }
 
 /**

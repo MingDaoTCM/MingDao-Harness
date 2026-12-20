@@ -1,4 +1,7 @@
 // 纯前端工具（零状态，仅依赖 DOM/标准 API）：选择器、转义、Markdown 渲染、格式化。
+// v0.12.6（MDH-M-002）：应用模式历史协议块投影的 HTML 渲染（投影纯函数在 app-projection.js；
+// 那里不依赖本文件，避免把被 tsconfig exclude 的 util.js 拉进 Node 端类型检查）。
+import { projectAppContent } from './app-projection.js';
 // 从 app.js 拆分（v0.2.8 C2）：这些函数被消息渲染/轨迹/设置等多处复用，独立成模块便于维护与测试。
 
 export const $ = (s) => document.querySelector(s);
@@ -211,7 +214,7 @@ export function textBody(text, preview = 1500) {
     return box;
   }
   return expandableBody(
-    esc(t.slice(0, preview)) + '<div style="color:var(--faint)">…（共 ' + t.length + ' 字，点下方「展开全文」查看完整内容）</div>',
+    esc(t.slice(0, preview)) + '<div style="color:var(--fg-2)">…（共 ' + t.length + ' 字，点下方「展开全文」查看完整内容）</div>',
     '<pre style="white-space:pre-wrap;word-break:break-word">' + esc(t) + '</pre>'
   );
 }
@@ -238,4 +241,60 @@ export function fmtTok(n) {
 export function fmtT(n) {
   n = Number(n || 0);
   return n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n);
+}
+
+/**
+ * 应用模式历史 assistant 消息的安全 HTML（v0.12.6 MDH-M-002；仅用于非字符串 content——
+ * 字符串旧路径仍由 app.js 直接 `renderMarkdown`）。卡片沿用既有 `.reasoning` / `.msg-sys`
+ * 样式，不新增 UI 块。
+ *
+ * 转义边界：正文经 `renderMarkdown`（内部逐行 `esc`），其余文字全部 `esc`——未知块类型、
+ * 搜索标题、URL、引用等来自外部协议/上游的字段一律当不可信文本处理。
+ * @param {any} content
+ * @returns {string}
+ */
+export function appHistoryHtml(content) {
+  const p = projectAppContent(content);
+  /** @type {string[]} */
+  const html = [];
+  const think = p.thinking.filter(Boolean);
+  if (think.length) {
+    html.push(
+      '<details class="reasoning"><summary><span class="r-chev" aria-hidden="true">▸</span><span>思考过程</span></summary>' +
+        '<div class="body">' +
+        esc(think.join('\n\n')) +
+        '</div></details>'
+    );
+  }
+  for (const s of p.searches) {
+    const q = s.queries.length ? s.queries.join('、') : '（无关键词）';
+    if (s.error) {
+      html.push('<div class="msg-sys">⚠ 搜索失败：' + esc(q) + '（' + esc(s.error) + '）</div>');
+      continue;
+    }
+    const n = s.results.length;
+    let line = '🔍 搜索：' + q + (n ? ' · ' + n + ' 条' : '');
+    const titles = s.results.map((r) => r.title || r.url).filter(Boolean).slice(0, 5);
+    if (titles.length) line += '（来源：' + titles.join('；') + '）';
+    html.push('<div class="msg-sys">' + esc(line) + '</div>');
+  }
+  for (const f of p.fetches) {
+    if (f.error) {
+      html.push('<div class="msg-sys">⚠ 阅读失败：' + esc(f.title || f.url || '（未提供地址）') + '（' + esc(f.error) + '）</div>');
+      continue;
+    }
+    const label = f.title ? (f.url ? f.title + ' — ' + f.url : f.title) : (f.url || '（未提供地址）');
+    html.push('<div class="msg-sys">📄 阅读：' + esc(label) + '</div>');
+  }
+  if (p.text.trim()) html.push(renderMarkdown(p.text));
+  if (p.citations.length) {
+    html.push(
+      '<div class="msg-sys">参考：' +
+        esc(p.citations.map((c) => [c.title, c.url].filter(Boolean).join(' — ')).join('；')) +
+        '</div>'
+    );
+  }
+  for (const r of p.refusals) html.push('<div class="msg-sys">' + esc(r) + '</div>');
+  for (const u of p.unknown) html.push('<div class="msg-sys">⚠ ' + esc(u.label) + '</div>');
+  return html.join('');
 }

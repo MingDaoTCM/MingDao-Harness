@@ -11,6 +11,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { mingdaoHome, ensureHome } from './config.js';
+// v0.12.6（MDH-M-002 / H-04）：数组 content（应用模式协议块）与渲染共用同一投影取文本；
+// 旧字符串 content 仍按原文直通（不改变既有索引词表）。
+import { appContentToText } from './web/app-projection.js';
 // v0.6.28（M-11）：同一个同步锁原语，取别名调用（理由同 memory.js：smoke §109④ 的剩余同步锁
 // 清单不允许本轮新增条目，而分片读-改-写必须互斥；锁语义与全仓完全一致）。
 // v0.6.30（E3）：同一文件的 withFileLock 是**异步版**——WebUI 请求路径（会话检索）必须用它；
@@ -240,9 +243,16 @@ export function extractSessionText(file) {
     } catch {
       continue;
     }
-    if ((m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content) {
-      parts.push(m.content);
-    }
+    if (m.role !== 'user' && m.role !== 'assistant') continue;
+    // v0.12.6（MDH-M-002 / H-04）：应用模式把协议原始块数组写进 assistant.content；
+    // 旧实现只认字符串 → 这类回答完全搜不到。数组走共享投影取可检索文本（绝不 String(array)）。
+    const text =
+      typeof m.content === 'string'
+        ? m.content
+        : Array.isArray(m.content) || (m.content && typeof m.content === 'object')
+          ? appContentToText(m.content)
+          : '';
+    if (text) parts.push(text);
   }
   return parts.join('\n');
 }

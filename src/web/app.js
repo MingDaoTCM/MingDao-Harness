@@ -1,4 +1,5 @@
-import { $, esc, highlight, renderMarkdown, scrollBottom, expandableBody, resultText, truncText, textBody, fmtDur, fmtTok, fmtT } from './util.js';
+// v0.12.6（MDH-M-002）：appHistoryHtml（util.js 内）用 app-projection.js 的投影渲染数组 content；旧纯文本会话仍走原 renderMarkdown 路径。
+import { $, esc, highlight, renderMarkdown, appHistoryHtml, scrollBottom, expandableBody, resultText, truncText, textBody, fmtDur, fmtTok, fmtT } from './util.js';
 import { MAX_ATTACHMENTS, MAX_IMAGE_BYTES, MAX_TEXT_BYTES } from './constants.js';
 import { sideNavBreakpoint, sideNavLayout, errCardParts, runStripView, runStatusLabel, fmtRunElapsed, runCtxPercent, permissionSourceLabel, toolStepView, toolTimelineSummary, toolTimelineVisibility, traceRoundView, cacheHitView, CACHE_HIT_TITLE } from './viewmodel.js';
 import { enqueueMessage, dequeueMessage, shouldDrainQueue, queueView, QUEUE_MAX, enqueueSteer, steerView, STEER_MAX, pickExamples } from './viewmodel.js';
@@ -847,7 +848,10 @@ let attachments=[];
 $('#attachBtn').onclick=()=>{ $('#fileInput').click(); };
 // v0.8.1｜应用模式开关（联网搜索 / 深度思考 / 阅读链接）：默认关闭，开启态加 .on；
 // 点击只改本地状态，send() 时按需往请求体加字段（关闭时请求体与改动前逐字节一致）。
-$('#appSearchBtn').onclick=()=>{ const b=$('#appSearchBtn'); const on=!b.classList.contains('on'); b.classList.toggle('on',on); b.setAttribute('aria-pressed',on?'true':'false'); };
+// v0.12.6（MDH-M-001/L-006）：服务端闸门详情（全局配置/实际模型/接收方）缓存于此；激活态同时给
+// 颜色（.on + --tint-brand）、文字/图标（🔍 应用模式）与 aria-pressed，不只依赖背景色。
+let appModeGateCache=null;
+$('#appSearchBtn').onclick=()=>{ const b=$('#appSearchBtn'); if(b.disabled) return; const on=!b.classList.contains('on'); b.classList.toggle('on',on); b.setAttribute('aria-pressed',on?'true':'false'); b.textContent=on?'🔍 应用模式':'🔍'; applyAppModeUI(appModeGateCache?appModeGateCache.enabled===true:true, appModeGateCache); };
 $('#fileInput').addEventListener('change', async e=>{
   for(const f of e.target.files||[]){
     if(attachments.length>=MAX_ATTACHMENTS){ uiAlert('最多 '+MAX_ATTACHMENTS+' 个附件'); break; }
@@ -2991,12 +2995,28 @@ $('#updateBtn').onclick=()=>{
 };
 // 思考模式 / 推理等级（v0.2.8）：与模型选择并列在输入区，按当前模型独立。
 // 仅 reasoning 模型显示该下拉（关/低/高/最高）；切换模型时随 /api/state 的 reasoning 字段刷新。
-// v0.8.1｜应用模式开关的可见性：由 /api/state 的 `appMode`（服务端 cfg.appApi.enabled）决定。
-// 未启用时按钮保持 hidden——否则用户点开一个被服务端双闸门忽略的开关，等于"点了没反应"。
+// v0.8.1｜应用模式开关的可见性：由 /api/state 的 `appMode`（服务端 cfg.appApi.enabled 硬总开关）决定。
+// v0.12.6（MDH-M-001/L-006）：总开关关闭时**显示但禁用**并写明原因（不再只是隐藏/点了没反应）；
+// 开启时 title 披露全局配置、本轮开关、实际模型与数据接收方。服务端 resolveAppGate 是唯一判定。
 // 截图脚本演示开启态时可先 `document.querySelector('#appSearchBtn').hidden=false` 再点击。
-function applyAppModeUI(enabled){
+function applyAppModeUI(enabled, gate){
   const b=$('#appSearchBtn'); if(!b) return;
-  b.hidden = enabled !== true;
+  const g=gate||{}; if(gate) appModeGateCache=gate;
+  const cfgOn=enabled===true||g.enabled===true;
+  const base='应用模式：联网搜索 / 深度思考 / 阅读链接（服务端执行，一轮只 1 次请求；会产生搜索/抓取费用）';
+  b.hidden=false;
+  b.disabled=!cfgOn;
+  b.setAttribute('aria-disabled',cfgOn?'false':'true');
+  if(!cfgOn){
+    b.classList.remove('on'); b.setAttribute('aria-pressed','false'); b.textContent='🔍';
+    b.title=base+' · 全局配置：关（appApi.enabled 未开启）——本轮开关已禁用；请在 config.json 设 appApi.enabled: true 后重启服务。';
+    return;
+  }
+  const onNow=b.classList.contains('on');
+  const model=String(g.appModel||'deepseek-flash');
+  const recipient=String(g.recipient||'DeepSeek 应用接口');
+  const fallback=g.fellBack?'（配置的 '+String(g.configured||'')+' 不受支持，将回落）':'';
+  b.title=base+' · 全局配置：开 · 本轮：'+(onNow?'开':'关')+' · 实际模型：'+model+fallback+' · 数据接收方：'+recipient;
 }
 function applyReasoningUI(reasoning){
   const sel=$('#reasoningSel');
@@ -3076,7 +3096,7 @@ async function init(){
     $('#autoStartChk').checked=Boolean(j.autostart);
     $('#notifyChk').checked=j.notify!==false;
     applyReasoningUI(j.reasoning);
-    applyAppModeUI(j.appMode);
+    applyAppModeUI(j.appMode, j.appModeGate);
     setRouteSandbox(j);
     // 首次使用引导：无 API Key 时明确提示去设置（桌面版自动初始化后必走这里）
     if (j.keyReady === false) {
@@ -3401,7 +3421,7 @@ async function reloadModels(){
     if(j.contextBudget){ ctxLimit=Number(j.contextBudget)||ctxLimit; runState.contextTotal=ctxLimit; }
     runState.permissionMode=String(j.permission||'ask'); runState.permissionSource=String(j.permissionSource||'');
     applyReasoningUI(j.reasoning);
-    applyAppModeUI(j.appMode);
+    applyAppModeUI(j.appMode, j.appModeGate);
     renderWorkStatus();
     renderSessionSettings();
     renderEmptyState();
@@ -3581,7 +3601,7 @@ async function loadSession(file){
   const j=await r.json().catch(()=>({}));
   if(!r.ok) return null; // 不抛：既有调用方忽略返回值；resync 看到 null 就走"重取失败"的可见提示
   currentSession=file; chatEl.innerHTML=''; resetTraceState();
-  for(const m of j.messages||[]){ if(typeof m.content==='string'&&m.content.startsWith('（系统提示）')) continue; if(m.role==='user') addUser(m.content, m.ts); else { const el=newAiMsg(m.ts); aiContent(el).innerHTML=renderMarkdown(m.content); } } if(j.workspace){ const sel=$('#wsSel'); const has=[...sel.options].some(o=>o.value===j.workspace); if(has){ sel.value=j.workspace; } else { refreshWsSel(); } renderBanner({text:'↩ 已回到该会话的工作空间：'+j.workspace}); } if(j.taskState&&(j.taskState.status==='cap'||j.taskState.status==='interrupted')){ renderBanner({text:'⚠ 该会话有未完成任务（步数上限中断）——直接发送消息即可从断点续跑，已完成文件不会重复做。', warn:true}); } scrollBottom(); renderEmptyState(); renderCrumb();
+  for(const m of j.messages||[]){ if(typeof m.content==='string'&&m.content.startsWith('（系统提示）')) continue; if(m.role==='user') addUser(m.content, m.ts); else { const el=newAiMsg(m.ts); aiContent(el).innerHTML=typeof m.content==='string'?renderMarkdown(m.content):appHistoryHtml(m.content); } } if(j.workspace){ const sel=$('#wsSel'); const has=[...sel.options].some(o=>o.value===j.workspace); if(has){ sel.value=j.workspace; } else { refreshWsSel(); } renderBanner({text:'↩ 已回到该会话的工作空间：'+j.workspace}); } if(j.taskState&&(j.taskState.status==='cap'||j.taskState.status==='interrupted')){ renderBanner({text:'⚠ 该会话有未完成任务（步数上限中断）——直接发送消息即可从断点续跑，已完成文件不会重复做。', warn:true}); } scrollBottom(); renderEmptyState(); renderCrumb();
   return j; // resync 用 j.messages 确认快照形状；j.lastEventSeq 属 B2（事件日志游标）
 }
 
