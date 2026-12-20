@@ -17,8 +17,11 @@
 //
 // 用法：node test/mutate/batch102-session-edit.mjs
 import { makeMutator } from './lib.mjs';
+import { probeSymlinkSupport } from '../_link-support.js';
 
 const M = makeMutator();
+// v0.12.6（M-11）：② 依赖符号链接可建；建不出链接的本机（Windows 非管理员）显式记 skipped。
+const SYMLINK_OK = probeSymlinkSupport();
 const TRUNCATE = () => M.suite('test/session-truncate.js');
 
 // ① `file` 不校验路径字符（目录穿越退化成「会话不存在 404」）
@@ -38,6 +41,7 @@ M.mutate({
 // ② `file` 的安全解析层整体失效（符号链接逃逸）
 M.mutate({
   name: '② file 安全解析层整体失效（realpath + 普通文件校验一起删 → 符号链接逃逸）',
+  skipWhen: () => !SYMLINK_OK,
   file: 'src/web/routes/domains/sessions.js',
   from: [
     '  if (real !== path.join(root.real, base)) {',

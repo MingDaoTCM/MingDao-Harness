@@ -12,9 +12,14 @@
 // 每条都在 `test/workspace-fence.js` 上真跑，必须红且失败输出含对应 `W<n>：` 关键词。
 // 用法：node test/mutate/batch74-workspace.mjs
 import { makeMutator } from './lib.mjs';
+import { probeSymlinkSupport } from '../_link-support.js';
 
 const M = makeMutator();
 const RUN = () => M.suite('test/workspace-fence.js');
+// v0.12.6（M-11）：本机建不出符号链接（Windows 非管理员 EPERM）时，W11/W14 的软链子用例会显式跳过，
+// 这几条在本机没有观测面 → 显式记 skipped（不计抓到，也不误报逃逸）。POSIX 腿照常必须抓到。
+const SYMLINK_OK = probeSymlinkSupport();
+const skipWhenNoSymlink = () => !SYMLINK_OK;
 
 // ① addWorkspace 退回无锁读-改-写：与 CLI/WebUI 并发时丢登记
 M.mutate({
@@ -89,6 +94,7 @@ M.mutate({
 // ⑧ fs-tools 少一层 realpath：`ln -s 根外 根内/link` 的一条软链即可读写根外
 M.mutate({
   name: '⑧ withinRoot 少一层 realpath（软链不再展开）',
+  skipWhen: skipWhenNoSymlink,
   file: 'src/tools/fs-tools.js',
   from: '    return normCmp(io.realpathSync(p));',
   to: '    return normCmp(p); // 变异：不做 realpath',
@@ -99,6 +105,7 @@ M.mutate({
 // ⑨ 悬空符号链接不判：realpath 失败就上跳到父目录，write 跟随链接写出根外（v0.6.5 原缺陷）
 M.mutate({
   name: '⑨ 悬空符号链接不判（write 跟随链接写出根外）',
+  skipWhen: skipWhenNoSymlink,
   file: 'src/tools/fs-tools.js',
   from: [
     '    if (lst && lst.isSymbolicLink()) {',
@@ -129,6 +136,7 @@ M.mutate({
 // ⑪ Web 的 realpathDeep 退回纯字符串路径：`ln -s /` 即可登记/浏览全盘（P0-3 回归）
 M.mutate({
   name: '⑪ Web 围栏不再消解符号链接（P0-3 回归）',
+  skipWhen: skipWhenNoSymlink,
   file: 'src/web/routes/domains/workspace.js',
   from: '        const real = fs.realpathSync(cur);',
   to: '        const real = cur; // 变异：不消解符号链接',

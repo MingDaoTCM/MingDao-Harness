@@ -680,6 +680,95 @@ export function installCleanup({ root = repoRoot, lock } = {}) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// v0.12.6（审计 M-11）：变异判定 —— 不再"关键词对不上就一律算逃逸"，也不把平台跳过当通过。
+//
+// 旧判据：`exit !== 0 && 输出包含 expect 关键词`。它有两个已知病：
+//   ① 同一套件先撞上另一条断言（如 E5a 先红、没走到 E5b）→ 明明抓到了却记逃逸；
+//   ② 平台能力跳过（Windows 非管理员建不了符号链接）退出 0 → 记逃逸 / 或被误当通过。
+//
+// 新判据（配合 mutate() 的**未变异基线**）：
+//   · 每次变异后，按本次 run 实际用到的 suite/section 跑一次**未变异基线**（同一批内按 key 缓存）：
+//       - 基线不绿 → 本次结果无效（`baseline-red`，不算抓到、不算跳过）——避免"套件本来就红"的假阳性；
+//       - 变异后 exit !== 0 且基线绿 → **抓到**：`via='keyword'`（命中 expect）或 `via='assertion'`/
+//         `'nonzero'`（同一套件先撞的其它断言/崩溃——基线绿证明是变异引入的失败）；
+//       - 变异后 exit === 0 且带平台跳过标记 → **skipped**（显式计数，绝不计入抓到）；
+//       - 其余 → escaped。
+//   · `skipWhen`：批次可显式声明"本平台无可观测面"（如符号链接/probe 或 POSIX 权限位），
+//     直接记 skipped 并单列，不跑变异。
+//   · 报告输出「抓到 X/Y（跳过 S，逃逸 E）」；skipped 不计入 X，也不让 `report()` 返回 true 的
+//     分子变大——CI 仍以"无逃逸"为绿，但文案必须如实分列。
+// ---------------------------------------------------------------------------
+
+/** 平台能力跳过标记（只认套件显式打印的跳过文案；不匹配普通的 "skipped" 断言/字段名）。 */
+export const SKIP_MARKER_RE =
+  /已跳过|跳过本机用例|软链子项已跳过|软链子项按本机能力跳过|(?:^|\n)\s*(?:⚠\s*)?跳过[:：]/;
+
+/** 输出了几种"跳过"标记。 */
+export function countSkipMarkers(text) {
+  const s = String(text || '');
+  return (s.match(new RegExp(SKIP_MARKER_RE.source, 'gm')) || []).length;
+}
+
+/** 失败输出里是否有断言失败/测试失败的证据（基线绿时，非 0 退出本身已经是失败，这里只做归因）。 */
+export function detectAssertionFailure(text) {
+  return /AssertionError|ERR_ASSERTION|Assertion failed|not ok \d+|✗|✖/.test(String(text || ''));
+}
+
+/**
+ * 变异判定纯函数（由 mutate() 调用；test/mutate-judge.js 直接断言）。
+ * @param {{status:number|string|null, output?:string, expect?:string[], baseline?:{status:number|string|null, output?:string}|null, skipWhen?:boolean}} input
+ * @returns {{ok:boolean, outcome:'caught'|'skipped'|'escaped'|'baseline-red', via:string, skipped:boolean, baselineOk:boolean|null, why?:string}}
+ */
+export function judgeMutation({ status, output, expect = [], baseline = null, skipWhen = false }) {
+  const text = String(output || '');
+  const baselineOk = baseline ? baseline.status === 0 : null;
+  if (skipWhen) {
+    return { ok: false, outcome: 'skipped', via: 'skipWhen', skipped: true, baselineOk, why: '平台能力跳过（批次显式声明 skipWhen）' };
+  }
+  if (baseline && baseline.status !== 0) {
+    return {
+      ok: false,
+      outcome: 'baseline-red',
+      via: 'baseline',
+      skipped: false,
+      baselineOk: false,
+      why: `未变异基线不绿（exit=${baseline.status}）——本次变异结果不可信，先修基线`,
+    };
+  }
+  if (status !== 0) {
+    if (!baseline) {
+      // 极少数 run 不经过 suite/section（拿不到基线）：退回旧的关键词判据，并标注未验证基线。
+      const kw = expect.filter((k) => text.includes(k));
+      return kw.length
+        ? { ok: true, outcome: 'caught', via: 'keyword', skipped: false, baselineOk: null }
+        : { ok: false, outcome: 'escaped', via: 'no-baseline', skipped: false, baselineOk: null, why: '未命中 expect 关键词，且无法跑未变异基线' };
+    }
+    const kw = expect.filter((k) => text.includes(k));
+    return {
+      ok: true,
+      outcome: 'caught',
+      via: kw.length ? 'keyword' : detectAssertionFailure(text) ? 'assertion' : 'nonzero',
+      skipped: false,
+      baselineOk: true,
+    };
+  }
+  // exit === 0：只有"本机能力跳过"才是 skipped；其余一律逃逸（绝不把跳过算通过）。
+  const mutatedSkips = countSkipMarkers(text);
+  const baselineSkips = baseline ? countSkipMarkers(baseline.output) : 0;
+  if (mutatedSkips > 0 && mutatedSkips > baselineSkips) {
+    return { ok: false, outcome: 'skipped', via: 'skip-output', skipped: true, baselineOk, why: '变异后输出新增了平台跳过标记（能力不可观测）' };
+  }
+  return {
+    ok: false,
+    outcome: 'escaped',
+    via: 'exit0',
+    skipped: false,
+    baselineOk,
+    why: mutatedSkips > 0 ? '退出 0；跳过标记与基线相同（该子用例本机被跳过，需批次显式声明 skipWhen）' : '变异未被捕获（退出 0）',
+  };
+}
+
 /** @param {ReturnType<typeof makeMutator>} M */
 export function makeMutator(opts = {}) {
   const quiet = opts.quiet === true;
@@ -695,27 +784,65 @@ export function makeMutator(opts = {}) {
     const lines = [...scan.conflicts.map((c) => `${c.file}（${c.reason}）`), ...scan.inflight.map((i) => `${i.file}（仍在飞，pid ${i.pid}）`)];
     throw new Error(`[mutate] 拒绝在未处理的残留/在飞变异上开跑（${lines.length} 处）：\n  ${lines.join('\n  ')}\n先跑 node test/mutate/check.mjs 并按其提示处理。`);
   }
+  // v0.12.6（M-11）：记录本次 run 实际用到的 suite/section，用它跑未变异基线（同一批内缓存）。
+  /** @type {{kind:'suite',rel:string,extraEnv:Record<string,string>}|{kind:'section',num:string}|null} */
+  let lastRunSpec = null;
+  /** @type {Map<string,{status:number|null,output:string}>} */
+  const baselineCache = new Map();
+  function spawnSpec(spec) {
+    if (spec.kind === 'section') {
+      const file = extractSection(String(spec.num));
+      return spawnSync(process.execPath, [file], { cwd: repoRoot, encoding: 'utf8' });
+    }
+    return spawnSync(process.execPath, [spec.rel], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      env: { ...process.env, MINGDAO_HOME: fs.mkdtempSync(path.join(os.tmpdir(), 'mdh-mut-')), ...spec.extraEnv },
+    });
+  }
+  function getBaseline(spec) {
+    if (!spec) return null;
+    const key = JSON.stringify(spec);
+    if (baselineCache.has(key)) return baselineCache.get(key);
+    const r = spawnSpec(spec);
+    const b = { status: r?.status ?? null, output: String(r?.stdout || '') + String(r?.stderr || '') };
+    baselineCache.set(key, b);
+    if (b.status !== 0 && !quiet) {
+      console.log(`⚠ 未变异基线不绿（${spec.kind === 'suite' ? spec.rel : `section ${spec.num}`}，exit=${b.status}）：本批相关变异结果将记为无效，先修基线`);
+    }
+    return b;
+  }
   const M = {
     results,
     /** 跑 smoke 的某一节（每次按当前源码重新抽取，避免跑到陈旧副本） */
     section(num) {
-      const file = extractSection(String(num));
-      return spawnSync(process.execPath, [file], { cwd: repoRoot, encoding: 'utf8' });
+      lastRunSpec = { kind: 'section', num: String(num) };
+      return spawnSpec(lastRunSpec);
     },
     /** 跑一整个套件（相对仓库根） */
     suite(rel, extraEnv = {}) {
-      return spawnSync(process.execPath, [rel], {
-        cwd: repoRoot,
-        encoding: 'utf8',
-        env: { ...process.env, MINGDAO_HOME: fs.mkdtempSync(path.join(os.tmpdir(), 'mdh-mut-')), ...extraEnv },
-      });
+      lastRunSpec = { kind: 'suite', rel, extraEnv };
+      return spawnSpec(lastRunSpec);
     },
     /**
      * 做一次变异：改坏 → 跑 → 无论结果如何都还原。
      * v0.6.17：**先落持久标记再写补丁**——被强杀时 finally 不会执行，标记就是唯一的残留凭据。
-     * @param {{name: string, file: string, from: string, to: string, expect: string[], run: () => any}} m
+     * v0.12.6（M-11）：还原后跑一次未变异基线并交给 judgeMutation 判定；跳过单列、不计抓到。
+     * @param {{name: string, file: string, from: string, to: string, expect: string[], run: () => any, skipWhen?: boolean|(() => boolean)}} m
      */
     mutate(m) {
+      // 平台能力跳过：批次显式声明本机无可观测面（符号链接 / POSIX 权限位等），直接记 skipped。
+      let skipWhen = false;
+      try {
+        skipWhen = typeof m.skipWhen === 'function' ? m.skipWhen() === true : m.skipWhen === true;
+      } catch {
+        skipWhen = false;
+      }
+      if (skipWhen) {
+        results.push({ name: m.name, ok: false, skipped: true, outcome: 'skipped', via: 'skipWhen', baselineOk: null, why: '平台能力跳过（批次显式声明 skipWhen）' });
+        if (!quiet) console.log(`⏭ 跳过（平台能力）：${m.name}`);
+        return false;
+      }
       const f = path.join(repoRoot, m.file);
       const raw = fs.readFileSync(f, 'utf8');
       // v0.6.8（Windows 腿）：匹配前把工作树的行尾归一化成 LF（见 normalizeEol 的注释）。
@@ -727,6 +854,9 @@ export function makeMutator(opts = {}) {
         results.push({
           name: m.name,
           ok: false,
+          skipped: false,
+          outcome: 'escaped',
+          via: 'anchor-missing',
           why: `变异点未找到：${JSON.stringify(m.from.slice(0, 60))}${crlf ? '（该文件是 CRLF，已按 LF 归一化后仍未匹配）' : ''}`,
         });
         if (!quiet) {
@@ -743,6 +873,7 @@ export function makeMutator(opts = {}) {
       console.log(`变异进行中：${m.file}（pid ${process.pid}，标记 ${relMarker}）`);
       fs.writeFileSync(f, patched);
       let out;
+      lastRunSpec = null;
       try {
         out = m.run();
       } finally {
@@ -756,27 +887,45 @@ export function makeMutator(opts = {}) {
         console.log(`已还原：${m.file}`);
       }
       const text = String(out?.stdout || '') + String(out?.stderr || '');
-      const hit = out?.status !== 0 && m.expect.some((k) => text.includes(k));
-      results.push({ name: m.name, ok: hit });
+      const baseline = getBaseline(lastRunSpec);
+      const verdict = judgeMutation({ status: out?.status, output: text, expect: m.expect || [], baseline, skipWhen: false });
+      results.push({
+        name: m.name,
+        ok: verdict.ok,
+        skipped: verdict.skipped,
+        outcome: verdict.outcome,
+        via: verdict.via,
+        baselineOk: verdict.baselineOk,
+        ...(verdict.why ? { why: verdict.why } : {}),
+      });
       if (!quiet) {
-        if (hit) console.log(`✓ ${m.name}`);
-        else {
-          console.log(`✗ 逃逸：${m.name}（exit=${out?.status}）\n${text.slice(-500)}`);
+        if (verdict.ok) {
+          console.log(`✓ ${m.name}${verdict.via === 'keyword' ? '' : `（via=${verdict.via}，未命中 expect 关键词但套件失败、基线绿）`}`);
+        } else if (verdict.skipped) {
+          console.log(`⏭ 跳过（平台能力）：${m.name} — ${verdict.why || ''}`);
+        } else {
+          console.log(`✗ 逃逸：${m.name}（exit=${out?.status}，via=${verdict.via}）${verdict.why ? `\n    ${verdict.why}` : ''}\n${text.slice(-500)}`);
           // 注解放**一行**：GitHub 注解的 message 保留换行会很难读；只留能让下一次 CI 定位的尾巴。
           const tail = text.slice(-400).replace(/\s+/g, ' ').trim();
           console.log(`::error title=变异逃逸（${m.file}）::${m.name}｜exit=${out?.status}｜${tail}`);
         }
       }
-      return hit;
+      return verdict.ok;
     },
-    /** 打印并返回是否全中（给批脚本当退出码用） */
+    /** 打印并返回是否无逃逸（给批脚本当退出码用）。跳过单列，绝不计入抓到。 */
     report() {
       const caught = results.filter((r) => r.ok).length;
-      console.log(`\n变异验证：${caught}/${results.length} 被抓到`);
-      if (results.some((r) => !r.ok)) {
-        for (const r of results.filter((x) => !x.ok)) console.log(`  ✗ ${r.name}${r.why ? ` — ${r.why}` : ''}`);
+      const skipped = results.filter((r) => r.skipped && !r.ok).length;
+      const escaped = results.filter((r) => !r.ok && !r.skipped);
+      console.log(`\n变异验证：抓到 ${caught}/${results.length}（跳过 ${skipped}，逃逸 ${escaped.length}）`);
+      if (skipped) {
+        console.log(`  ⏭ 跳过 ${skipped} 条（平台能力不可观测；不计入抓到）：`);
+        for (const r of results.filter((x) => x.skipped && !x.ok)) console.log(`    - ${r.name}${r.why ? ` — ${r.why}` : ''}`);
       }
-      return caught === results.length;
+      if (escaped.length) {
+        for (const r of escaped) console.log(`  ✗ ${r.name}${r.why ? ` — ${r.why}` : ''}`);
+      }
+      return results.length > 0 && escaped.length === 0;
     },
   };
   return M;

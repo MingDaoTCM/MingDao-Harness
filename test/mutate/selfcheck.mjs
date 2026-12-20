@@ -129,9 +129,12 @@ function writeBatch(root, ms = 1200) {
   // run.mjs 按文件名里的 "hold" 过滤出这一批；批次本身只负责占住时间，让另一个 worktree 撞锁。
   fs.writeFileSync(
     path.join(root, 'test', 'mutate', 'batch-hold.mjs'),
+    // v0.12.6（M-11 关联）：run.mjs 自带批次结构校验（必须有 M.report() 与 process.exit），
+    // 这个占位批也必须满足，否则 ⑬⑭ 会在抢锁前就被结构校验挡下（此前自验因此一直红）。
     `console.log('batch-hold 进入');
+const M = { report() { return true; } };
 const keepAlive = setInterval(() => {}, 1000);
-setTimeout(() => clearInterval(keepAlive), ${ms});
+setTimeout(() => { clearInterval(keepAlive); const ok = M.report(); process.exit(ok ? 0 : 1); }, ${ms});
 `
   );
 }

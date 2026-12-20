@@ -24,7 +24,12 @@
     "electron-builder": "^24.13.3"
   },
   "dependencies": {
-    "electron-updater": "^6.8.9"
+    "electron-updater": "^6.8.12"
   },
-  "homepage": "https://harness.mingdao.ai"
+  "homepage": "https://harness.mingdao.ai",
+  "overrides": {
+    "electron-updater": {
+      "semver": "7.8.6"
+    }
+  }
 }

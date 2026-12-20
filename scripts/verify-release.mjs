@@ -10,6 +10,10 @@
 //   node scripts/verify-release.mjs 0.6.1
 //   node scripts/verify-release.mjs 0.6.1 --json    # 机器可读
 //   node scripts/verify-release.mjs 0.6.1 --retry 3 --timeout-ms 30000
+//   node scripts/verify-release.mjs --no-state     # 只读校验，不把 RELEASE-NOTES-<ver>.md 推进到「已验证」
+//
+// v0.12.6（MDH-L-004）：exit 0（四平台一致）时自动调用 release-state 把发布说明推到「已验证」
+// 并追加状态记录（commit / 时间 / runner）；mismatch/unreachable 时绝不改状态。
 //
 // v0.6.26（§3.95）**三态分类**——这是本脚本最重要的一条纪律：
 //   · 0 `ok`：四平台同一 commit、Release 齐备、npm 已发该版本；
@@ -94,7 +98,7 @@ export const DEFAULT_TIMEOUT_MS = 20000;
  * 解析命令行。
  * @param {string[]} argv
  * @param {string} defaultVersion
- * @returns {{json: boolean, version: string, retry: number, timeoutMs: number}}
+ * @returns {{json: boolean, version: string, retry: number, timeoutMs: number, state: boolean}}
  */
 export function parseArgs(argv, defaultVersion = '') {
   const readValue = (flag, fallback) => {
@@ -111,6 +115,9 @@ export function parseArgs(argv, defaultVersion = '') {
     version,
     retry: Number.isFinite(retry) && retry >= 0 ? retry : DEFAULT_RETRY,
     timeoutMs: Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_TIMEOUT_MS,
+    // v0.12.6（MDH-L-004）：四平台一致（exit 0）时自动把 RELEASE-NOTES-<ver>.md 推到「已验证」。
+    // `--no-state` 可关掉（只读检查）；失败时绝不改状态。
+    state: !argv.includes('--no-state'),
   };
 }
 
@@ -920,6 +927,35 @@ async function main() {
   const summary = formatSummary(classified, { version: V, retry: opts.retry, timeoutMs: opts.timeoutMs });
   for (const line of summary.out) console.log(line);
   for (const line of summary.err) console.error(line);
+
+  // v0.12.6（MDH-L-004）：只有**四平台一致**（exit 0）才把发布说明状态推进到「已验证」并追加记录；
+  // 失败/取不到（mismatch/unreachable）绝不改状态。状态更新本身失败只告警，不改变校验退出码。
+  if (classified.exitCode === EXIT.OK && opts.state) {
+    try {
+      const { applyTransition } = await import('./release-state.mjs');
+      const notesFile = path.join(root, `RELEASE-NOTES-${V}.md`);
+      if (fs.existsSync(notesFile)) {
+        const md = fs.readFileSync(notesFile, 'utf8');
+        const record = {
+          state: '已验证',
+          commit: localSha('HEAD^{commit}') || localSha('HEAD') || '',
+          at: new Date().toISOString(),
+          runner: `${process.env.GITHUB_ACTIONS === 'true' ? `github-actions/${process.env.RUNNER_OS || process.platform}` : `local/${process.platform}`}/node${process.versions.node.split('.')[0]}`,
+          by: process.env.GITHUB_ACTOR || 'verify-release',
+          note: 'verify-release：四平台/feed/npm 一致性校验通过',
+        };
+        const r = applyTransition(md, record);
+        if (r.ok) {
+          fs.writeFileSync(notesFile, r.markdown);
+          console.log(`\n✓ 发布说明状态已更新：RELEASE-NOTES-${V}.md ${r.from} → ${r.to}（commit ${record.commit.slice(0, 12)}）`);
+        } else {
+          console.log(`\n⚠ RELEASE-NOTES-${V}.md 状态未更新：${r.reason}`);
+        }
+      }
+    } catch (e) {
+      console.log(`\n⚠ 发布说明状态更新失败（不影响本次校验退出码）：${String(e?.message || e)}`);
+    }
+  }
   process.exit(classified.exitCode);
 }
 

@@ -76,10 +76,13 @@
     "typecheck:strict": "node scripts/strict-ratchet.mjs",
     "preversion": "node test/smoke.js && node test/e2e-local.js && npm run bench",
     "version": "node scripts/bump-changelog.mjs",
-    "postversion": "git add package.json package-lock.json CHANGELOG.md desktop/package.json packs 2>/dev/null; git commit -m \"chore: release v$npm_package_version\" --no-verify || true",
+    "postversion": "git add package.json package-lock.json CHANGELOG.md desktop/package.json desktop/package-lock.json packs && git commit -m \"chore: release v$npm_package_version\"",
     "preflight": "node scripts/preflight.mjs",
     "mutate:shard": "node test/mutate/shard.mjs",
-    "mutate:changed": "node test/mutate/run.mjs --changed HEAD~1"
+    "mutate:changed": "node test/mutate/run.mjs --changed HEAD~1",
+    "desktop:audit": "node scripts/dependency-audit.mjs",
+    "desktop:sbom": "node scripts/desktop-sbom.mjs",
+    "release:state": "node scripts/release-state.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.2.0",

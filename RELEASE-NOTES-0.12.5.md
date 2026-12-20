@@ -1,6 +1,6 @@
 # MingDao Harness v0.12.5 发布说明
 
-> 状态：**待发布**（tag `v0.12.5`）
+> 状态：**已发布**（tag `v0.12.5`）
 > 主题：**发布链修复** —— OSS 签名串用原始 key（含空格产物名 403）
 > 性质：**patch**
 
@@ -59,3 +59,7 @@ Release 资产建好了、签名也上传了，所以用户侧发布是完整的
 ## 6. 升级方式
 
 - 桌面/CLI 正常更新；UOS 用户仍需先手动装一次（见 v0.12.4 说明）。
+
+## 状态记录
+
+- 2026-12-20T07:50:00.000Z | 状态：已发布 | commit：b4a16dc02bc38a362999a4ea7c37ad10246fbf34 | runner：local/darwin/node24 | by：agent-59 | note：tag v0.12.5 已存在；状态由 release-state 机制回填（MDH-L-004）

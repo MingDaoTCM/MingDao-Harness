@@ -54,6 +54,30 @@ warn 并回退到消息数组；旧格式日志/无侧车/读失败静默回退�
   `src/web/i18n.js` 的 `impact.*`），说明「改了会怎样」，例如改小 `contextBudget` 会减少可容纳历史、
   长任务更易触发压缩。
 
+## 应用全家桶（`appApi`，v0.12.6）
+
+`appApi` 控制 DeepSeek 应用模式（`mingdao app` 与 WebUI 的应用模式开关）。**默认关闭**：不开就不把
+请求发往应用端点。缺省不落盘（不配置时既有配置文件字节不变）；非法值按字段回落到安全默认，不抛错。
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `enabled` | `false` | 硬总开关；只认字面量 `true`（`"true"`/`1` 不算） |
+| `model` | `deepseek-flash` | 应用模式模型；不支持应用工具的模型回落 `deepseek-flash` |
+| `search` | `false` | 联网搜索 |
+| `readUrl` | `true` | 读取链接 |
+| `thinking` | `false` | 深度思考 |
+| `safetyLevel` | `high` | `high` / `low` / `off`，其余（含拼错/大小写不符）回落 `high` |
+| `title` | `true` | 自动生成会话标题 |
+| `baseUrl` | `https://api.deepseek.com` | 应用模式端点的**唯一**配置来源（显式 `MINGDAO_APP_BASEURL` 环境变量可覆盖，供自托管网关/测试桩）；全局 `baseUrl`/`provider`/`customModels` 不参与；只允许 https，本机回环可 http，否则 fail-closed |
+| `cleanupFiles` | `true` | 对话结束（成功/失败/拒答）后是否 `DELETE` 本次上传的 Files；显式 `false` 可保留 |
+| `fileExpiresSeconds` | `3600` | 上传文件过期秒数；合法范围 3600–2592000（1 小时~30 天），非法值回落 3600 |
+
+```json
+"appApi": { "enabled": true, "model": "deepseek-flash", "search": true, "baseUrl": "https://api.deepseek.com" }
+```
+
+完整协议与费用口径见 [DEEPSEEK-APP-API.md](DEEPSEEK-APP-API.md)。
+
 ## 工具调用审计（P3-5）
 
 每个工具调用（含被拒/被钩子阻止/参数解析失败）自动落 `~/.mingdao/audit.jsonl`（600 权限）：

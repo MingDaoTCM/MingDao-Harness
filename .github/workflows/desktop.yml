@@ -153,6 +153,15 @@ jobs:
             echo "::error title=tag/version 不一致::tag=$TAG 但 package.json version=$VERSION（应为 v$VERSION）；拒绝发布"
             exit 1
           fi
+      # v0.12.6（H-01 / MDH-H-002-A）：tag 发布前重跑桌面依赖审计门禁（与 .github/workflows/dependency-audit.yml 同一脚本）。
+      # production 必须 0 条；dev/build 的每条公告必须在 desktop/dependency-exceptions.json 内且未到期。
+      # 这一步失败 → test job 红 → publish（needs: test）不会发布。
+      - name: 桌面依赖审计门禁（production 0 条；dev/build 全部登记例外且未到期）
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd desktop && npm ci --no-audit --no-fund)
+          node scripts/dependency-audit.mjs
       - name: 发布前门禁（preflight + 冒烟 + strict 棘轮）
         shell: bash
         run: |

@@ -1,0 +1,57 @@
+# 桌面依赖审计门禁（v0.12.6，审计 H-01 / MDH-H-002-A）
+#
+# 为什么单独一个 workflow：`desktop/package.json` 的依赖树与根包分开（desktop/package-lock.json），
+# 主 ci.yml 的 root `npm ci` 不装 Electron/electron-builder。这里在官方 registry + `npm ci`（锁文件固定）
+# 上做 **双口径、fail-closed** 审计：
+#   ① production：`npm audit --omit=dev` → 必须 0 条（当前已验证为 0）；
+#   ② dev/build：全量 audit 去掉 production → 每条公告都必须登记在
+#      `desktop/dependency-exceptions.json`（公告 URL / 可达性 / 负责人 / 到期日），到期即红。
+# 同时生成 SBOM（绑定 git commit 与 lockfile sha256）并作为 artifact 上传（不入库）。
+# 每周一额外跑一次：即使无人改依赖，也能在例外到期后第一时间发现。
+name: Dependency Audit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 3 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  desktop-dependency-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: 安装桌面依赖（官方源 + npm ci，锁文件固定）
+        working-directory: desktop
+        run: npm ci --no-audit --no-fund
+      - name: 生成 SBOM（绑定 commit 与 lockfile sha256）
+        run: node scripts/desktop-sbom.mjs --out desktop/sbom.json
+      - name: 依赖审计门禁（production 与 dev/build 双口径；例外到期即失败）
+        shell: bash
+        run: |
+          set +e
+          node scripts/dependency-audit.mjs --json > dependency-audit-report.json
+          code=$?
+          cat dependency-audit-report.json
+          if [ "$code" -ne 0 ]; then
+            echo "::error title=依赖审计门禁失败::存在未登记或已过期公告；见 dependency-audit-report.json 与 docs/DEPENDENCY-EXCEPTIONS.md"
+          fi
+          exit "$code"
+      - name: 上传审计报告与 SBOM
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: desktop-dependency-audit
+          path: |
+            dependency-audit-report.json
+            desktop/sbom.json
+          if-no-files-found: warn

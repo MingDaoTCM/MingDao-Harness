@@ -17,8 +17,10 @@
 //
 // 用法：node test/mutate/batch101-p2-v0111.mjs
 import { makeMutator } from './lib.mjs';
+import { probeSymlinkSupport } from '../_link-support.js';
 
 const M = makeMutator();
+const SYMLINK_OK = probeSymlinkSupport();
 const READPATH = () => M.suite('test/session-read-path.js');
 const REPAIR = () => M.suite('test/session-repair.js');
 const SYNCREG = () => M.suite('test/sync-registration-hardening.js');
@@ -105,6 +107,7 @@ M.mutate({
 // ⑤ sync-server 引导码写盘退回旧形态：existsSync → unlink（失败只 warn）→ writeFileSync。
 M.mutate({
   name: '⑤ 引导码写盘退回 writeFileSync（跟随符号链接 / unlink EPERM 后继续写穿）',
+  skipWhen: () => !SYMLINK_OK,
   file: 'src/sync-server.js',
   from: [
     '  const claimed = claimBootstrapPath(file);',
@@ -145,13 +148,9 @@ M.mutate({
 // 断言统一包在 `typeof process.getuid === 'function'` 里（同一用例按平台跳过），只留文件/
 // 目录形态与符号链接断言。⑥⑧ 两条变异只改权限位判定，在 Windows 上**没有观测面**，如实跳过
 // 并打印原因（不静默通过、也不让整条腿假红）；POSIX（三 Linux 腿 + macOS）仍必须抓到。
-const mutateUnlessPosixPerm = (m) => {
-  if (typeof process.getuid !== 'function') {
-    console.log(`⚠ 跳过：${m.name}（本平台无 POSIX 权限位语义，套件同一用例按平台跳过）`);
-    return;
-  }
-  M.mutate(m);
-};
+// v0.12.6（M-11）：跳过改由 lib 的 skipWhen 显式记入 results.skipped（单列，不计抓到/逃逸）。
+// 旧写法直接 return 不计数，报告里连"跳过"都看不到。
+const mutateUnlessPosixPerm = (m) => M.mutate({ ...m, skipWhen: typeof process.getuid !== 'function' });
 mutateUnlessPosixPerm({
   name: '⑥ 引导码目录权限过宽时不收权（0755 照用，码可被同机他人读到）',
   file: 'src/sync-server.js',
@@ -170,6 +169,7 @@ mutateUnlessPosixPerm({
 // ⑦ 读取侧不 O_NOFOLLOW：预置符号链接（目标为形状合法的假码）会被跟随读取。
 M.mutate({
   name: '⑦ 引导码读取侧不拒绝符号链接（O_NOFOLLOW 失效）',
+  skipWhen: () => !SYMLINK_OK,
   file: 'src/sync.js',
   from: '    const noFollow = Number(fs.constants && fs.constants.O_NOFOLLOW) || 0;',
   to: '    const noFollow = 0; // 变异：不拒绝符号链接（跟随读取）',

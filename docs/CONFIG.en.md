@@ -89,6 +89,31 @@ similar minimal set plus optional `routing`.
 
 ---
 
+## DeepSeek app mode (`appApi`, v0.12.6)
+
+`appApi` configures DeepSeek app mode (`mingdao app` and the WebUI app-mode toggle). It is **off by
+default** — no request is sent to the app endpoint unless enabled. When absent it is not written to disk
+(existing config bytes stay unchanged); invalid values fall back to safe defaults per field without throwing.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `false` | Hard master switch; only the literal `true` enables it (`"true"`/`1` do not) |
+| `model` | `deepseek-flash` | App-mode model; models without app-tool support fall back to `deepseek-flash` |
+| `search` | `false` | Web search |
+| `readUrl` | `true` | Read URLs |
+| `thinking` | `false` | Deep thinking |
+| `safetyLevel` | `high` | `high` / `low` / `off`; anything else falls back to `high` |
+| `title` | `true` | Auto-generate session titles |
+| `baseUrl` | `https://api.deepseek.com` | The **only** source for the app-mode endpoint (explicit `MINGDAO_APP_BASEURL` overrides it for self-hosted gateways/test stubs). Global `baseUrl`/`provider`/`customModels` are not used; https only (loopback may use http), otherwise fail-closed |
+| `cleanupFiles` | `true` | Whether to `DELETE` the Files uploaded in this turn after the turn ends (success/failure/refusal); explicit `false` keeps them |
+| `fileExpiresSeconds` | `3600` | Upload expiry in seconds; valid range 3600–2592000 (1 hour–30 days), invalid values fall back to 3600 |
+
+```json
+"appApi": { "enabled": true, "model": "deepseek-flash", "search": true, "baseUrl": "https://api.deepseek.com" }
+```
+
+Full protocol and billing notes: [DEEPSEEK-APP-API.md](DEEPSEEK-APP-API.md).
+
 ## Model & providers
 
 ```json

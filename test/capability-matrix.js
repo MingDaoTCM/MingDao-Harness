@@ -137,8 +137,27 @@ try {
     // 用真实 process.platform 生成：测试所在平台的文案必须包含该平台名（linux 除外）。
     const cur = C.currentPlatform();
     assert.equal(cur, process.platform, 'currentPlatform() 在 node 下必须等于 process.platform');
-    assert.equal(C.currentPlatform({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', platform: 'Win32' }), process.platform,
-      '有 process 时必须优先 process.platform（浏览器 UA 不得覆盖服务端平台）');
+    // v0.12.6（审计 M-11 / batch104 ⑦）：夹具 UA 必须与**宿主相反**。
+    // 旧夹具在 Windows 宿主上 UA=Win32，与 process.platform 同值——把「process.platform 优先」分支删掉后
+    // 回落到 UA 判定恰好还是 win32，断言全绿、变异逃逸（macOS/Linux 腿才有区分力）。现在任何宿主上
+    // 把优先分支改坏都会得到 oppositePlatform ≠ process.platform，当场红。
+    const OPPOSITE_UA =
+      process.platform === 'win32'
+        ? { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15', platform: 'MacIntel' }
+        : { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36', platform: 'Win32' };
+    const oppositePlatform = process.platform === 'win32' ? 'darwin' : 'win32';
+    assert.equal(C.currentPlatform(OPPOSITE_UA), process.platform,
+      '有 process 时必须优先 process.platform（相反 UA 夹具不得覆盖服务端平台）');
+    // 同时钉住无 process 时的 UA 回落本身仍可用（浏览器场景）；临时把 process.platform 置空后必须回落到相反平台。
+    const platformDesc = Object.getOwnPropertyDescriptor(process, 'platform');
+    try {
+      Object.defineProperty(process, 'platform', { value: undefined, configurable: true });
+      assert.equal(C.currentPlatform(OPPOSITE_UA), oppositePlatform,
+        '无 process.platform 时必须按 UA 回落到与宿主相反的平台（相反夹具）');
+    } finally {
+      Object.defineProperty(process, 'platform', platformDesc);
+    }
+    assert.equal(process.platform, cur, '临时置空 process.platform 后必须原样恢复');
     if (process.platform !== 'linux') {
       assert.ok(C.platformLimits(process.platform)[0].includes(process.platform), '平台限制文案必须由 process.platform 生成');
     }

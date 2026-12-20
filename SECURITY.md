@@ -11,8 +11,8 @@ Security fixes are provided for the **latest minor release only**.
 
 | Version | Supported |
 | --- | --- |
-| **0.6.x** (current: **0.6.30**) | Yes |
-| 0.5.x and older | No |
+| **0.12.x** (current: **0.12.5**) | Yes |
+| 0.11.x and older | No |
 
 Upgrade with `npm i -g mingdao-harness@latest` (npm installs), or `mingdao update` / `mingdao rollback`
 for git installs. Fixes are not backported to older minors.
@@ -100,9 +100,13 @@ boundaries live.
    `config.sandbox` to `readonly` or `safe` (no network). Elsewhere the sandbox downgrades to `off` and
    says so — compensate with OS-level isolation or a container.
 8. **Run the desktop build only from a source you trust** and verify the checksum published on the
-   Release page; current desktop builds are unsigned. If you require update provenance, set
-   `MINGDAO_REQUIRE_UPDATE_SIGNATURE=1` so an update package without a valid signature is **rejected**
-   (the default is to install but explicitly report that the signature was not verified).
+   Release page; current desktop builds are unsigned (code signing/notarization is still pending).
+   Update-package **provenance** is enforced by default in packaged builds: an update without a valid
+   ed25519 source signature is **rejected** by `desktop/update-verify.js` (unsigned → `reject`, a
+   present-but-invalid signature is always rejected). The only break-glass is
+   `MINGDAO_ALLOW_UNSIGNED_UPDATE=1`, which installs an unsigned update with a prominent warning;
+   `MINGDAO_REQUIRE_UPDATE_SIGNATURE=1` additionally forces rejection on unpackaged/dev builds.
+   Set neither variable in normal use.
 
 ## Known boundaries
 
@@ -123,9 +127,11 @@ price them in.
    [`docs/CODE-SIGNING.md`](docs/CODE-SIGNING.md), which describes the steps to sign). Update-package
    **source-signature verification is implemented** (`desktop/update-verify.js`: ed25519 over the
    installer bytes, public key pinned in the source; a present-but-invalid signature is always rejected),
-   but the release pipeline does not sign builds yet. Consequently the default policy is
-   `warn-and-install` (install, and state that the signature was not verified); set
-   `MINGDAO_REQUIRE_UPDATE_SIGNATURE=1` to make unsigned updates fail closed.
+   but the release pipeline does not sign builds yet. Because builds are unsigned, the **packaged-build
+   default is `reject`** (fail closed) for any update lacking a valid source signature; only
+   `MINGDAO_ALLOW_UNSIGNED_UPDATE=1` opts into `warn-and-install`, and unpackaged/dev builds do not
+   require a signature unless `MINGDAO_REQUIRE_UPDATE_SIGNATURE=1` is set. See the policy table at the
+   top of `desktop/update-verify.js`.
 4. **IDE plugin token storage needs hardening.** The VS Code and JetBrains plugins drive the local
    WebUI over loopback; the broader item (secure token storage, and distinguishing HTTP 401 from
    "server unreachable") is registered as open work.
