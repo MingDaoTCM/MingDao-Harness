@@ -1,6 +1,6 @@
 # MingDao Harness v0.12.6 发布说明
 
-> 状态：**待发布**（tag `v0.12.6`）
+> 状态：**已发布**（tag `v0.12.6`）
 > 主题：**v0.12.5 三份第三方审计的 P0/P1 修复批**（安全 / 应用模式 / 持久化 / 发布门禁）
 > 性质：**patch，安全与正确性**
 > 依据：`v0.12.5审计/`（3 份报告 + 缺陷跟踪表 21 行 + P0-P1 任务清单 300 行）；分诊见 `docs/AUDIT-v0.12.5-TRIAGE.md`
@@ -71,8 +71,8 @@ POST /api/session {"action":"delete","file":"."}    → 整个 sessions/
 | preflight / doc-lint | ✓ / ✓ |
 | smoke | ✓ |
 | `run-all` | **89 套 / 89 通过**（74 + 15 新套件） |
-| `mutate:shard` | **1128 条**（1036 + 92）/ 4 片 |
-| 覆盖率 | 待发布前复测（新增大量测试，预期不低于 74.8% 基线） |
+| `mutate:shard` | **1128 条**（1036 + 92）/ 4 片全中（本机 macOS）；CI Windows 腿 14 条按平台不可观测 `skipped`（batch66 13 条 + batch110 ⑮ 1 条），其余 **1114 条真跑全中、0 逃逸**（CI 实测 `批次：25/25 全中`） |
+| 覆盖率 | **75.2%**（CI ubuntu20 实测 25153/33454 code-lines；基线 74.8%，**+0.4pp**）· all-lines 52.6% · functions 82%；本机 Node24 实测 75.2%（25147/33454） |
 
 ## 7. 明确**未做**（v0.13.0，逐项见 `docs/AUDIT-v0.12.5-TRIAGE.md` §2）
 
@@ -87,3 +87,7 @@ CLI 长生成缓冲（MDH-M-004）· `agent.js`/`app.js` 结构拆分（M-08）�
 ## 8. 升级方式
 
 - CLI：`npm i -g mingdao-harness@0.12.6`；桌面：应用内「检查更新」；UOS：仍需先手动装一次（v0.12.4 说明）。
+
+## 状态记录
+
+- 2026-12-20T11:43:26.836Z | 状态：已发布 | commit：a50f3eab3407b224dc6f2f86e9d0d43df6c7fe4a | runner：local/darwin/node24 | by：agent-60 | note：v0.12.6 版本 bump 提交 a50f3ea；tag v0.12.6 随此树打
