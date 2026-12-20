@@ -38,7 +38,9 @@ import {
 } from './endpoint.js';
 // UI v2 §13.3：交付物文件操作（打开所在文件夹 / 另存为 / 默认应用打开）的**纯逻辑**层。
 // 路径围栏必须能在单测里零 electron 地逐条验证，所以判据不放本文件（test/desktop-file-actions.js）。
-import { resolveInside, safeFileNameForSave } from './file-actions.js';
+// v0.12.6（审计 H-01 / M-04）：导航 origin 精确比较、IPC 发送方校验、可信 root 白名单、
+// 统一 IPC 门也在这个纯逻辑层里（test/desktop-origin-ipc.js 逐条钉边界）。
+import { resolveInside, safeFileNameForSave, isAllowedAppOrigin, isTrustedIpcSender, createFileIpcGate } from './file-actions.js';
 
 /**
  * v0.11.0（审计 P1）：**签名要求的唯一决策点**——打包版默认要求来源签名，无签名即拒绝；
@@ -176,6 +178,37 @@ async function startServer() {
   dialog.showErrorBox('MingDao Harness', 'WebUI 启动失败：连续 6 次随机端口均被占用，请稍后重试');
   app.quit();
   return null;
+}
+
+/**
+ * v0.12.6（审计 H-01 / M-04）：**主进程自持**的可信工作空间根清单——渲染层送来的 root 不作数。
+ *
+ * 来源全部是主进程能独立读到的目录：
+ *   ① 启动 cwd —— 内置 Web 服务的初始 workingDir，也是 `/api/artifact` 的围栏根（process.cwd()）；
+ *   ② `<MINGDAO_HOME>/workspaces.json`：用户登记的工作空间（切到某工作空间后 state.workingDir 就是它）；
+ *   ③ `<MINGDAO_HOME>/session-workspaces.json`：会话记住的目录（载入会话时服务端会把 workingDir 切到它）。
+ * 每次 IPC 现读（工作空间可在运行中新增/切换，缓存会把刚登记的目录误拒成越界）；读失败只剩 ①。
+ * 取舍：这是"服务端可能正在使用的 workingDir"的**超集**（含陈旧工作空间条目）。它不信任渲染层，
+ * 也不接受任意目录；登记/切换工作空间本身还要过服务端的 allowedRoots（家目录 / 启动目录 / 临时目录）。
+ */
+async function collectTrustedRoots() {
+  /** @type {string[]} */
+  const roots = [process.cwd()];
+  try {
+    // workspace.js 已随内置服务加载（同一 ESM 模块缓存），这里只借它的文件路径与只读读取函数。
+    const ws = await import(pathToFileURL(path.join(srcRoot, 'workspace.js')).href);
+    for (const w of Object.values(ws.loadWorkspaces() || {})) {
+      const d = w && typeof (/** @type {any} */ (w)).dir === 'string' ? /** @type {any} */ (w).dir : '';
+      if (d) roots.push(d);
+    }
+    for (const w of Object.values(ws.loadSessionWorkspaces() || {})) {
+      const d = w && typeof (/** @type {any} */ (w)).dir === 'string' ? /** @type {any} */ (w).dir : '';
+      if (d) roots.push(d);
+    }
+  } catch (e) {
+    appLog('读取可信工作空间清单失败，仅信任启动目录：' + String((e && /** @type {any} */ (e).message) || e));
+  }
+  return roots;
 }
 
 function buildMenu() {
@@ -357,19 +390,23 @@ async function createWindow() {
     }
     return true;
   };
+  // 只允许**本窗口这一个端口**的本机 origin 在窗口内导航；其余链接交给系统浏览器。
+  // v0.6.8（报告一 K-8）：此前判据是 `startsWith('http://127.0.0.1:')`——任何本机端口都放行，
+  // 而本机常有别的服务（开发服务器、日志面板、其它应用的回环端口）；`openExternal` 也**不校验协议**
+  // （`file:`/`smb:`/自定义 scheme 会原样交给系统处理）。现在：端口钉死 + 仅 http(s) 出外链。
+  // v0.12.6（审计 H-01 / M-04）：`String(url).startsWith(allowedOrigin)` 可被 userinfo 形态绕过
+  // ——`http://127.0.0.1:<port>@evil.example/` 的字符串前缀匹配为真，真实 origin 却是
+  // `http://evil.example`。现在统一用 isAllowedAppOrigin：`new URL(url).origin` **精确相等**，
+  // userinfo / 子域 / 相似主机名 / 错端口 / http↔https / 解析失败一律拒（fail-closed）。
+  const allowedOrigin = `http://127.0.0.1:${info.port}`;
   win.webContents.on('did-fail-load', (_e, code, _desc, url) => {
     appLog('did-fail-load code=' + code + ' ' + url);
-    if (code !== -3 && String(url || '').startsWith('http://127.0.0.1:') && guardCrash()) win.webContents.reload();
+    if (code !== -3 && isAllowedAppOrigin(url, allowedOrigin) && guardCrash()) win.webContents.reload();
   });
   win.webContents.on('render-process-gone', (_e, details) => {
     appLog('render-process-gone ' + JSON.stringify(details || {}));
     if (!quitting && guardCrash()) win.webContents.reload();
   });
-  // 只允许**本窗口这一个端口**的本机地址在窗口内导航；其余链接交给系统浏览器。
-  // v0.6.8（报告一 K-8）：此前判据是 `startsWith('http://127.0.0.1:')`——任何本机端口都放行，
-  // 而本机常有别的服务（开发服务器、日志面板、其它应用的回环端口）；`openExternal` 也**不校验协议**
-  // （`file:`/`smb:`/自定义 scheme 会原样交给系统处理）。现在：端口钉死 + 仅 http(s) 出外链。
-  const allowedOrigin = `http://127.0.0.1:${info.port}`;
   const openExternalSafe = (/** @type {any} */ url) => {
     try {
       const u = new URL(String(url));
@@ -383,16 +420,27 @@ async function createWindow() {
     openExternalSafe(url);
     return { action: 'deny' };
   });
-  win.webContents.on('will-navigate', (e, url) => {
-    if (!String(url).startsWith(allowedOrigin)) {
-      e.preventDefault();
-      openExternalSafe(url);
-    }
-  });
+  // 导航守卫（v0.12.6 H-01）：will-navigate（点链接 / JS 改 location / 把链接或文件拖进窗口都是
+  // 顶层导航，Electron 都会发 will-navigate）与 will-redirect（服务端 3xx）走同一精确 origin 判据。
+  // 非本 origin（或解析失败）→ preventDefault + 系统浏览器；日志只记事实，不记 URL（可能带 token）。
+  const guardNavigation = (/** @type {any} */ e, /** @type {any} */ url) => {
+    if (isAllowedAppOrigin(url, allowedOrigin)) return;
+    e.preventDefault();
+    appLog('[nav] 拒绝窗口内导航到非受信来源（已 preventDefault）');
+    openExternalSafe(url);
+  };
+  win.webContents.on('will-navigate', guardNavigation);
+  win.webContents.on('will-redirect', guardNavigation);
   // 原生目录选择器（v0.6.8，负责人要求）：登记/添加工作空间时弹系统对话框，**默认停在当前用户家目录**，
   // 用户点一下就能选中自己的项目目录；取消返回 null（前端据此什么都不做）。
   ipcMain.removeHandler('mdh:pick-directory');
-  ipcMain.handle('mdh:pick-directory', async (_evt, startDir) => {
+  ipcMain.handle('mdh:pick-directory', async (evt, startDir) => {
+    // v0.12.6（H-01 纵深防御）：目录选择器同样只接受主窗口主框架的调用——非受信来源连系统
+    // 对话框都不弹（返回 null 与"用户取消"同形，不向调用方泄露判定细节；日志只记通道名）。
+    if (!isTrustedIpcSender(evt, { allowedOrigin, mainWindow: win })) {
+      appLog('[file-actions] 拒绝非受信 IPC 来源 channel=mdh:pick-directory');
+      return null;
+    }
     try {
       const start = typeof startDir === 'string' && startDir ? startDir : os.homedir();
       const r = await dialog.showOpenDialog(win, {
@@ -410,10 +458,13 @@ async function createWindow() {
   });
 
   // ── UI v2 §13.3：交付物文件操作（打开所在文件夹 / 另存为 / 默认应用打开）─────────────
-  // 渲染层只能送来 `{ path, root }`，而 `root` **不可信**：三个入口都先在主进程用
-  // resolveInside 做**独立**校验（绝对路径 + realpath 目录包含），不通过就完全不碰系统 API
-  // ——不接受渲染层的"请信任我"。能力面保持最小：reveal 只定位、open 只交给系统默认应用、
-  // saveAs 只**复制**（目标由系统保存对话框选）：这里没有任何删除/写入/改名原目录的能力。
+  // v0.12.6（审计 H-01 / M-04）：渲染层送来的 `{ path, root }` **两者都不可信**，分三层把关：
+  //   ① 发送方：三个通道统一经 createFileIpcGate 注册 —— 必须是主窗口主框架 + 精确受信 origin，
+  //      否则 `{ok:false,error:'拒绝：非受信来源'}`（handler 不执行；审计日志只记通道名）；
+  //   ② root：**不再由渲染层说了算**。主进程自持可信 root 清单（collectTrustedRoots：启动 cwd +
+  //      workspaces.json 登记目录 + session-workspaces.json 会话目录），不在清单内直接拒；
+  //   ③ 通过后 handler 内仍先用 resolveInside 做 realpath 目录包含复核（原有围栏不变），才碰系统 API。
+  // 能力面保持最小：reveal 只定位、open 只交给系统默认应用、saveAs 只**复制**（目标由系统保存对话框选）。
   /** @param {any} err @returns {string} */
   const fileActionErr = (err) => String((err && err.message) || err);
   /** 内部日志只记通道名与路径（交付物路径本身不含凭据；截断避免超长行）。 */
@@ -423,14 +474,18 @@ async function createWindow() {
     logFileAction('拒绝越界路径 channel=' + channel + ' path=' + String(target).slice(0, 300));
     return { ok: false, error: '越界路径' };
   };
-  /** IPC 载荷一律按对象读，畸形载荷当空对象（字段类型再由 resolveInside 判定）。 */
-  const fileActionPayload = (/** @type {any} */ payload) =>
-    payload && typeof payload === 'object' ? payload : {};
+  /** 交付物三个 IPC handler 的统一注册器（发送方校验 + 可信 root 校验 + 畸形载荷归一都在门里）。 */
+  const registerFileIpc = createFileIpcGate({
+    ipcMain,
+    allowedOrigin,
+    mainWindow: win,
+    readTrustedRoots: collectTrustedRoots,
+    log: appLog,
+    deny: denyFileAction,
+  });
 
   // 打开所在文件夹：只定位，不执行文件内容。
-  ipcMain.removeHandler('mdh:reveal-file');
-  ipcMain.handle('mdh:reveal-file', async (_evt, payload) => {
-    const { path: target, root } = fileActionPayload(payload);
+  registerFileIpc('mdh:reveal-file', async ({ path: target }, root) => {
     const r = resolveInside(root, target);
     if (!r.ok) return denyFileAction('mdh:reveal-file', target);
     if (!fs.existsSync(r.path)) return { ok: false, error: '文件不存在' };
@@ -444,9 +499,7 @@ async function createWindow() {
   });
 
   // 另存为：源必须是 root 内的普通文件；目标路径**只**来自系统保存对话框（copyFile，不移动/不删除）。
-  ipcMain.removeHandler('mdh:save-file-as');
-  ipcMain.handle('mdh:save-file-as', async (_evt, payload) => {
-    const { path: target, root, defaultName } = fileActionPayload(payload);
+  registerFileIpc('mdh:save-file-as', async ({ path: target, defaultName }, root) => {
     const r = resolveInside(root, target);
     if (!r.ok) return denyFileAction('mdh:save-file-as', target);
     try {
@@ -487,9 +540,7 @@ async function createWindow() {
   });
 
   // 用默认应用打开：openPath 成功返回空字符串，失败返回可读错误文案（Electron 契约）。
-  ipcMain.removeHandler('mdh:open-file');
-  ipcMain.handle('mdh:open-file', async (_evt, payload) => {
-    const { path: target, root } = fileActionPayload(payload);
+  registerFileIpc('mdh:open-file', async ({ path: target }, root) => {
     const r = resolveInside(root, target);
     if (!r.ok) return denyFileAction('mdh:open-file', target);
     if (!fs.existsSync(r.path)) return { ok: false, error: '文件不存在' };

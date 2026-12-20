@@ -13,6 +13,8 @@
 //   ④ 源码接线绊线：main.js 三个 handler **都先 resolveInside 再调系统 API**（不是直接 shell.*），
 //      越界统一 `{ok:false,error:'越界路径'}` 且写 appLog；preload 暴露 `fileActions` 三方法，
 //      且 ipcRenderer **只解构 + .invoke**，从不作为暴露键/值；run-all 已登记本套件。
+//      v0.12.6（H-01/M-04）：三个通道统一经 createFileIpcGate 注册（发送方校验 + 主进程可信 root
+//      白名单）；origin 精确比较 / IPC 发送方 / root 白名单的逐条边界见 test/desktop-origin-ipc.js。
 //
 // 诚实边界：真实 `shell.showItemInFolder` / `showSaveDialog` / `openPath` 的**跨平台行为**
 // 需要真机验证（Windows 资源管理器高亮、macOS Finder、Linux 文件管理器差异），
@@ -228,16 +230,24 @@ try {
 
   // ---------- ⑬ 源码接线：main.js 三个 handler 都先 resolveInside 再调系统 API ----------
   {
-    /** 取一个 handler 的源码段（到下一个 removeHandler 注册为止）。 */
+    /**
+     * 取一个 handler 的源码段（到下一个 registerFileIpc 注册为止）。
+     * v0.12.6（H-01/M-04）：三个通道统一经 createFileIpcGate 的 registerFileIpc 注册，
+     * 不再各自 ipcMain.handle / ipcMain.removeHandler。
+     */
     const handlerBody = (/** @type {string} */ channel) => {
-      const marker = `ipcMain.handle('${channel}'`;
+      const marker = `registerFileIpc('${channel}'`;
       const start = mainSrc.indexOf(marker);
-      assert.ok(start >= 0, `main.js 必须注册 ${channel}`);
+      assert.ok(start >= 0, `main.js 必须经统一 wrapper 注册 ${channel}`);
       const rest = mainSrc.slice(start);
-      const next = rest.indexOf("ipcMain.removeHandler('", 1);
+      const next = rest.indexOf("registerFileIpc('", 1);
       return next > 0 ? rest.slice(0, next) : rest;
     };
-    assert.match(mainSrc, /import \{ resolveInside, safeFileNameForSave \} from '\.\/file-actions\.js'/, 'main.js 必须静态导入 file-actions 的纯逻辑');
+    assert.match(
+      mainSrc,
+      /import \{[^}]*\bresolveInside\b[^}]*\bsafeFileNameForSave\b[^}]*\} from '\.\/file-actions\.js'/,
+      'main.js 必须静态导入 file-actions 的纯逻辑（含 resolveInside / safeFileNameForSave）'
+    );
 
     const reveal = handlerBody('mdh:reveal-file');
     const saveAs = handlerBody('mdh:save-file-as');
@@ -270,15 +280,27 @@ try {
     assert.match(mainSrc, /error: '越界路径'/, '越界必须返回 {ok:false,error:"越界路径"}');
     assert.match(mainSrc, /logFileAction\('拒绝越界路径 channel='/, '越界必须写 appLog（可审计）');
     assert.match(mainSrc, /const logFileAction = \([\s\S]{0,80}appLog\('\[file-actions\] '/, 'appLog 必须带 [file-actions] 前缀');
-    assert.match(mainSrc, /payload && typeof payload === 'object' \? payload : \{\}/, '畸形 IPC 载荷必须当空对象处理（不能因 TypeError 崩主进程）');
+    // v0.12.6：畸形载荷归一移到了统一 wrapper（file-actions.js 的 createFileIpcGate）里。
+    assert.match(fileActionsSrc, /payload && typeof payload === 'object' \? payload : \{\}/, '畸形 IPC 载荷必须当空对象处理（不能因 TypeError 崩主进程）');
     // 三个 handler 都从载荷里取 root 并只用 resolveInside 的返回值——不得把渲染层原样 target 交给 shell
     for (const channel of ['mdh:reveal-file', 'mdh:save-file-as', 'mdh:open-file']) {
-      assert.ok(mainSrc.includes(`ipcMain.removeHandler('${channel}')`), `${channel} 必须先 removeHandler（重复注册守卫）`);
+      assert.ok(mainSrc.includes(`registerFileIpc('${channel}'`), `${channel} 必须经统一 wrapper 注册`);
+      assert.ok(!mainSrc.includes(`ipcMain.handle('${channel}'`), `${channel} 不得绕过 wrapper 直接 ipcMain.handle`);
+      assert.ok(!mainSrc.includes(`ipcMain.removeHandler('${channel}')`), `${channel} 的 removeHandler 必须由 wrapper 统一做`);
     }
+    // 重复注册守卫与发送方/可信 root 校验都在 wrapper 里（不是各 handler 自己复制一份）。
+    assert.match(fileActionsSrc, /ipcMain\.removeHandler\(channel\)/, 'wrapper 必须先 removeHandler（重复注册守卫）');
+    assert.match(fileActionsSrc, /isTrustedIpcSender\(event, \{ allowedOrigin, mainWindow \}\)/, 'wrapper 必须先校验 IPC 发送方（主窗口主框架 + 精确 origin）');
+    assert.match(fileActionsSrc, /trustedRootOf\(p\.root, roots\)/, 'wrapper 必须把渲染层 root 交给主进程可信根白名单判定');
+    // 主进程侧的可信根来源：启动 cwd + 登记工作空间 + 会话工作空间（不从渲染层取）。
+    assert.match(mainSrc, /const registerFileIpc = createFileIpcGate\(\{/, 'main.js 必须用统一 IPC 门注册交付物 handler');
+    assert.match(mainSrc, /readTrustedRoots: collectTrustedRoots/, '统一门必须接主进程自持的可信 root 读取器');
+    assert.match(mainSrc, /async function collectTrustedRoots\(\) \{[\s\S]{0,1600}loadWorkspaces\(\)[\s\S]{0,400}loadSessionWorkspaces\(\)/, '可信 root 必须来自主进程可独立读取的工作空间登记/会话映射');
+    assert.match(mainSrc, /const roots = \[process\.cwd\(\)\]/, '可信 root 必须含 Web 服务启动 cwd（/api/artifact 的围栏根）');
     assert.doesNotMatch(mainSrc, /shell\.showItemInFolder\(target\)/, '不得把渲染层原样 target 直接交给 showItemInFolder');
     assert.doesNotMatch(mainSrc, /shell\.openPath\(target\)/, '不得把渲染层原样 target 直接交给 openPath');
     assert.doesNotMatch(mainSrc, /copyFile\(target,/, '不得把渲染层原样 target 当复制源');
-    ok('⑭ 接线：越界统一 {ok:false,error} + appLog 审计 + 畸形载荷不崩 + 不信任原样 target');
+    ok('⑭ 接线：越界统一 {ok:false,error} + appLog 审计 + 畸形载荷不崩 + 统一门校验发送方/可信 root + 不信任原样 target');
   }
 
   // ---------- ⑮ preload：fileActions 三方法通道与载荷形状 ----------

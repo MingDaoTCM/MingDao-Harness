@@ -8278,7 +8278,31 @@ const isPosix111 = process.platform !== 'win32';
       // 「写不完」这个事实只有把载荷做到缓冲之上才会稳定暴露出来。
       const huge = 'x'.repeat(4 * 1024 * 1024);
       const big = 'x'.repeat(200 * 1024);
-      const closeStdinCmd = `${process.execPath} -e "require('node:fs').closeSync(0); setTimeout(()=>{}, 300)"`;
+      // v0.12.6（审计 H-04 / MDH-M-006）：**所有**把 node 可执行路径拼进 shell 命令的地方都必须走
+      // 这个 helper —— JSON.stringify 同时处理空格 / & / 非 ASCII / 引号 / 反斜杠（cmd.exe 与 sh 都认）。
+      // 此前只有 readAllCmd 加了引号；closeStdinCmd / hooks2 / hooks3 还是裸插值 `${process.execPath}`：
+      // Windows 默认 `C:\Program Files\nodejs\node.exe` 会在空格处被 cmd.exe 拆词 → hook 无输出 →
+      // hooks.js fail-closed 判 block（hooks2/hooks3 期望 approve 的对照必败 → `mingdao update` 回滚）。
+      // 这里不放宽任何 fail-closed 断言，只修命令字符串的引号。
+      const nodeHookCmd = (/** @type {string} */ exePath, /** @type {string} */ js) =>
+        `${JSON.stringify(exePath)} -e ${JSON.stringify(js)}`;
+      // 回归：含空格 / & / 非 ASCII 的可执行路径必须被引号包裹（裸插值会被 shell 拆词/截断）。
+      for (const exePath of ['C:\\Program Files\\nodejs\\node.exe', 'C:\\A & B\\node.exe', 'C:\\用户\\node.exe']) {
+        const cmd = nodeHookCmd(exePath, "process.stdout.write('{\"decision\":\"approve\"}')");
+        assert.ok(cmd.startsWith(JSON.stringify(exePath) + ' -e '), `hook cmd 必须用 JSON.stringify 包裹 exe 路径（空格/&/非 ASCII）：${exePath}`);
+        assert.ok(!cmd.startsWith(exePath + ' '), `hook cmd 不得裸插值 exe 路径（无引号）：${exePath}`);
+      }
+      const closeStdinCmd = nodeHookCmd(process.execPath, "require('node:fs').closeSync(0); setTimeout(()=>{}, 300)");
+      const readAllCmd = nodeHookCmd(process.execPath, "let n=0;process.stdin.on('data',d=>{n+=d.length});process.stdin.on('end',()=>process.exit(0))");
+      const hooks2Cmd = nodeHookCmd(process.execPath, "process.stdout.write('{\"decision\":\"approve\"}')");
+      const hooks3Cmd = nodeHookCmd(process.execPath, "let s='';process.stdin.on('data',d=>s+=d);process.stdin.on('end',()=>process.stdout.write(s.includes('payload-marker')?'{\"decision\":\"approve\"}':'{\"decision\":\"block\"}'))");
+      // v0.12.6（H-04）：四处 hook 命令**都**必须以带引号的 execPath 开头——只要哪一处退回裸插值
+      // `${process.execPath}`，这里当场红（Windows 上则表现为 hook 被拆词 → fail-closed block）。
+      // 这段断言放在**创建任何 hook 之前**：否则 Windows 语义的失败（hook 被拆词 → block）会先撞上
+      // "期望 approve"的断言，把引号回归的报错关键字淹没掉。
+      for (const cmd of [closeStdinCmd, readAllCmd, hooks2Cmd, hooks3Cmd]) {
+        assert.ok(cmd.startsWith(JSON.stringify(process.execPath) + ' -e '), `每个 hook 命令都必须以 JSON.stringify(execPath) 加引号开头（不得裸插值）：${cmd.slice(0, 80)}`);
+      }
       const hooks = HK.createHooks(
         { PreToolUse: [{ matcher: 'write', cmd: closeStdinCmd }] },
         homeH,
@@ -8293,13 +8317,12 @@ const isPosix111 = process.platform !== 'win32';
       // `C:\Program Files\nodejs\node.exe`，不加引号会被 cmd.exe 按空格拆词 → hook 非 0 退出
       // 且无输出 → hooks.js fail-closed 判 block（测试期望 approve，Windows 腿必红）。
       // 与 test/tools-hardening.js 的同类写法一致（JSON.stringify 同时处理引号与转义）。
-      const readAllCmd = `${JSON.stringify(process.execPath)} -e "let n=0;process.stdin.on('data',d=>{n+=d.length});process.stdin.on('end',()=>process.exit(0))"`;
       const hooksRead = HK.createHooks({ PreToolUse: [{ matcher: 'write', cmd: readAllCmd }] }, homeH, {});
       const rRead = await hooksRead.pre('write', { path: 'a.txt', content: big });
       assert.equal(rRead.decision, 'approve', `hook 读完全部载荷但没给判定时必须放行，实际 ${JSON.stringify(rRead)}`);
       // 对照 B：hook 明确给出 approve 时仍应尊重（它本就没打算读 stdin，不能误伤）
       const hooks2 = HK.createHooks(
-        { PreToolUse: [{ matcher: 'write', cmd: `${process.execPath} -e "process.stdout.write('{\\"decision\\":\\"approve\\"}')"` }] },
+        { PreToolUse: [{ matcher: 'write', cmd: hooks2Cmd }] },
         homeH,
         {}
       );
@@ -8307,7 +8330,7 @@ const isPosix111 = process.platform !== 'win32';
       assert.equal(r2.decision, 'approve', `hook 明确 approve 时应尊重其判定（避免误伤既有策略），实际 ${JSON.stringify(r2)}`);
       // 对照：正常情况下 hook 能收到载荷（小载荷 + 读 stdin 的 hook 应拿到内容）
       const hooks3 = HK.createHooks(
-        { PreToolUse: [{ matcher: 'write', cmd: `${process.execPath} -e "let s='';process.stdin.on('data',d=>s+=d);process.stdin.on('end',()=>process.stdout.write(s.includes('payload-marker')?'{\\"decision\\":\\"approve\\"}':'{\\"decision\\":\\"block\\"}'))"` }] },
+        { PreToolUse: [{ matcher: 'write', cmd: hooks3Cmd }] },
         homeH,
         {}
       );

@@ -1,8 +1,11 @@
-// 交付物文件操作（UI v2 §13.3）的**纯逻辑**层：路径围栏 + 默认文件名派生。
+// 交付物文件操作（UI v2 §13.3）的**纯逻辑**层：路径围栏 + 默认文件名派生；
+// v0.12.6 起还承载 Electron 信任边界判据（H-01 / M-04）：导航 origin 精确比较、
+// IPC 发送方校验、可信 root 白名单、统一 IPC 门（见文件末尾）。
 //
 // 为什么单独一层：main.js 是 Electron 主进程（单测里起不来），而「这个路径到底能不能碰」
 // 是安全判据，必须能零 electron、零窗口、零网络地逐条钉边界
-// （`test/desktop-file-actions.js`）。本文件只 import Node 内置 `node:fs` / `node:path`。
+// （`test/desktop-file-actions.js` / `test/desktop-origin-ipc.js`）。本文件只 import
+// Node 内置 `node:fs` / `node:path`。
 //
 // 安全模型（与 `src/workspace.js` 的 realpath 围栏同一口径）：
 //   · 渲染进程送来的 `root` / `path` 一律**不可信**——本模块只回答「这个绝对路径是否真的
@@ -153,4 +156,216 @@ export function safeFileNameForSave(name) {
   const chars = Array.from(cleaned);
   if (chars.length > MAX_SAVE_NAME_LENGTH) cleaned = chars.slice(0, MAX_SAVE_NAME_LENGTH).join('');
   return cleaned;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// v0.12.6（审计 H-01 / M-04）：Electron 主进程的**信任边界判据**（零 electron，可单测）。
+//
+// 这些判据与路径围栏同属"必须在单测里逐条钉边界"的安全逻辑，所以放在本模块；main.js 只接线：
+//   · isAllowedAppOrigin —— 窗口内导航 / 重定向 / IPC 发送方的 origin **精确**比较
+//     （new URL(url).origin === allowedOrigin；不是 startsWith）；
+//   · isTrustedIpcSender —— IPC 必须来自**主窗口的主框架**，且该框架当前仍是受信 origin；
+//   · trustedRootOf —— 渲染层送来的 root 必须落在主进程自持的可信工作空间根之内；
+//   · createFileIpcGate —— 三个交付物 IPC handler 的统一注册器（发送方 + 可信 root 校验只做一处）。
+// 判据不做"前缀/字符串包含"这类可绕过比较；解析失败/畸形对象/异常一律 false（fail-closed）。
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Windows 路径比较大小写不敏感（与 workspace.js 的 normPath 同口径）。 */
+const normTrustPath = (/** @type {string} */ s) => (process.platform === 'win32' ? s.toLowerCase() : s);
+
+/**
+ * 窗口内导航（含重定向）与 IPC 发送方 URL 是否属于**本窗口这一个 origin**。
+ *
+ * 判据是 `new URL(url).origin === new URL(allowedOrigin).origin` 的**精确相等**：
+ *   · `http://127.0.0.1:3210@evil.example/` 的 origin 是 `http://evil.example` → 拒；
+ *   · 子域 / 相似主机名 / 错端口 / http↔https / `javascript:` / `file:` / `data:` / `blob:` → 拒；
+ *   · 带 userinfo 的 URL 一律拒（即使 host 恰好是回环——没有理由让带凭据的 URL 进来）；
+ *   · 空白/空串/非字符串/解析失败 → 拒。
+ * 注意：WHATWG 解析会把 `http://2130706433:3210/`、`http://127.1:3210/` 归一成同一个回环
+ * origin——那是**同一个源**，放行不构成跨源；`http://127.0.0.1:3210\\@evil.example/` 会被
+ * 归一成 `http://127.0.0.1:3210/@evil.example/`（回环主机、路径以 @ 开头），同样是本 origin。
+ *
+ * @param {unknown} url 待判 URL（字符串；URL 实例也接受）
+ * @param {unknown} allowedOrigin 只接受 `http://127.0.0.1:<port>` 这种**纯 origin** 字符串
+ * @returns {boolean}
+ */
+export function isAllowedAppOrigin(url, allowedOrigin) {
+  if (typeof allowedOrigin !== 'string' || !allowedOrigin) return false;
+  /** @type {URL} */
+  let expected;
+  try {
+    expected = new URL(allowedOrigin);
+  } catch {
+    return false;
+  }
+  if (expected.protocol !== 'http:' && expected.protocol !== 'https:') return false;
+  // allowedOrigin 必须是纯 origin（不能带路径/查询/片段/userinfo）——调用方传错时宁可全拒。
+  if (expected.username || expected.password || expected.pathname !== '/' || expected.search || expected.hash) return false;
+  /** @type {string} */
+  let raw;
+  if (typeof url === 'string') raw = url;
+  else if (url instanceof URL) raw = url.href;
+  else return false;
+  /** @type {URL} */
+  let u;
+  try {
+    u = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+  if (u.username || u.password) return false; // 带 userinfo 的 URL 一律拒（含 user:pass@127.0.0.1）
+  return u.origin === expected.origin;
+}
+
+/**
+ * 两个 WebFrameMain 是否同一框架：优先对象身份（Electron 对同一 frame 返回同一实例），
+ * 再兜底比较 frameTreeNodeId（Electron 文档保证该整数唯一标识一棵 frame tree 的节点）。
+ * 两者都拿不到/为 undefined 时按"不同"处理（fail-closed）。
+ *
+ * @param {any} a
+ * @param {any} b
+ * @returns {boolean}
+ */
+function sameWebFrame(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const idA = a.frameTreeNodeId;
+  const idB = b.frameTreeNodeId;
+  return Number.isInteger(idA) && Number.isInteger(idB) && idA === idB;
+}
+
+/**
+ * IPC 事件是否来自**主窗口的主框架**，且该框架当前仍位于受信 origin。
+ *
+ * 三道判据（全部必须为真）：
+ *   ① `event.sender === mainWindow.webContents` —— 其它窗口 / 其它 webContents 的发送方一律拒；
+ *   ② `event.senderFrame` 是主框架 —— iframe/子框架**即使同源**也拒；
+ *   ③ `event.senderFrame.url` 的 origin 精确等于 allowedOrigin —— 页面若被导航到外站
+ *      （导航守卫失效时的纵深防御）preload 能力也不再被接受。
+ * 任何字段缺失/畸形/getter 抛错 → false（fail-closed）。
+ *
+ * @param {any} event Electron IpcMainInvokeEvent 形状的对象
+ * @param {{allowedOrigin?: unknown, mainWindow?: any}} [options]
+ * @returns {boolean}
+ */
+export function isTrustedIpcSender(event, options) {
+  try {
+    const allowedOrigin = options && options.allowedOrigin;
+    const mainWindow = options && options.mainWindow;
+    if (!event || !mainWindow || !mainWindow.webContents) return false;
+    const wc = mainWindow.webContents;
+    if (event.sender !== wc) return false;
+    const mainFrame = wc.mainFrame;
+    const frame = event.senderFrame;
+    if (!mainFrame || !frame) return false;
+    if (!sameWebFrame(frame, mainFrame)) return false;
+    if (typeof frame.url !== 'string' || !frame.url) return false;
+    return isAllowedAppOrigin(frame.url, allowedOrigin);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 规范化一个目录路径（realpath + 必须是已存在目录）；非法/不存在/非目录 → null。
+ * @param {unknown} p
+ * @returns {string | null}
+ */
+function realDirOf(p) {
+  if (typeof p !== 'string' || !p.trim() || p.includes('\0')) return null;
+  if (!path.isAbsolute(p)) return null;
+  try {
+    const real = fs.realpathSync(p);
+    return fs.statSync(real).isDirectory() ? real : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 渲染层送来的 `root` 是否落在**主进程自持的可信根**之内；通过时返回规范化后的 root 本身。
+ *
+ * 为什么不是"直接信 root"：`resolveInside(root, target)` 只保证 target 在**调用方自己给的**
+ * root 里——root 任意时这条围栏等于没有。这里的 `trustedRoots` 只能来自主进程能独立读到的
+ * 清单（启动 cwd / workspaces.json / session-workspaces.json），渲染层无从扩写。
+ *
+ * 判定：root realpath 后**等于**某个可信根，或位于其**子目录**（子目录只会收窄范围，不是提权）；
+ * 父目录/前缀近似兄弟目录（`/a/b-evil`）/符号链接逃逸（realpath 到外面）/不存在/非目录 → 拒。
+ * 返回的 root 是 realpath 后的路径，后续 resolveInside 的围栏仍照常生效。
+ *
+ * @param {unknown} root 渲染层声明的 root（不可信）
+ * @param {unknown} trustedRoots 主进程收集的可信根列表（可迭代）
+ * @returns {{ok: true, root: string} | {ok: false, reason: string}}
+ */
+export function trustedRootOf(root, trustedRoots) {
+  const realRoot = realDirOf(root);
+  if (!realRoot) return { ok: false, reason: 'root 不存在或不是目录' };
+  /** @type {unknown[]} */
+  let list = [];
+  if (Array.isArray(trustedRoots)) list = trustedRoots;
+  else if (trustedRoots && typeof (/** @type {any} */ (trustedRoots))[Symbol.iterator] === 'function') list = Array.from(/** @type {any} */ (trustedRoots));
+  const nr = normTrustPath(realRoot);
+  for (const t of list) {
+    const realT = realDirOf(t);
+    if (!realT) continue; // 不存在的可信根条目直接忽略（不猜、不扩大范围）
+    const nt = normTrustPath(realT);
+    const withSep = nt.endsWith(path.sep) ? nt : nt + path.sep;
+    if (nr === nt || nr.startsWith(withSep)) return { ok: true, root: realRoot };
+  }
+  return { ok: false, reason: 'root 不在主进程可信工作空间清单内' };
+}
+
+/**
+ * 交付物文件操作 IPC 的**统一注册器**（v0.12.6 审计 H-01 / M-04）：发送方校验 + 可信 root 校验
+ * 收在一处，三个 handler 全部经它注册（main.js 不再直接 ipcMain.handle 这三个通道）。
+ *
+ * 校验顺序：
+ *   ① isTrustedIpcSender —— 不是主窗口主框架 / 非受信 origin → `{ok:false,error:'拒绝：非受信来源'}`，
+ *      handler 绝不执行；审计日志**只记通道名**（不记 URL/路径：URL 可能带访问令牌，路径可能含用户名）；
+ *   ② 载荷归一只按对象读（畸形载荷当空对象，不因 TypeError 崩主进程）；
+ *   ③ root 必须通过 trustedRootOf(rendererRoot, await readTrustedRoots()) → 否则走 deny()；
+ *   ④ 才调用 handler(payload, canonicalRoot)（handler 内仍先用 resolveInside 复核 target）。
+ *
+ * 依赖注入（本模块零 electron）：单测用假 ipcMain / event 即可行为级验证整条门禁。
+ *
+ * @param {{
+ *   ipcMain: {removeHandler: (channel: string) => void, handle: (channel: string, listener: (...args: any[]) => any) => void},
+ *   allowedOrigin?: unknown,
+ *   mainWindow?: any,
+ *   readTrustedRoots?: () => (string[] | Promise<string[]>),
+ *   log?: (line: string) => void,
+ *   deny?: (channel: string, target: any) => any,
+ * }} deps
+ * @returns {(channel: string, handler: (payload: any, root: string) => any) => void}
+ */
+export function createFileIpcGate({ ipcMain, allowedOrigin, mainWindow, readTrustedRoots, log, deny }) {
+  if (!ipcMain || typeof ipcMain.handle !== 'function' || typeof ipcMain.removeHandler !== 'function') {
+    throw new TypeError('createFileIpcGate 需要 ipcMain（removeHandler/handle）');
+  }
+  const writeLog = typeof log === 'function' ? log : () => {};
+  const denyRoot = typeof deny === 'function' ? deny : () => ({ ok: false, error: '越界路径' });
+  return function registerFileIpc(/** @type {string} */ channel, /** @type {(payload: any, root: string) => any} */ handler) {
+    ipcMain.removeHandler(channel);
+    ipcMain.handle(channel, async (/** @type {any} */ event, /** @type {any} */ payload) => {
+      if (!isTrustedIpcSender(event, { allowedOrigin, mainWindow })) {
+        writeLog('[file-actions] 拒绝非受信 IPC 来源 channel=' + channel);
+        return { ok: false, error: '拒绝：非受信来源' };
+      }
+      const p = payload && typeof payload === 'object' ? payload : {};
+      /** @type {unknown[]} */
+      let roots = [];
+      try {
+        if (typeof readTrustedRoots === 'function') roots = (await readTrustedRoots()) || [];
+      } catch {
+        roots = []; // 读不到可信根 → 清单为空 → 一律拒（fail-closed）
+      }
+      const trust = trustedRootOf(p.root, roots);
+      if (!trust.ok) {
+        writeLog('[file-actions] 拒绝非受信 root channel=' + channel);
+        return denyRoot(channel, p.path);
+      }
+      return handler(p, trust.root);
+    });
+  };
 }

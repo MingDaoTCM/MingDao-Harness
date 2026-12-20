@@ -7,6 +7,10 @@
 //   · 只暴露**白名单函数**，不暴露 ipcRenderer 本体、不暴露 Node（渲染进程仍拿不到 require/fs）；
 //   · 通道名写死，主进程侧对参数只当"起点目录 / 待操作文件"用，不做任何字符串拼接，
 //     且所有路径参数都会在主进程用 resolveInside 独立复核（渲染层传的 root 不可信）；
+//   · v0.12.6（审计 H-01 / M-04）：这里的 `root` 只是**声明**——主进程用自持的可信工作空间
+//     清单（workspaces.json / session-workspaces.json / 启动 cwd）复核，并校验 IPC 发送方
+//     必须来自主窗口主框架 + 精确受信 origin（见 main.js 的 createFileIpcGate）。
+//     本文件只转发 `{path, root}`，绝不自己扩权；仍不暴露 ipcRenderer 本体。
 //   · sandbox: true + contextIsolation: true 不变——preload 只能碰 contextBridge/ipcRenderer。
 const { contextBridge, ipcRenderer } = require('electron');
 
@@ -20,7 +24,8 @@ contextBridge.exposeInMainWorld('__MDH_DESKTOP__', {
    *   · reveal：在文件管理器里定位文件（不执行内容）；
    *   · saveAs：另存为（主进程只做复制，目标由系统保存对话框选择）；
    *   · open：交给系统默认应用打开。
-   * path / root 都由主进程用 resolveInside（realpath 目录包含）复核，越界一律拒绝。
+   * root 必须是主进程可信工作空间之一（否则拒绝），path 再由 resolveInside（realpath 目录包含）
+   * 复核，越界一律拒绝；发送方不是主窗口主框架/受信 origin 时返回 `拒绝：非受信来源`。
    */
   fileActions: {
     reveal: (path, root) => ipcRenderer.invoke('mdh:reveal-file', { path, root }),
