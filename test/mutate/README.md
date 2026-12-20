@@ -19,7 +19,7 @@ node test/mutate/run.mjs batch12    # 只跑某一批
 
 ## 变异总数
 
-变异总数：1036（由 `scripts/doc-lint.mjs` 守卫：文档里的数字必须等于各 `batch*.mjs` 里真实的 `name:` 条数，漂移即 CI 红）。
+变异总数：1128（由 `scripts/doc-lint.mjs` 守卫：文档里的数字必须等于各 `batch*.mjs` 里真实的 `name:` 条数，漂移即 CI 红）。
 
 > v2 M2（UI v2 主界面重排：工具行 / 消息节奏 / 流式增量 / 内联确认卡）：在既有
 > `batch45-visual` 上追加 §165 的 9 条——⑩ 工具行成功默认展开（折叠策略失效）/
@@ -67,6 +67,11 @@ no-dpkg 直接 manual 且原因可区分、126 与 127 分开解释、os-release
 adapter 识别、系统安装器优先、manual(immutable)、kind 标记、安装器退出 0 只算 handedOff、开发者模式文案、双探测接线。
 > `batch108-oss-canonical`（4 条）——OSS 签名串必须用原始 key（真机：含空格产物名被编码成 `%20` → 403，v0.12.4 publish 8/12 失败）；
 外加 publish 上传前必须 mv 空格→点号、必须直传 OSS。
+> `batch109-persistence-fence`（10 条）——S-01 会话删除/改名路径围栏、M-02 分享写锁、M-06 锁 ENOENT 重试、MDH-M-008 非回环明文拒启。
+> `batch110-desktop-origin-smoke`（19 条）——H-01/M-04 精确 origin、IPC 发送方、可信 root、smoke hook 引号。
+> `batch111-app-security-protocol`（27 条）——H-03 端点绑定、H-02 envKey 与 custom 回退、H-05 文件过期与清理、M-01 配置回滚、M-03 TTS 计费字符/ASR 采样率、预算。
+> `batch112-webapp-consistency`（24 条）——MDH-M-001 闸门、MDH-M-002 历史投影、MDH-M-003 usageUnknown、MDH-L-006 tint-brand。
+> `batch113-release-deps-mutation`（13 条）——H-06 postversion、H-01 依赖审计门禁、M-11 变异判定、MDH-L-004 发布状态。
 
 > v0.11.2（UI v2 §13.1，编辑用户消息后重发 —— 服务端原子截断 + 可撤销恢复）：新增
 > `batch102-session-edit`（9 条）——① `file` 不校验路径字符（`../x.jsonl` 被 `path.basename`
@@ -271,7 +276,7 @@ node test/mutate/run.mjs --changed HEAD~1 --select-only   # 只看会跑哪些�
 | --- | --- | --- |
 | **提交前**（2 秒，只查结构） | `npm run preflight` | **0.03 秒** |
 | **日常迭代**（只跑受影响的批次） | `npm run mutate:changed` | 1–6 分钟（6–17/70 批） |
-| **发版前**（全量，必须） | `node test/mutate/run.mjs`（93 批 1036 条） | ~25 分钟 |
+| **发版前**（全量，必须） | `node test/mutate/run.mjs`（93 批 1128 条） | ~25 分钟 |
 | **发版前（推荐，并行）** | `npm run mutate:shard`（默认 4 片） | **约 8 分钟**（实测 73 批全中） |
 
 `shard.mjs` 的做法：按批次体积做 LPT 分桶 → 每片一个 **独立 `git worktree`**（HEAD）+ 独立

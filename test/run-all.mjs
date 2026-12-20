@@ -145,6 +145,27 @@ const SUITES = [
   // v0.11.1（审计 C-1/H-4/M-9）：应用模式**往返**——真实 SSE → 落盘 → 回放含 signature；
   // latest_reminder 消息接线；模型回落可见（假 fetch + 临时 home，零网络）
   ['app-mode-roundtrip', 'node', ['test/app-mode-roundtrip.js']],
+  // —— v0.12.6 审计修复批次（三份 v0.12.5 审计）——
+  // 持久化/锁/同步：S-01 会话删除围栏、M-02 分享写锁、M-06 锁 ENOENT 重试、MDH-M-008 非回环明文拒启
+  ['session-delete-fence', 'node', ['test/session-delete-fence.js']],
+  ['sync-share-lock', 'node', ['test/sync-share-lock.js']],
+  ['lock-enoent-retry', 'node', ['test/lock-enoent-retry.js']],
+  ['sync-tls-fence', 'node', ['test/sync-tls-fence.js']],
+  // 应用模式安全/协议：H-03 端点绑定、H-02 envKey、H-05 文件生命周期、M-01 配置回滚、M-03 TTS/ASR
+  ['app-endpoint-binding', 'node', ['test/app-endpoint-binding.js']],
+  ['app-security-lifecycle', 'node', ['test/app-security-lifecycle.js']],
+  // 应用模式一致性：MDH-M-001 闸门、MDH-M-002 历史投影、MDH-M-003 usageUnknown、MDH-L-006 tint-brand
+  ['app-gate', 'node', ['test/app-gate.js']],
+  ['app-projection', 'node', ['test/app-projection.js']],
+  ['app-usage', 'node', ['test/app-usage.js']],
+  ['app-ui-tokens', 'node', ['test/app-ui-tokens.js']],
+  // 桌面：H-01/M-04 精确 origin + IPC 发送方 + 可信 root
+  ['desktop-origin-ipc', 'node', ['test/desktop-origin-ipc.js']],
+  // 发布/依赖/变异判定：H-06 postversion、H-01 依赖审计门禁、M-11 判定、MDH-L-004 发布状态
+  ['release-scripts', 'node', ['test/release-scripts.js']],
+  ['dependency-audit', 'node', ['test/dependency-audit.js']],
+  ['release-state', 'node', ['test/release-state.js']],
+  ['mutate-judge', 'node', ['test/mutate-judge.js']],
   // Windows 上 npm 需以 npm.cmd 调用（workbuddy 报告：spawn('npm') 无 shell 在 Windows 必 ENOENT）
   ['bench', process.platform === 'win32' ? 'npm.cmd' : 'npm', ['run', 'bench']],
 ];
