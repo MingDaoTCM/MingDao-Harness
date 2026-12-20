@@ -138,6 +138,11 @@ const FAIL_OTHER = { status: 1, output: 'AssertionError [ERR_ASSERTION]: E5a 锁
   try {
     fs.mkdirSync(path.join(tmp, 'test', 'mutate'), { recursive: true });
     fs.mkdirSync(path.join(tmp, 'src'), { recursive: true });
+    // v0.12.6：临时树也要有 `"type":"module"`——夹具里的 `test/demo-*.js` 用 ESM 语法；
+    // 真仓库根有 package.json，临时树没有 → Node 18（无自动模块语法探测）会报
+    // "Cannot use import statement outside a module"，未变异基线/变异套件一律 exit 1
+    // （CI ubuntu-latest / node 18 实测：抓到 0/4，三条 baseline-red）。
+    fs.writeFileSync(path.join(tmp, 'package.json'), JSON.stringify({ type: 'module' }) + '\n');
     for (const f of ['lib.mjs', 'check.mjs']) fs.copyFileSync(path.join(here, 'mutate', f), path.join(tmp, 'test', 'mutate', f));
     fs.writeFileSync(path.join(tmp, 'src', 'demo.js'), 'export const MODE = "ORIGINAL";\n');
     // 套件：MODE !== ORIGINAL 时先撞 E5a（非 expect 关键词），命中 E5a 后不再走到 expect 的文案。
