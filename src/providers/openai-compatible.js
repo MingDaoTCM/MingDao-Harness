@@ -7,6 +7,8 @@
  */
 
 import { redactSecrets } from '../redact.js';
+import { isLocalBaseUrl } from '../model-caps.js';
+import { guardedFetch } from './guarded-fetch.js';
 
 // 部分网关/本地推理框架在拒绝请求（如 507 memory_refusal）时不回非 2xx，而是回
 // 200 + {"error":{"code":507,"message":"memory_refusal"}}，或 SSE 首帧夹带 error 对象。
@@ -49,8 +51,10 @@ export function isMemoryPressureError(/** @type {any} */ err) {
   return Boolean(err?.memoryPressure);
 }
 
-export async function chat(/** @type {any} */ { baseUrl, apiKey, model, messages, tools, temperature, maxTokens, signal, onDelta, onActivity, includeUsage = true, responseFormat, reasoningEffort }) {
+export async function chat(/** @type {any} */ { baseUrl, apiKey, model, messages, tools, temperature, maxTokens, signal, onDelta, onActivity, includeUsage = true, responseFormat, reasoningEffort, fetchImpl, lookup, allowPrivate, maxRedirects }) {
   const url = String(baseUrl).replace(/\/+$/, '') + '/chat/completions';
+  // v0.13.0（M-04）：本地/显式内网模型豁免首跳（及同源重定向）的私网判定；默认按 baseUrl 判定。
+  const allowPrivateHop = allowPrivate === true || (allowPrivate === undefined && isLocalBaseUrl(baseUrl));
   const payload = /** @type {Record<string, any>} */ ({ model, messages });
   if (temperature != null) payload.temperature = temperature;
   if (tools && tools.length) {
@@ -68,7 +72,9 @@ export async function chat(/** @type {any} */ { baseUrl, apiKey, model, messages
 
   let res;
   try {
-    res = await fetch(url, {
+    // v0.13.0（M-04）：运行时逐跳 SSRF 复检 + 跨源剥离凭据头（见 providers/guarded-fetch.js）。
+    // 不再裸调 `fetch(url)`：undici 默认 redirect:'follow' 会跟着 302 到内网/元数据且不带复检。
+    res = await guardedFetch(url, {
       method: 'POST',
       // 审计（桌面版「第二问挂起」修复）：Node 全局 fetch(undici) 默认连接保活，
       // 与部分网关/NAT 组合下复用已断开的 keep-alive 连接会静默挂起——首个请求正常、
@@ -84,7 +90,7 @@ export async function chat(/** @type {any} */ { baseUrl, apiKey, model, messages
       },
       body: JSON.stringify(payload),
       signal,
-    });
+    }, { fetchImpl, lookup, allowPrivate: allowPrivateHop, maxHops: maxRedirects });
   } catch (err) {
     /** @type {ApiError} */
     const e = new Error(`网络请求失败：${(/** @type {any} */ (err))?.message || err}`);
@@ -126,8 +132,9 @@ export async function chat(/** @type {any} */ { baseUrl, apiKey, model, messages
       /* 落到下面的统一错误 */
     }
     if (!json) {
+      // v0.13.0（M-04）：错误回显先脱敏再截断（网关可能把密钥/内网响应片段回显进这里）。
       throw new Error(
-        `[${model}] 响应解析失败（content-type=${contentType || '（无）'}，且正文既不是 JSON 也不像 SSE 帧；前 120 字：${raw.slice(0, 120)}）`
+        `[${model}] 响应解析失败（content-type=${contentType || '（无）'}，且正文既不是 JSON 也不像 SSE 帧；前 120 字：${redactSecrets(raw.slice(0, 120))}）`
       );
     }
     return parseNonStream(json, onDelta);

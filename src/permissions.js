@@ -9,6 +9,8 @@
 //  规则支持「工具名」或「工具名:参数前缀」模式匹配（* 通配）。
 // check(name, args, label)：label 用于区分执行方（如子代理的「（子任务）」前缀）。
 
+import fs from 'node:fs';
+import path from 'node:path';
 import { style, C } from './ui.js';
 import { READONLY_TOOLS } from './tools/index.js';
 
@@ -290,15 +292,67 @@ export function canonicalizeCommand(/** @type {any} */ cmd, /** @type {any} */ o
       //     若把它当 -c，`bash -C -c 'rm -rf /'` 会归一错位（反而漏判）。
       //   · cmd：`/c`（大小写不敏感，也要认 `cmd.exe`；/d /s /c 这类前置开关不影响找 /c）。
       //   · powershell/pwsh：`-Command`/`-c` 大小写不敏感（PowerShell 参数本身就不区分大小写）。
-      const ci = toks.findIndex((t, i) => {
-        if (i === 0) return false;
-        if (/^-[A-Za-z]*c[A-Za-z]*$/.test(t)) return true;
-        if (baseLower === 'cmd') return /^\/[A-Za-z]*c[A-Za-z]*$/i.test(t);
-        if (baseLower === 'powershell' || baseLower === 'pwsh') return /^-[A-Za-z]*c[A-Za-z]*$/i.test(t);
-        return false;
-      });
-      if (ci > 0 && toks[ci + 1] !== undefined) {
-        visitText(toks.slice(ci + 1).join(' '), depth + 1);
+      //
+      // v0.13.0（M-03）：审计实测 `bash -c -- 'rm -rf /x'`、`cmd /k del /q x`、
+      // `powershell -e <base64>` 在 auto + 对应 deny 下全部放行。三处分别补：
+      //   · POSIX `-c` 之后允许一个 `--`（`bash -c -- 'cmd'` 的 `--` 属于选项区，不是真命令）；
+      //   · cmd 除 `/c` 外，`/k`、`/r` 之后的同样是命令串；
+      //   · PowerShell `-e`/`-enc`/`-EncodedCommand` 的值是 base64（UTF-16LE）脚本，解码后再归一；
+      //     `-File`/`-f` 指向脚本文件（内容不可静态判定）——不解释，留给 denyStrict 的包装形态拒绝。
+      //   · PowerShell 的 `-ExecutionPolicy Bypass` 等「选项 + 值」不得被当成命令串（否则真命令被吞）。
+      let scriptText = null;
+      let base64Script = '';
+      if (baseLower === 'cmd') {
+        // /c /k /r 可出现在 /d /s 等开关之后（`cmd /d /s /c "..."`）；`/k` 执行后保留窗口、`/r` 同 /c。
+        for (let i = 1; i < toks.length; i++) {
+          if (/^\/[ckr]$/i.test(toks[i]) && toks[i + 1] !== undefined) {
+            scriptText = toks.slice(i + 1).join(' ');
+            break;
+          }
+        }
+      } else if (baseLower === 'powershell' || baseLower === 'pwsh') {
+        for (let i = 1; i < toks.length; i++) {
+          const low = toks[i].toLowerCase();
+          const eq = low.indexOf('=');
+          const name = eq >= 0 ? low.slice(0, eq) : low;
+          // `-EncodedCommand` 及其缩写（PowerShell 参数不区分大小写；-e/-ec/-enc/...）
+          if (/^-(?:e|ec|enc|encoded|encodedcommand)$/.test(name)) {
+            const raw = eq >= 0 ? toks[i].slice(eq + 1) : toks[i + 1];
+            base64Script = String(raw ?? '');
+            break;
+          }
+          // `-File` / `-f`：执行脚本文件（真命令在文件里，静态看不穿）→ 不解释，交给 denyStrict
+          if (/^-(?:f|fi|fil|file)$/.test(name)) break;
+          // `-Command` / `-c`（含 -comm 等无歧义缩写）的值就是命令串
+          if (/^-(?:c|co|com|comm|comma|comman|command)$/.test(low)) {
+            scriptText = toks.slice(i + 1).join(' ');
+            break;
+          }
+          // 吃一个值的 PowerShell 开关：跳过其值，别把 `-ExecutionPolicy Bypass` 当命令串。
+          if (/^-(?:ex|exe|exec|execu|execut|executi|executio|execution|executionp|executionpo|executionpol|executionpoli|executionpolic|executionpolicy|ep|windowstyle|w|version|v|configurationname|inputformat|outputformat|psconsolefile|settingsfile|custompipename|workingdirectory|wd)$/.test(low)) {
+            i += 1;
+          }
+        }
+      } else {
+        const ci = toks.findIndex((t, i) => i > 0 && /^-[A-Za-z]*c[A-Za-z]*$/.test(t));
+        if (ci > 0 && toks[ci + 1] !== undefined) {
+          let rest = toks.slice(ci + 1);
+          // v0.13.0（M-03）：`bash -c -- 'rm -rf /x'` 的 `--` 是选项区收尾，不是 argv[0]。
+          if (rest[0] === '--') rest = rest.slice(1);
+          if (rest.length) scriptText = rest.join(' ');
+        }
+      }
+      if (base64Script) {
+        const decoded = decodePowerShellBase64(base64Script);
+        if (decoded) scriptText = decoded;
+        else {
+          // 编码解不开：不能假装看懂了（denyStrict 下由 SHELL_WRAPPER 整体拒），这里按原 argv 归一。
+          add(toks);
+          return;
+        }
+      }
+      if (scriptText != null && scriptText.trim()) {
+        visitText(scriptText, depth + 1);
         return;
       }
       add(toks);
@@ -309,7 +363,10 @@ export function canonicalizeCommand(/** @type {any} */ cmd, /** @type {any} */ o
         add(toks);
         return;
       }
-      const rest = toks.slice(1).join(' ').trim();
+      let restToks = toks.slice(1);
+      // v0.13.0（M-03）：`eval -- 'rm -rf /x'` 的 `--` 同样只是选项区收尾。
+      if (restToks[0] === '--') restToks = restToks.slice(1);
+      const rest = restToks.join(' ').trim();
       if (rest) visitText(rest, depth + 1);
       return;
     }
@@ -498,6 +555,132 @@ function denyCanonicalMatch(/** @type {any} */ want, /** @type {any} */ cand) {
   return denyTextMatches(want, rest ? `${base} ${rest}` : base);
 }
 
+// ── v0.13.0（M-03）：allow 规则的路径 / URL 归一化 ─────────────────────────────
+//
+// allow 是白名单——命中即跳过确认。旧实现按原始字符串前缀匹配：
+//   allow:['write:/proj/public/*']            + 目标 /proj/public/../secret.txt  → 放行
+//   allow:['fetch:https://api.deepseek.com*'] + 目标 https://api.deepseek.com@evil.example/x → 放行
+// 而执行层对路径本来走 realpath、对 URL 本来走 WHATWG 解析——同一目标两种口径，最弱的那份说了算。
+// 现在 allow 匹配与执行层同口径（只收紧、不放松）：
+//   · 路径：原文含 `..` 段直接不匹配；两侧都做 realpath（不存在时解析最近的已存在祖先，与
+//     fs-tools 的 realTargetPath 同语义），符号链接因此不能在 allow 前缀内逃逸；
+//   · URL：WHATWG 解析规范化后比较；含 userinfo 的 URL 一律不匹配（api.deepseek.com@evil.example）；
+//     原文路径含 `..` 段一律不匹配；规则尾随 `*` 按**规范化后的 URL 前缀**比较，于是
+//     `https://api.deepseek.com*` 不再把 `api.deepseek.com.evil.example` 的前缀借出去。
+const PATH_RULE_TOOLS = new Set(['read', 'write', 'edit', 'ls', 'glob', 'grep']);
+
+/** @param {any} p */
+function cmpPath(/** @type {any} */ p) {
+  return process.platform === 'win32' ? String(p).toLowerCase() : String(p);
+}
+
+/** 原文里是否有 `..` 路径段（`/a/../b`、`..\b`）。 @param {any} p */
+function hasDotDotSegment(/** @type {any} */ p) {
+  return String(p ?? '').split(/[\\/]+/).some((seg) => seg === '..');
+}
+
+/**
+ * allow 路径归一化：realpath（存在则解析；不存在则向上找最近的已存在祖先再拼回尾部）。
+ * 与执行层 fs-tools.realTargetPath 同一语义；末尾分隔符保留（`/proj/public/` 这种目录前缀）。
+ * @param {any} raw
+ */
+function allowRealPath(/** @type {any} */ raw) {
+  const s = String(raw ?? '');
+  const dirPrefix = /[\\/]$/.test(s);
+  const norm = path.normalize(s);
+  /** @type {(p: string) => string} */
+  const addDirSep = (p) => (dirPrefix ? (p.endsWith(path.sep) ? p : p + path.sep) : p);
+  /** @type {string} */
+  let real = norm;
+  let ok = false;
+  try {
+    real = fs.realpathSync(norm);
+    ok = true;
+  } catch {}
+  if (!ok) {
+    let cur = norm;
+    let tail = '';
+    for (let i = 0; i < 64; i++) {
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      const base = path.basename(cur);
+      tail = tail ? path.join(base, tail) : base;
+      cur = parent;
+      try {
+        real = path.join(fs.realpathSync(cur), tail);
+        ok = true;
+        break;
+      } catch {}
+    }
+  }
+  return addDirSep(ok ? real : norm);
+}
+
+/**
+ * allow 的路径规则：want 是规则 `:` 之后的部分，have 是 args.path（summarize 同口径）。
+ * @param {string} want @param {string} have
+ */
+function allowPathMatches(/** @type {string} */ want, /** @type {string} */ have) {
+  if (!have || !want) return false;
+  if (have.includes('\0') || want.includes('\0')) return false;
+  if (hasDotDotSegment(have) || hasDotDotSegment(want)) return false;
+  const star = want.endsWith('*');
+  const target = cmpPath(allowRealPath(have));
+  const rule = cmpPath(allowRealPath(star ? want.slice(0, -1) : want));
+  if (star) {
+    // `write:/proj/public/*` 归一后的前缀以分隔符收尾 → 不会把 /proj/public2 也放进来。
+    return target.startsWith(rule) || (rule.endsWith(path.sep) && target + path.sep === rule);
+  }
+  return target === rule;
+}
+
+/** @param {any} raw @returns {URL|null} */
+function allowUrlOf(/** @type {any} */ raw) {
+  try {
+    const u = new URL(String(raw));
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    return u;
+  } catch {
+    return null;
+  }
+}
+
+/** 原文 URL 的路径是否含 `..` 段（含 %2e%2e 这类编码形态）。 @param {string} raw */
+function urlHasDotDot(/** @type {string} */ raw) {
+  const m = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i.exec(raw);
+  const pathPart = (m ? raw.slice(m[0].length) : raw).split(/[?#]/)[0] || '';
+  let decoded = pathPart;
+  try {
+    decoded = decodeURIComponent(pathPart);
+  } catch {}
+  return /(?:^|\/)\.\.(?:\/|$)/.test(pathPart) || /(?:^|\/)\.\.(?:\/|$)/.test(decoded);
+}
+
+/**
+ * allow 的 fetch URL 规则：先用 WHATWG URL 规范化目标与规则前缀，再比较。
+ * @param {string} want @param {string} have
+ */
+function allowFetchMatches(/** @type {string} */ want, /** @type {string} */ have) {
+  const u = allowUrlOf(have);
+  if (!u) return false;
+  if (u.username || u.password) return false; // 拒绝 userinfo：https://api.deepseek.com@evil.example/x
+  if (urlHasDotDot(have)) return false; // 拒绝原文 `..`：保持与执行层同一写法
+  const star = want.endsWith('*');
+  const prefixRaw = star ? want.slice(0, -1) : want;
+  if (star && !prefixRaw) return true; // `fetch:*`：沿用原语义（仍已过 userinfo / .. 拒绝）
+  const target = u.href;
+  const prefixUrl = allowUrlOf(prefixRaw);
+  if (prefixUrl) {
+    if (prefixUrl.username || prefixUrl.password) return false;
+    const prefixHref = prefixUrl.href;
+    return star ? target.startsWith(prefixHref) : target === prefixHref;
+  }
+  // 规则前缀不是完整 URL（例如 `https://api.deepseek.com*` 去掉 * 可解析；这里兜底通配形态）：
+  // 按规范化后的 href 做字面前缀比较——只可能比原文前缀匹配更严，不会更松。
+  const q = String(prefixRaw).toLowerCase();
+  return star ? target.toLowerCase().startsWith(q) : target.toLowerCase() === q;
+}
+
 /** @param {any} rule @param {any} name @param {any} args @param {boolean} [forDeny] */
 function ruleMatches(rule, name, args, forDeny = false, denyStrict = false) {
   const idx = rule.indexOf(':');
@@ -546,6 +729,11 @@ function ruleMatches(rule, name, args, forDeny = false, denyStrict = false) {
       // 也避免在严格模式下对脚本内容做半懂不懂的解析。
       const wrapperForm = denyStrict && SHELL_WRAPPER.test(String(args?.command ?? ''));
       return canonicalizeCommand(args?.command, { shellScripts: !wrapperForm }).some((cand) => denyCanonicalMatch(want, cand));
+    }
+    // v0.13.0（M-03）：allow（forDeny=false）的路径/URL 归一化匹配；deny 保持原文口径（只加严）。
+    if (!forDeny && name === 'fetch') return allowFetchMatches(want, have);
+    if (!forDeny && (PATH_RULE_TOOLS.has(name) || (args && typeof args.path === 'string' && args.path.trim() && have === String(args.path).trim()))) {
+      return allowPathMatches(want, have);
     }
     if (want.endsWith('*')) return have.startsWith(want.slice(0, -1));
     return have === want;
@@ -605,7 +793,54 @@ export function normalizePermission(/** @type {any} */ rawMode) {
 // v0.10.1（v0.8.1 审计 H-2）：再补 Windows 的两处写法——`cmd.exe`/`powershell.exe`（带扩展名）与
 // `cmd /d /s /c`（/c 之前的开关）。大小写本来就有 /i（`CMD /C` 也认）；这条只用于 denyStrict 的
 // 「包装形态整体拒绝」，普通 deny 的归一化走 canonicalizeCommand（同一份 H-2 修复在那边）。
-const SHELL_WRAPPER = /(^|\s|;|&&|\|\||\|)(sh|bash|zsh|dash|ksh|cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh)\s+(?:-[A-Za-z]*c[A-Za-z]*|(?:\/[A-Za-z]+\s+)*\/c)\b|(^|\s|;|&&|\|\||\|)eval\b|(^|\s|;|&&|\|\||\|)command\s+-v\b/i;
+/**
+ * 解码 PowerShell `-EncodedCommand` 的 base64 脚本。
+ *
+ * 约定：PowerShell 把脚本按 UTF-16LE 编码后 base64（`[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($s))`）。
+ * 这里同时尝试 UTF-16LE 与 UTF-8（有人手写 base64 用 UTF-8）；解不出可打印文本 → null
+ * （调用方按「未解释包装」处理：denyStrict 仍整体拒绝，软 deny 退回原文匹配）。
+ * @param {any} b64 @returns {string|null}
+ */
+export function decodePowerShellBase64(/** @type {any} */ b64) {
+  const s = String(b64 ?? '').replace(/\s+/g, '');
+  if (!s || s.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(s)) return null;
+  try {
+    const buf = Buffer.from(s, 'base64');
+    if (!buf.length) return null;
+    /** @type {{ text: string, ascii: number }[]} */
+    const cands = [];
+    for (const enc of ['utf16le', 'utf8']) {
+      // UTF-16LE 只对偶数长度有意义；奇数长度直接跳过（否则会把 UTF-8 的 ASCII 脚本解成乱码）。
+      if (enc === 'utf16le' && buf.length % 2 !== 0) continue;
+      const cleaned = buf.toString(/** @type {any} */ (enc)).replace(/\0/g, '').trim();
+      if (!cleaned || /[\x00-\x08\x0e-\x1f\x7f]/.test(cleaned)) continue;
+      const ascii = (cleaned.match(/[\x20-\x7e\n\r\t]/g) || []).length / cleaned.length;
+      cands.push({ text: cleaned, ascii });
+    }
+    if (!cands.length) return null;
+    // 取「ASCII 占比更高」的候选：真正的 PowerShell 编码脚本（命令/路径/参数）ASCII 占比高；
+    // 用错编码解出来的多是 CJK 乱码或 U+FFFD。占比相同则保持 utf16le 优先（PowerShell 原生形态）。
+    cands.sort((a, b) => b.ascii - a.ascii);
+    return cands[0].text;
+  } catch {}
+  return null;
+}
+
+// v0.13.0（M-03）：包装形态判定补全——`bash -c --`、`cmd /k`、`cmd /r`，
+// PowerShell `-e`/`-enc`/`-EncodedCommand`/`-File`/`-f`，并允许包装选项前还有其它开关
+// （`powershell -NoProfile -EncodedCommand ...`、`bash -l -c ...`）。此前只认紧跟 shell 的
+// 第一个 `-c`/`/c`，`-NoProfile` 一挡就认不出包装，denyStrict 的「整体拒绝」形同不存在。
+// 只用「同一段内出现 shell 名 + 执行型开关」的宽松判据：方向 fail-closed（宁可多拒一次包装）。
+const SHELL_WRAPPER = new RegExp(
+  '(^|[\\s;|&])(?:' +
+    '(?:sh|bash|zsh|dash|ksh|mksh|ash|fish|csh|tcsh)(?:\\.exe)?[^\\n;|&]*?\\s-[A-Za-z]*c[A-Za-z]*(?=[\\s;&|]|$)' +
+    '|cmd(?:\\.exe)?[^\\n;|&]*?\\s\\/[ckr](?=[\\s;&|]|$)' +
+    '|(?:powershell|pwsh)(?:\\.exe)?[^\\n;|&]*?\\s(?:-[A-Za-z]*c[A-Za-z]*|-(?:e|ec|enc|encoded|encodedcommand|f|fi|fil|file))(?=[\\s;&|]|$)' +
+    '|eval(?=[\\s;&|]|$)' +
+    '|command\\s+-v' +
+  ')',
+  'i'
+);
 
 /**
  * @param {any} rawMode @param {any} name @param {any} args

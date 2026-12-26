@@ -23,8 +23,14 @@ import { isPrivateHost } from './ssrf-guard.js';
 const LIB_DIR = fileURLToPath(new URL('../skills-lib', import.meta.url));
 
 // ---------- 完整性（P3-3）：技能目录联合哈希 ----------
-// 对目录内全部文件（排除 .mingdao-source.json 自身）按相对路径排序，
+// 对目录内全部条目（排除 .mingdao-source.json 自身）按相对路径排序，
 // 逐文件 sha256 后拼成 "rel:hash\n" 再取一次 sha256，作为目录内容指纹。
+//
+// v0.13.0（M-06，v0.12.5 审计）：此前只收 `isDirectory()` / `isFile()`，**符号链接条目被静默忽略**——
+// 信任后往 Pack 目录里增/删/替换符号链接，指纹不变、信任不撤销；而 `pack.mjs` 可以 import 这些
+// 链接（甚至指向目录外的文件）。现在符号链接也记入指纹：`link:` 类型前缀 + 链接目标（readlink）的
+// sha256；目标增删改都会让指纹变化。FIFO/socket/设备等特殊条目同样记 `special:<类型>`，不再被漏掉。
+// 兼容性：普通文件条目格式保持不变，故既有（不含链接的）技能/Pack 指纹不受影响。
 /**
  * @param {any} dir
  */
@@ -45,6 +51,18 @@ export function skillDirHash(dir) {
       if (rel === '.mingdao-source.json') continue;
       if (e.isDirectory()) walk(full, rel);
       else if (e.isFile()) out.push([rel, crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex')]);
+      else if (e.isSymbolicLink()) {
+        let target = '';
+        try {
+          target = fs.readlinkSync(full);
+        } catch {
+          target = '\u0000unreadable';
+        }
+        out.push([rel, 'link:' + crypto.createHash('sha256').update(target).digest('hex')]);
+      } else {
+        const kind = e.isFIFO?.() ? 'fifo' : e.isSocket?.() ? 'socket' : e.isBlockDevice?.() ? 'block' : e.isCharacterDevice?.() ? 'char' : 'other';
+        out.push([rel, 'special:' + kind]);
+      }
     }
   };
   walk(dir, '');

@@ -198,14 +198,87 @@ function trustKey(/** @type {string} */ dir) {
   }
 }
 
+/** 路径的真实形态（存在则 realpath；不存在则解析最近的已存在祖先 + 尾部；用于目录内外比较）。 */
+function realComparePath(/** @type {string} */ p) {
+  try {
+    return fs.realpathSync(p);
+  } catch {}
+  let cur = path.resolve(p);
+  let tail = '';
+  for (let i = 0; i < 64; i++) {
+    const parent = path.dirname(cur);
+    if (parent === cur) return path.resolve(p);
+    const base = path.basename(cur);
+    tail = tail ? path.join(base, tail) : base;
+    cur = parent;
+    try {
+      return path.join(fs.realpathSync(cur), tail);
+    } catch {}
+  }
+  return path.resolve(p);
+}
+
+/** 大小写比较口径：Windows 路径不区分大小写。 @param {string} p */
+function cmpPackPath(/** @type {string} */ p) {
+  return process.platform === 'win32' ? p.toLowerCase() : p;
+}
+
+/**
+ * 扫出 Pack 目录内**指向目录外**的符号链接（v0.13.0 M-06）。
+ *
+ * 为什么需要：skillDirHash 现在把「链接目标」记入指纹，但**链接指向的外部文件内容**不在指纹里——
+ * 攻击者可以留一条 `dep.mjs -> /tmp/evil.mjs`，信任后只改外部文件，指纹不变而 pack.mjs import 到新代码。
+ * 因此信任层直接拒绝这类链接（目录内的链接指向的内容本身已被全树哈希覆盖，允许）。
+ * 悬空链接也按链接目标的**词法落点**判定（目标之后才创建也逃不掉）。
+ * @param {string} dir @returns {string|null} 越界链接的相对路径；没有则 null
+ */
+function escapingSymlink(/** @type {string} */ dir) {
+  const root = cmpPackPath(realComparePath(dir));
+  /** @type {string[]} */
+  const stack = [''];
+  for (let guard = 0; guard < 20000 && stack.length; guard++) {
+    const rel = /** @type {string} */ (stack.pop());
+    const abs = rel ? path.join(dir, rel) : dir;
+    let entries;
+    try {
+      entries = fs.readdirSync(abs, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of entries) {
+      const childRel = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) {
+        stack.push(childRel);
+        continue;
+      }
+      if (!e.isSymbolicLink()) continue;
+      let target = '';
+      try {
+        target = fs.readlinkSync(path.join(abs, e.name));
+      } catch {
+        return childRel; // 读不出目标的链接：按不可信处理（fail-closed）
+      }
+      // 链接目标按「链接所在目录」为基准解析；再用 realpath 展开中途的符号链接（如 macOS /tmp → /private/tmp）。
+      const resolved = cmpPackPath(realComparePath(path.resolve(abs, target)));
+      if (resolved !== root && !resolved.startsWith(root.endsWith(path.sep) ? root : root + path.sep)) {
+        return childRel;
+      }
+    }
+  }
+  return null;
+}
+
 /**
  * 项目级 Pack 目录的信任状态。
  * 判据是**内容指纹**（复用 skillDirHash）：文件被改过指纹就变，等于自动撤销信任。
+ * v0.13.0（M-06）：含指向目录外的符号链接 → 直接不信任（外部文件内容不在指纹覆盖范围）。
  * @param {string} dir
  */
 export function packTrustState(/** @type {string} */ dir) {
   const rec = loadPackTrust()[trustKey(dir)];
   if (!rec?.sha256) return { trusted: false, reason: 'untrusted' };
+  const esc = escapingSymlink(dir);
+  if (esc) return { trusted: false, reason: 'symlink-escape', link: esc };
   let now;
   try {
     now = skillDirHash(dir);
@@ -220,6 +293,11 @@ export function packTrustState(/** @type {string} */ dir) {
 export function trustPack(/** @type {string} */ dir) {
   if (!fs.existsSync(dir)) return { error: `目录不存在：${path.resolve(dir)}` };
   const key = trustKey(dir);
+  // v0.13.0（M-06）：指向目录外的符号链接会把「可 import 的依赖」引到指纹之外——拒绝信任。
+  const esc = escapingSymlink(key);
+  if (esc) {
+    return { error: `Pack 含指向目录外的符号链接（${esc}）：外部文件的内容不在内容指纹内，拒绝信任。请先移除该链接。` };
+  }
   let sha256;
   try {
     sha256 = skillDirHash(key);
@@ -569,11 +647,17 @@ export async function mountPacks(cfg, opts = {}) {
     // 原缺陷的另一半正是「静默执行 / 静默跳过」都让人不知道发生了什么。
     if (info.gate) {
       const root = info.gateDir || info.dir;
+      const gateWhy =
+        info.gate === 'changed'
+          ? '该目录内容在信任后发生过变化，需重新确认。'
+          : info.gate === 'symlink-escape'
+            ? '该目录含指向目录外的符号链接：外部文件的内容不在内容指纹内，不能作为可信 Pack 挂载。请移除符号链接后重新 trust。'
+            : '确认这个目录是你信任的代码后，执行：';
       warnings.push(
         `项目级 Pack 未挂载（未信任）：${root}\n` +
           `    原因：项目内的 pack.mjs 会以**完整 Node 权限在本进程内执行**，不受 permission 模式约束，` +
           `可读取凭据文件与敏感环境变量。\n` +
-          `    ${info.gate === 'changed' ? '该目录内容在信任后发生过变化，需重新确认。' : '确认这个目录是你信任的代码后，执行：'}\n` +
+          `    ${gateWhy}\n` +
           `    mingdao pack trust ${root}`
       );
       continue;

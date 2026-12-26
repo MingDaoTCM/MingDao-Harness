@@ -752,7 +752,11 @@ export async function createProvider(/** @type {any} */ cfg, /** @type {any} */ 
   //  - 流式空闲：有帧后 120s 无新帧即断（真正挂死才断，慢速吐字不误杀）
   //  - 总量：本地 30min / 远程 10min（长生成不误杀）
   // 均可用 cfg.timeout.firstTokenMs / streamIdleMs / totalMs 覆盖。
-  const isLocal = isLocalBaseUrl(pc.baseUrl);
+  // v0.13.0（M-04）：显式声明 customModels.<名>.local/isLocal 与 isLocalBaseUrl 同口径
+  // （resolveModelCaps 已如此判定）；本地/显式内网端点只在 provider 抓取的首跳（及同源重定向）
+  // 豁免私网判定，重定向到其它私网/元数据仍被拒绝（见 providers/guarded-fetch.js）。
+  const cmLocal = cfg?.customModels?.[modelName];
+  const isLocal = isLocalBaseUrl(pc.baseUrl) || cmLocal?.local === true || cmLocal?.isLocal === true;
   const tCfg = cfg?.timeout || {};
   const firstTokenMs = Number(tCfg.firstTokenMs) > 0 ? Number(tCfg.firstTokenMs) : (isLocal ? 600000 : 300000);
   const streamIdleMs = Number(tCfg.streamIdleMs) > 0 ? Number(tCfg.streamIdleMs) : 120000;
@@ -843,6 +847,7 @@ export async function createProvider(/** @type {any} */ cfg, /** @type {any} */ 
             signal: ac.signal,
             includeUsage: cfg?.includeUsage !== false,
             onActivity,
+            allowPrivate: isLocal,
           });
         } catch (err) {
           // 内部超时经 abort 抛出，用标志识别（审计 P2-6）；用户 Ctrl+C 的中断不算超时、不重试。

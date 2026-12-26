@@ -11,11 +11,13 @@
 //   SYNC_REQUESTS_PER_MIN  每账号每分钟数据接口请求上限（默认 60）
 //   SYNC_QUOTA_MB_PER_DAY  每账号每日同步字节配额，单位 MB（默认 512；0 = 不限制）
 // 数据布局：
-//   <DATA_DIR>/users.json                 {用户名: {salt, hash, createdAt}}
+//   <DATA_DIR>/users.json                 {用户名: {salt, hash, credentialVersion, createdAt}}
 //   <DATA_DIR>/devices.json               {用户名: {设备ID: {name, tokenHash, createdAt, lastSeen}}}
 //   <DATA_DIR>/data/<用户名>/sessions/    各设备会话 JSONL
 //   <DATA_DIR>/data/<用户名>/meta.json    {会话名: {mtime, size}}
-// 安全：密码 sha256(salt:password) 存储；设备 token 48 位随机数，服务端只存哈希；
+// 安全：密码用 **scrypt（随机盐）** 存储；设备 token 48 位随机数，服务端只存哈希；
+//       早期版本的 sha256(salt:password) 记录仍可验证，并在**成功配对**时于写锁内自动重写为
+//       scrypt（新随机盐、credentialVersion 递增，不吊销既有设备——那不是改密）；
 //       会话名白名单校验；body ≤ 20MB；推荐 HTTPS 部署（明文 HTTP 仅限内网/过渡）。
 
 import http from 'node:http';
@@ -549,7 +551,8 @@ function safeEqualHex(a, b) {
     return false;
   }
 }
-// 密码存储用 scrypt（带盐 KDF）；旧数据兼容：verify 时 sha256 回退
+// 密码存储用 scrypt（带盐 KDF）；旧数据兼容：verify 时 sha256 回退，并返回 needsRehash，
+// 由成功配对的写锁内升级为 scrypt（v0.13.0 M-07）。
 //
 // 审计 BUG-064（实测：单次 scryptSync ≈18ms；10 并发 pair 期间 /healthz 最大延迟 87ms）：
 // `scryptSync` 是**同步** CPU 密集调用，会把整个事件循环按住 —— 表现为所有在线设备的请求
@@ -566,17 +569,26 @@ async function hashPassword(password, salt) {
   return (await scryptAsync(String(password), String(salt), 32)).toString('hex');
 }
 /**
+ * 校验口令，并告诉调用方**这次是不是旧 sha256 记录**（v0.13.0 M-07）。
+ *
+ * 返回 `{ ok, needsRehash }`：scrypt 命中 → needsRehash=false；只有旧 `sha256(salt:password)` 命中
+ * → needsRehash=true（成功配对时必须在写锁内用新随机盐重写为 scrypt）。失败 → `{ok:false}`。
+ * 旧实现只返回 boolean，配对成功后不升级、文件头还写着 sha256 存储——旧账号永远停在快速哈希上。
  * @param {any} password
  * @param {any} salt
  * @param {any} hash
+ * @returns {Promise<{ok: boolean, needsRehash: boolean}>}
  */
 async function verifyPassword(password, salt, hash) {
-  if (!hash) return false;
+  if (!hash) return { ok: false, needsRehash: false };
   try {
-    if (safeEqualHex(hash, (await scryptAsync(String(password), String(salt), 32)).toString('hex'))) return true;
+    if (safeEqualHex(hash, (await scryptAsync(String(password), String(salt), 32)).toString('hex'))) {
+      return { ok: true, needsRehash: false };
+    }
   } catch {}
-  // 兼容早期 sha256 存储
-  return safeEqualHex(hash, sha(`${salt}:${password}`));
+  // 兼容早期 sha256 存储（只用于通过校验；通过后由调用方升级）
+  if (safeEqualHex(hash, sha(`${salt}:${password}`))) return { ok: true, needsRehash: true };
+  return { ok: false, needsRehash: false };
 }
 /** @param {any} u */
 function isValidUsername(u) {
@@ -955,13 +967,34 @@ async function doPair(body) {
   // 入锁后重读核对。否则一次已经验完旧密码、还没入锁的配对，能在并发改密吊销全部设备之后
   // 再塞进一台新设备，拿到改密后仍然有效的 token。旧记录没有该字段 → 视为 0。
   const expectedVersion = u.credentialVersion || 0;
-  if (!(await verifyPassword(password, u.salt, u.hash))) return { unauthorized: '密码错误' };
+  const verified = await verifyPassword(password, u.salt, u.hash);
+  if (!verified.ok) return { unauthorized: '密码错误' };
+  // M-07（v0.13.0）：旧 sha256 口令在**成功配对**时升级为 scrypt（新随机盐 + 新哈希）。
+  // 与注册/改密同一条锁纪律：scrypt 的 CPU 等待在**锁外**完成，锁内只做「重读 + 版本核对 +
+  // 原子读改写」——不能把 ~18ms 的 await 塞进 writeLock（BUG-064 的事件循环冻结教训）。
+  const rehash = verified.needsRehash
+    ? { salt: crypto.randomBytes(12).toString('hex'), hash: '' }
+    : null;
+  if (rehash) rehash.hash = await hashPassword(password, rehash.salt);
   return withWriteLock(() => {
     const usersNow = readUsers();
     const uNow = usersNow[username];
     if (!uNow) return { unauthorized: '用户不存在' };
     if ((uNow.credentialVersion || 0) !== expectedVersion) {
       return { unauthorized: '密码已变更，请用新密码重新配对' };
+    }
+    if (rehash) {
+      // 凭证版本递增与改密同一口径（防并发旧凭证竞态）；**不删除既有设备**——此次没有改密，
+      // 只是 KDF 升级，设备吊销仍只由 doChangePassword 执行（别破坏吊销语义）。
+      usersNow[username] = {
+        ...uNow,
+        salt: rehash.salt,
+        hash: rehash.hash,
+        credentialVersion: expectedVersion + 1,
+        updatedAt: Date.now(),
+      };
+      writeUsers(usersNow);
+      log('password-rehashed', username, `sha256 → scrypt（credentialVersion ${expectedVersion} → ${expectedVersion + 1}）`);
     }
     const deviceId = crypto.randomBytes(8).toString('hex');
     const token = crypto.randomBytes(24).toString('hex');
@@ -1077,7 +1110,9 @@ async function doChangePassword(username, body) {
   // H-03（v0.6.29）：记下验证所依据的凭证版本，入锁后核对——两个并发改密基于同一旧版本时，
   // 只有一个能成功；后到者返回 409，而不是悄悄覆盖先到者的新密码（并让先到者的设备吊销失效）。
   const expectedVersion = uBefore.credentialVersion || 0;
-  if (!(await verifyPassword(oldPassword, uBefore.salt, uBefore.hash))) return { unauthorized: '旧密码错误' };
+  // v0.13.0 M-07：旧 sha256 口令同样允许校验；改密本身就会写入新的 scrypt 哈希（新随机盐），
+  // 因此无需额外 rehash 分支，needsRehash 在这里被自然消化。
+  if (!(await verifyPassword(oldPassword, uBefore.salt, uBefore.hash)).ok) return { unauthorized: '旧密码错误' };
   const newSalt = crypto.randomBytes(12).toString('hex');
   const newHash = await hashPassword(newPassword, newSalt);
   return withWriteLock(() => {

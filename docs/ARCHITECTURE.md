@@ -1,6 +1,6 @@
 # MingDao-Harness 架构设计
 
-> 版本口径：v0.13.0（新增 `web/permission-gate.js`，模块数 +1）。本文档覆盖 `src/` 全部 **105** 个模块（`find src -name '*.js' | wc -l` = 105），
+> 版本口径：v0.13.0（新增 `web/permission-gate.js`、`providers/guarded-fetch.js`，模块数 +2）。本文档覆盖 `src/` 全部 **106** 个模块（`find src -name '*.js' | wc -l` = 106），
 > 按层给出每个模块的职责与它守住的那条不变量；判定以文件头注释与实际实现为准，不做推断性描述。
 >
 > 阅读顺序建议：§2 模块索引（查「某件事归谁管」）→ §3 数据流（看一次回合怎么走）→ §4 已知边界（看它**保证不了**什么）。
@@ -72,6 +72,7 @@ MingDao 是一个「模型循环 + 工具 + 权限」内核，纯 Node.js ≥ 18
 - `app-protocol.js`（v0.8.2）—— DeepSeek 应用接口的**本地协议常量与预算校验器**（纯函数、零 IO）：安全拒答固定文案（CLI/Web/前端三处同源，不夹带被撤下的正文）、文档预算（单文件 100 MiB / 请求内合计 32 MiB / 最多 20 个）、ASR 预算（仅 16-bit PCM WAV 或 Ogg Opus，≤8 MiB、≤120 秒——扩展名之外还读 WAV 头/Ogg 页头验证编码与时长）、TTS 预算（≤10000 计费字符、请求体 ≤64 KiB）、以及 Anthropic usage → `cache-stats` 的 `prompt/completion` 归一 —— 校验先于读文件/上传/转写/合成，超限时**零网络调用**；错误文案同时带实际值、上限与单位。
 - `providers/index.js` —— Provider 注册表与工厂：`resolveProviderConfig`（模型预设 → 服务商预设 → config → 凭证库/环境变量）、超时与 429/5xx 指数退避重试、自定义模块加载（`<home>/providers/<name>.mjs`）—— 解析优先级只此一份。
 - `providers/openai-compatible.js` —— OpenAI 兼容协议的 HTTP + SSE 流式客户端：增量解析容错跨 chunk 断行、分片 tool_calls 拼接、`reasoning_content` 分流 —— 只负责协议搬运，不感知权限与工具语义。
+- `providers/guarded-fetch.js` —— Provider 出网抓取的逐跳 SSRF 防护：`redirect:'manual'` 逐跳过 `ssrf-guard`（元数据/私网拒绝、本地模型仅豁免首跳与同源跳），跨源按反向白名单剥离 `Authorization`/`x-api-key`，重定向上限与协议校验。
 - `models.js` —— 模型与服务商预设目录：上下文窗口 1M、`maxOutputCeiling` 384K、pro/flash 的温度与输出上限、缓存命中价差（命中价 = 未命中 1/30）、峰谷价 —— 默认模型名与价格表的唯一来源，禁止在别处写模型名字面量。
 - `model-discovery.js` —— 模型动态发现：按已设 Key 的服务商拉取线上 `/models` 名单，缓存 `<home>/model-cache.json`（TTL 1 小时）—— 线上名单优先，预设只作无网络回退；未收录模型走通用默认参数、计价显示 n/a。
 - `pricing.js` —— 费用估算：缓存感知计价（命中部分按 cacheHit 价，未命中按 input 价）、峰谷判定锚定北京时间（高峰 = 周一至周五 9:00–12:00 与 14:00–18:00，其余含午间与周末为闲时半价）、避峰顺延（`deferToOffpeak`）—— 峰谷按**请求发起时刻**判定，非法时区回退必须与日界/护栏同源；价格可按 `pricing.overrides` 覆盖。
@@ -188,8 +189,8 @@ MingDao 是一个「模型循环 + 工具 + 权限」内核，纯 Node.js ≥ 18
 - `help.js` —— 帮助文本的唯一来源：CLI 与 REPL 各用 `variant` 声明自己多出来的那几行 —— 两个入口的差异必须是显式的，不允许各存一份正文。
 - `index.js` —— 库公共 API：导出 `@stable`（minor 内向后兼容）与 `@experimental` 两组能力，契约与示例见 DEVELOPER.md。
 
-模块计数核对：以 `find src -name '*.js' | wc -l` 实测 **105** 个为准（v0.13.0 新增 `web/permission-gate.js`）；其中 §2.7 的
-`web/util.js` / `web/app.js` 一条覆盖 2 个文件、`web/viewmodel.js` / `web/preview.js` / `web/capability-matrix.js` / `web/app-projection.js` / `web/permission-gate.js` 单列，故条目覆盖 **105** 个 `src/**/*.js`（每版本以 `find` 实测为准）。
+模块计数核对：以 `find src -name '*.js' | wc -l` 实测 **106** 个为准（v0.13.0 新增 `web/permission-gate.js`、`providers/guarded-fetch.js`）；其中 §2.7 的
+`web/util.js` / `web/app.js` 一条覆盖 2 个文件、`web/viewmodel.js` / `web/preview.js` / `web/capability-matrix.js` / `web/app-projection.js` / `web/permission-gate.js` 单列，故条目覆盖 **106** 个 `src/**/*.js`（每版本以 `find` 实测为准）。
 
 ## 3. 数据流：一次 `runTurn` 的关键路径
 
