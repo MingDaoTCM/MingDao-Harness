@@ -37,6 +37,9 @@ import { prepareRedirectHeaders, guardEgress, isInstalled } from '../net-guard.j
 // 模块加载时的原生 fetch（用于判断 globalThis.fetch 是否被替身替换；见顶部「替身 fetch 注入缝」）。
 const NATIVE_FETCH = globalThis.fetch;
 
+/** 把 node:http 的原始 IncomingMessage 挂在 Response 上（Node 18 的 undici `body.cancel()` 缺陷用，见 discard）。 */
+const RAW_RESPONSE = Symbol('mdhGuardedRawResponse');
+
 /**
  * 把一次已通过 SSRF 校验的 URL 用 node:http(s) 发出（POST 正文 / SSE 流式响应），
  * 并把 `pinned` 地址钉给连接层（lookup 只返回校验过的地址，杜绝二次解析）。
@@ -60,7 +63,14 @@ function pinnedHttpFetch(/** @type {URL} */ url, /** @type {any} */ init, /** @t
       options.lookup = (/** @type {any} */ _host, /** @type {any} */ o, /** @type {any} */ cb) => {
         const fam = (/** @type {string} */ a) => (a.includes(':') ? 6 : 4);
         if (o && o.all) cb(null, pinned.map((a) => ({ address: a, family: fam(a) })));
-        else cb(null, pinned[0], fam(pinned[0]));
+        else {
+          // v0.13.0（CI node18 实测 M-04-B14）：Node 18 的 autoSelectFamily 默认关闭 → net 只向
+          // lookup 要**一个**地址（不带 all）。ubuntu 上 `localhost` 解析顺序 ::1 在前，只拿 ::1
+          // 会连不上只监听 127.0.0.1 的本地模型端点（ECONNREFUSED ::1）。无 all 时优先 IPv4，
+          // 没有 IPv4 再用第一个（同原行为）；Node 20+ 走 all 分支（Happy Eyeballs 两个都试）。
+          const first = pinned.find((a) => !a.includes(':')) || pinned[0];
+          cb(null, first, fam(first));
+        }
       };
     }
     /** @type {any} */
@@ -80,7 +90,9 @@ function pinnedHttpFetch(/** @type {URL} */ url, /** @type {any} */ init, /** @t
           try {
             res.resume();
           } catch {}
-          resolve(new Response(null, { status, headers: h }));
+          const noBody = new Response(null, { status, headers: h });
+          /** @type {any} */ (noBody)[RAW_RESPONSE] = res;
+          resolve(noBody);
           return;
         }
         // 响应的**读体阶段**被 abort（首帧后的流式空闲超时 / 用户中断）：node:http 的 socket 被销毁后
@@ -103,7 +115,9 @@ function pinnedHttpFetch(/** @type {URL} */ url, /** @type {any} */ init, /** @t
             } catch {}
           });
         }
-        resolve(new Response(/** @type {any} */ (res), { status, headers: h }));
+        const resp = new Response(/** @type {any} */ (res), { status, headers: h });
+        /** @type {any} */ (resp)[RAW_RESPONSE] = res;
+        resolve(resp);
       });
     } catch (e) {
       reject(e);
@@ -141,6 +155,15 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 /** 释放重定向响应体，避免连接堆积。 @param {any} res */
 async function discard(/** @type {any} */ res) {
+  // v0.13.0（Node 18 实测）：对 `new Response(IncomingMessage)` 调 `body.cancel()` 会触发 Node 18
+  // undici 的 `ERR_INVALID_STATE: Controller is already closed`——异步、catch 不住的进程级崩溃；
+  // 只在**重定向跳**的 discard 上出现（读完的 reader.cancel 没事）。对 node:http 响应直接 destroy
+  // 底层 IncomingMessage（等价地释放连接）；非 node:http 的 Response 仍走 body.cancel()。
+  const raw = res && res[RAW_RESPONSE];
+  if (raw && typeof raw.destroy === 'function') {
+    try { raw.destroy(); } catch {}
+    return;
+  }
   try {
     await res?.body?.cancel?.();
   } catch {}
