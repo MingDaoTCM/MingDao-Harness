@@ -34,7 +34,7 @@ import { loadSession } from '../src/session.js';
 // 判据**单源**：比较逻辑住在 `src/session-events.js`，本脚本只做采集与汇总。
 // 曾经这里复制过一份（0.7.0 B2-b），两份判据迟早漂移——对拍工具与被测代码的判据不一致，
 // 等于用两把尺子量同一件事。这里改为导入 + 再导出，保持脚本对外签名不变。
-import { eventFileFor, readEvents, replayToMessages, isEventLogName, EVENT_LOG_FORMAT, diffMessages } from '../src/session-events.js';
+import { eventFileFor, readEvents, replayToMessages, isEventLogName, EVENT_LOG_FORMAT, diffMessages, isMainEvent } from '../src/session-events.js';
 
 export { diffMessages };
 
@@ -62,9 +62,12 @@ export function parityOf(file) {
   if (d.ok) return { status: 'pass', file, reason: '', messages: loaded.messages.length };
   // 新日志（session.start.format >= EVENT_LOG_FORMAT）出现不一致 = 真回归；
   // 旧日志没有格式戳，缺 rewrite 记录是**历史噪声**，判 incomplete。
-  const newFormat = read.events.some((ev) => ev.type === 'session.start' && Number(ev.data?.format) >= EVENT_LOG_FORMAT);
-  const hasReplace = read.events.some((ev) => ev.type === 'messages.replace');
-  const hasCompact = read.events.some((ev) => ev.type === 'compact');
+  // v0.13.0（H-06）：分类只看 main 作用域——子代理的 compact/messages.replace 不代表父会话做过
+  // 整份重写（否则子代理压缩会把一次真正的父会话重放回归误判成 incomplete 而放行）。
+  const mainEvents = read.events.filter(isMainEvent);
+  const newFormat = mainEvents.some((ev) => ev.type === 'session.start' && Number(ev.data?.format) >= EVENT_LOG_FORMAT);
+  const hasReplace = mainEvents.some((ev) => ev.type === 'messages.replace');
+  const hasCompact = mainEvents.some((ev) => ev.type === 'compact');
   if (!newFormat && !hasReplace) {
     return {
       status: 'incomplete',

@@ -60,6 +60,33 @@ export const EVENT_TYPES = Object.freeze([
  */
 export const APPROVAL_EVENT_TYPES = Object.freeze(['approval.asked', 'approval.decided']);
 
+/**
+ * v0.13.0（审计 H-06）：事件作用域。子代理与父代理共用同一个 `.events.ndjson`，靠 `scope` 区分：
+ *   · `main`（缺省；**旧事件没有该字段也按 main 读**）：主会话事件，进入重放 / 轮次摘要 / 悬空修补；
+ *   · `subagent`：子代理审计事件（带 `agentId` 归组），**只供审计读取**，不进主状态机。
+ * 主代理写出的新事件**不写** `scope`（保持既有 `{seq,time,type,data}` 形状，旧读者不受影响）。
+ */
+export const EVENT_SCOPE_MAIN = 'main';
+export const EVENT_SCOPE_SUBAGENT = 'subagent';
+
+/**
+ * 取事件作用域：只认 `scope === 'subagent'`，其余（含旧事件没有 scope、未知值）一律 main。
+ * @param {any} ev
+ * @returns {'main'|'subagent'}
+ */
+export function eventScope(ev) {
+  return ev && ev.scope === EVENT_SCOPE_SUBAGENT ? EVENT_SCOPE_SUBAGENT : EVENT_SCOPE_MAIN;
+}
+
+/**
+ * 是否主会话事件——重放 / 轮次摘要 / 悬空修补**只**处理它们（子代理事件带着 scope 留在审计里）。
+ * @param {any} ev
+ * @returns {boolean}
+ */
+export function isMainEvent(ev) {
+  return eventScope(ev) === EVENT_SCOPE_MAIN;
+}
+
 /** 内部接受的事件类型：公共 13 类 + 审批 2 类（变量名保持 `EVENT_TYPE_SET`，既有变异锚点不变）。 */
 const EVENT_TYPE_SET = new Set([...EVENT_TYPES, ...APPROVAL_EVENT_TYPES]);
 
@@ -309,7 +336,7 @@ export function isEventLogName(name) {
 }
 
 /**
- * @typedef {{seq: number, time: number, type: string, data: any}} SessionEvent
+ * @typedef {{seq: number, time: number, type: string, data: any, scope?: string, agentId?: string}} SessionEvent
  * @typedef {{ok: boolean, error: string|null, events: SessionEvent[], skipped: number}} ReadEventsResult
  * @typedef {{ok: boolean, error: string|null, seq?: number|null, disabled?: boolean}} AppendEventResult
  */
@@ -527,19 +554,27 @@ export function readLastEventSeq(file) {
  * 缓存上一条作为「文件被外部截断/重建」时的保守下限（文件大小小于缓存值时以文件尾为准，
  * 避免凭空跳号）。
  * @param {string} eventFile
- * @param {{type?: string, data?: any, at?: number|Date|null}} [event]
+ * @param {{type?: string, data?: any, at?: number|Date|null, scope?: string, agentId?: string}} [event]
  * @returns {AppendEventResult}
  */
-export function appendEvent(eventFile, { type = '', data = {}, at = null } = {}) {
+export function appendEvent(eventFile, { type = '', data = {}, at = null, scope = undefined, agentId = undefined } = {}) {
   if (!eventLogEnabled()) return { ok: true, error: null, seq: null, disabled: true };
   try {
     const file = path.resolve(String(eventFile || ''));
     if (!file) return { ok: false, error: '事件文件路径为空' };
     if (!EVENT_TYPE_SET.has(type)) return { ok: false, error: `未知事件类型：${String(type)}` };
+    if (scope !== undefined && scope !== null && scope !== EVENT_SCOPE_MAIN && scope !== EVENT_SCOPE_SUBAGENT) {
+      return { ok: false, error: `未知事件作用域：${String(scope)}` };
+    }
     const payload = data && typeof data === 'object' ? data : {};
     const time = Number(at instanceof Date ? at.getTime() : at);
+    // v0.13.0（H-06）：只有子代理事件带 `scope`（+ 可选 `agentId`）；main 事件保持旧形状。
+    const scopeFields =
+      scope === EVENT_SCOPE_SUBAGENT
+        ? { scope: EVENT_SCOPE_SUBAGENT, ...(agentId ? { agentId: String(agentId) } : {}) }
+        : {};
     const lineBody = () => {
-      const event = { seq: 0, time: Number.isFinite(time) && time > 0 ? time : Date.now(), type, data: payload };
+      const event = { seq: 0, time: Number.isFinite(time) && time > 0 ? time : Date.now(), type, data: payload, ...scopeFields };
       return event;
     };
     const result = withAppendLock(
@@ -629,12 +664,17 @@ export function readEvents(eventFile) {
         continue;
       }
       const time = Number(parsed.time);
-      events.push({
+      /** @type {SessionEvent} */
+      const ev = {
         seq,
         time: Number.isFinite(time) ? time : 0,
         type: String(parsed.type),
         data: parsed.data && typeof parsed.data === 'object' ? parsed.data : {},
-      });
+      };
+      // v0.13.0（H-06）：可选作用域字段（旧事件没有 → 不加键；eventScope() 把缺省视为 main）。
+      if (parsed.scope === EVENT_SCOPE_MAIN || parsed.scope === EVENT_SCOPE_SUBAGENT) ev.scope = parsed.scope;
+      if (typeof parsed.agentId === 'string' && parsed.agentId) ev.agentId = parsed.agentId;
+      events.push(ev);
     }
     return { ok: true, error: null, events, skipped };
   } catch (err) {
@@ -722,6 +762,8 @@ export function continuityOf(seqs) {
  *   · `tool.start` ↔ `tool.end`：按 callId/toolCallId/id 配对；没有 id 时同样关闭最近一条；
  *   · `turn.start` ↔ `turn.end`：turn 没有 id，用栈配对（end 关闭最近一次 start）；
  *   · **同 id 多次出现以最后一次为准**：后一次 start/asked 覆盖前一次，不会把已覆盖的旧事件报成悬空。
+ *   · v0.13.0（H-06）：**只看 main 作用域**——子代理的悬空事件只留在审计里，不合成 main 闭合事件
+ *     （否则修补器会把子代理的 turn/tool 收尾写成父会话事件，反过来污染重放与摘要）。
  *
  * @param {any[]} events
  * @returns {{asks: SessionEvent[], tools: SessionEvent[], turns: SessionEvent[]}}
@@ -751,6 +793,7 @@ export function findDangling(events) {
     if (last) map.delete(last);
   };
   for (const ev of ordered(events)) {
+    if (!isMainEvent(ev)) continue; // v0.13.0（H-06）：子代理事件不参与父会话悬空配对
     if (ev.type === 'approval.asked') {
       const key = idOf(ev, APPROVAL_ID_FIELDS) || `#${ev.seq}`;
       asks.delete(key); // 先删再插：Map 的插入顺序也要反映「最后一次出现」
@@ -933,12 +976,16 @@ function cloneJson(value) {
  * @returns {SessionEvent}
  */
 function cloneSessionEvent(ev) {
-  return {
+  /** @type {SessionEvent} */
+  const out = {
     seq: Number.isInteger(Number(ev?.seq)) ? Number(ev.seq) : 0,
     time: Number.isFinite(Number(ev?.time)) ? Number(ev.time) : 0,
     type: String(ev?.type || ''),
     data: cloneJson(ev?.data && typeof ev.data === 'object' ? ev.data : {}),
   };
+  if (ev?.scope === EVENT_SCOPE_MAIN || ev?.scope === EVENT_SCOPE_SUBAGENT) out.scope = ev.scope;
+  if (typeof ev?.agentId === 'string' && ev.agentId) out.agentId = ev.agentId;
+  return out;
 }
 
 /**
@@ -987,6 +1034,9 @@ export function missingToolCallIds(messages) {
  * 由事件流确定性重放出消息数组（纯函数：不读写文件、不改入参）。
  *
  * 语义（与双写顺序一致）：
+ *   · v0.13.0（H-06）：**只重放 main 作用域**（`eventScope(ev) === 'main'`；旧事件无 scope 也是 main）。
+ *     子代理事件（`scope:'subagent'`，含它的 `compact` 基线、`turn.*`/`tool.*`/`usage`）一律跳过——
+ *     子代理压缩不得替换父会话基线，其内部消息也不得混进父会话重放。
  *   · `message.append`：`data.message` 追加到末尾；
  *   · `compact` / `messages.replace`：`data.messages` 是**新基线**，整体替换当前窗口
  *     （后续 message.append 按 seq 顺序接在它后面）。两者语义相同：`compact` 是切片 A 的旧
@@ -1003,6 +1053,8 @@ export function replayToMessages(events) {
   /** @type {string[]} */
   const pendingInterruptIds = [];
   for (const ev of ordered(events)) {
+    // v0.13.0（H-06）：子代理事件只进审计；父会话基线只由 main 的 compact/message.append 决定。
+    if (!isMainEvent(ev)) continue;
     if (ev.type === 'message.append') {
       const m = ev.data?.message;
       if (m && typeof m === 'object' && !Array.isArray(m)) messages.push(cloneJson(m));
@@ -1126,6 +1178,7 @@ export function deriveTurnSummaries(events) {
   /** @type {any} */
   let cur = null;
   for (const ev of ordered(events)) {
+    if (!isMainEvent(ev)) continue; // v0.13.0（H-06）：子代理 turn/step/tool/usage 不计入父会话摘要
     if (ev.type === 'turn.start') {
       cur = { turn: out.length + 1, startedAt: ev.time, endedAt: null, status: 'running', steps: 0, toolCalls: 0, usage: null };
       out.push(cur);

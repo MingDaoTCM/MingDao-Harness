@@ -40,7 +40,7 @@ import { createLedger, newRunId } from './ledger.js';
 import { registerEgressSink } from './net-guard.js';
 import { getActivePackContext } from './packs.js';
 import { mingdaoHome } from './config.js';
-import { appendEvent, eventFileFor, eventLogEnabled, missingToolCallIds, setEventLogEnabled } from './session-events.js';
+import { appendEvent, eventFileFor, eventLogEnabled, missingToolCallIds, setEventLogEnabled, EVENT_SCOPE_SUBAGENT } from './session-events.js';
 // v0.6.11（审计 P1-1 拆分第三刀）：工具编排两端的判据单源在 tools-flow.js——
 // ① 本轮可见哪些工具（只读档 × 预设白名单 × 已用工具快照 × MCP 只读标注）；
 // ② 工具结果怎么回填（序列化 / 复用前缀 / 约束拒绝文案 / 按窗口截断）；
@@ -138,6 +138,26 @@ function resolveAgentEventFile(sessionRef, cfg) {
     if (ref.name) return eventFileFor(path.join(mingdaoHome(), 'sessions', String(ref.name)));
   } catch {}
   return null;
+}
+
+/**
+ * v0.13.0（审计 H-06）：事件作用域字段。子代理与父代理共用同一 `.events.ndjson`，但子代理事件必须带
+ * `scope:'subagent'` + `agentId`（审计可读、按子代理归组）；重放/摘要/悬空修补只认 main。
+ * 父代理事件**不写** scope（保持旧 `{seq,time,type,data}` 形状；旧事件没有 scope 也按 main 读）。
+ * @param {any} cfg
+ * @returns {{scope?: string, agentId?: string}}
+ */
+function subagentEventFields(cfg) {
+  if (cfg?.eventScope !== EVENT_SCOPE_SUBAGENT) return {};
+  const agentId = typeof cfg.eventAgentId === 'string' ? cfg.eventAgentId : '';
+  return agentId ? { scope: EVENT_SCOPE_SUBAGENT, agentId } : { scope: EVENT_SCOPE_SUBAGENT };
+}
+
+/** 子代理审计 id（同一子代理的全部事件共用）：`sub-<时间 base36>-<进程内序号 base36>`。 */
+let subagentEventIdSeq = 0;
+function nextSubagentEventId() {
+  subagentEventIdSeq += 1;
+  return `sub-${Date.now().toString(36)}-${subagentEventIdSeq.toString(36)}`;
 }
 
 /**
@@ -370,7 +390,7 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
       if (!eventLogEnabled(cfg)) return;
       const file = sessionEventFile();
       if (!file) return;
-      const r = appendEvent(file, { type, data });
+      const r = appendEvent(file, { type, data, ...subagentEventFields(cfg) });
       if (!r.ok && !eventWarned) {
         eventWarned = true;
         console.warn(`[MingDao] ⚠ 会话事件日志写入失败（${file}）：${r.error}——事件日志本次不完整，不影响会话与回合结果。`);
@@ -560,7 +580,7 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
         // 它是 §139 与 batch28 ⑥ 共同钉住的形状（改缩进/换写法会让既有变异变成"变异点未找到"——
         // 本轮实际踩到过），而它现在的语义只当"spawn 时刻的快照兜底"，真正的判据是 parentProgress（活引用）。
         ...(currentTurnProgress ? { parentProgress: currentTurnProgress } : {}),
-        ...(description ? { subagentLabel: description } : {}),
+        ...(description ? { subagentLabel: description } : {}), eventScope: EVENT_SCOPE_SUBAGENT, eventAgentId: nextSubagentEventId(),
         onSubagentProgress: (/** @type {any} */ info) => {
           try {
             currentTurnProgress?.onSubagentProgress?.(info);
