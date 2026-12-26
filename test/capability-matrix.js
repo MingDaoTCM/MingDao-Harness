@@ -201,7 +201,9 @@ try {
   {
     const esStart = html.indexOf('<div id="emptyState"');
     assert.ok(esStart > 0, '（前置）应有 #emptyState');
-    const esEnd = html.indexOf('<div id="chat">', esStart);
+    // v0.13.0 U1-4：#chat 加了 role="log"/tabindex 等属性，锚点改为不带 '>' 的前缀。
+    const esEnd = html.indexOf('<div id="chat"', esStart);
+    assert.ok(esEnd > esStart, '（前置）应能定位 #chat（空态切片边界）');
     const es = html.slice(esStart, esEnd);
     assert.ok(/<h2>开始一轮对话<\/h2>/.test(es), '空态标题必须是「开始一轮对话」（不再放大标题）');
     assert.ok(!/data-step=/.test(es), '空态不得再有编号步骤列表（data-step）——§4.7 要求轻量化');

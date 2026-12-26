@@ -12,9 +12,9 @@ const SEC = () => M.section('159');
 M.mutate({
   name: '① 恢复空窄条与轨迹按钮 #trajRailBtn',
   file: 'src/web/index.html',
-  from: '  <button id="sideNavRailBtn" title="会话侧栏（打开/关闭）">☰</button>',
+  from: '  <button id="sideNavRailBtn" type="button" title="会话侧栏（打开/关闭）" aria-label="会话侧栏（打开/关闭）">☰</button>',
   to: `  <div id="trajRail"><button class="rail-btn" id="trajRailBtn" title="轨迹（点击查看详情）">🧭</button></div>
-  <button id="sideNavRailBtn" title="会话侧栏（打开/关闭）">☰</button>`,
+  <button id="sideNavRailBtn" type="button" title="会话侧栏（打开/关闭）" aria-label="会话侧栏（打开/关闭）">☰</button>`,
   expect: ['空窄条必须删除（不得恢复 #trajRail）'],
   run: SEC,
 });
@@ -23,9 +23,9 @@ M.mutate({
 M.mutate({
   name: '② 恢复空窄条与子Agent按钮 #subRailBtn',
   file: 'src/web/index.html',
-  from: '  <button id="sideNavRailBtn" title="会话侧栏（打开/关闭）">☰</button>',
+  from: '  <button id="sideNavRailBtn" type="button" title="会话侧栏（打开/关闭）" aria-label="会话侧栏（打开/关闭）">☰</button>',
   to: `  <div id="trajRail"><button class="rail-btn" id="subRailBtn" title="子 Agent">🤖</button></div>
-  <button id="sideNavRailBtn" title="会话侧栏（打开/关闭）">☰</button>`,
+  <button id="sideNavRailBtn" type="button" title="会话侧栏（打开/关闭）" aria-label="会话侧栏（打开/关闭）">☰</button>`,
   expect: ['空窄条必须删除（不得恢复 #trajRail）'],
   run: SEC,
 });

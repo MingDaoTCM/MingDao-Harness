@@ -18,7 +18,7 @@ const SEC = () => M.section('153');
 M.mutate({
   name: '① 顶栏删掉历史会话入口 #sessions',
   file: 'src/web/index.html',
-  from: '    <select id="sessions" title="历史会话" hidden><option value="">历史会话</option></select>\n',
+  from: '    <select id="sessions" title="历史会话" hidden aria-label="历史会话"><option value="">历史会话</option></select>\n',
   to: '',
   expect: ['顶栏必须保留历史会话（hidden 兼容）入口 #sessions'],
   run: SEC,
@@ -88,7 +88,8 @@ M.mutate({
 M.mutate({
   name: '⑧ openSessionSheet 反而把弹层藏起来',
   file: 'src/web/app.js',
-  from: '  s.hidden = false;',
+  // v0.13.0 U1-1：openSessionSheet 改走 openOverlay（非模态底 sheet）——把整行换成「藏起来」。
+  from: "  openOverlay(s, { modal: false, labelledBy: 'ssTitle', onClose: closeSessionSheet, initialFocus: () => $('#modelSel') });",
   to: '  s.hidden = true;',
   expect: ['#sessSheet 必须能被打开'],
   run: SEC,

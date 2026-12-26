@@ -62,7 +62,7 @@ export function renderMarkdown(text) {
       out +=
         '<div class="codeblock"><div class="cb-banner"><span class="cb-lang"><span class="cb-dot"></span>' +
         (esc(codeLang) || 'code') +
-        '</span><span class="cb-copy" style="cursor:pointer">复制</span></div><pre><code class="lang-' +
+        '</span><button type="button" class="cb-copy" aria-label="复制代码">复制</button></div><pre><code class="lang-' +
         esc(codeLang) +
         '">' +
         highlight(code.join('\n'), codeLang) +

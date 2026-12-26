@@ -33,8 +33,8 @@ M.mutate({
 M.mutate({
   name: '③ 顶栏 #wsSel 被改名（原入口丢失）',
   file: 'src/web/index.html',
-  from: '<select id="wsSel" title="工作空间（切换 / 新建，目录自动创建）"></select>',
-  to: '<select id="wsSelMoved" title="工作空间（切换 / 新建，目录自动创建）"></select>',
+  from: '<select id="wsSel" title="工作空间（切换 / 新建，目录自动创建）" aria-label="工作空间"></select>',
+  to: '<select id="wsSelMoved" title="工作空间（切换 / 新建，目录自动创建）" aria-label="工作空间"></select>',
   expect: ['顶栏入口 #wsSel 必须仍在'],
   run: SEC,
 });

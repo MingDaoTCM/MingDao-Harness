@@ -190,7 +190,7 @@ export function createProviderCache({
     if (!pc.apiKey) {
       // 首次运行/未配置密钥：界面照常启动（黑屏根因修复——此前这里直接 return，桌面版窗口
       // 加载不到任何服务 → 整窗黑屏且无提示）。⚙ 设置里填入 Key 后即可对话。
-      warn(`[MingDao] ⚠ 未配置 ${initialModel} 的 API Key：界面可正常使用，对话前请在 ⚙ 设置 →「模型与 API Key」填入密钥。`);
+      warn(`[MingDao] ⚠ 未配置 ${initialModel} 的 API Key：界面可正常使用，对话前请在 ⚙ 设置 →「模型与端点」填入密钥。`);
     }
     if (setLocalQueueObserver) {
       // v0.6.15（§3.59）：本地端点串行化的日志必须落进 web-server.log（真机取证靠它），

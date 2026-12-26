@@ -82,7 +82,7 @@ M.mutate({
 M.mutate({
   name: '⑦ 历史会话 #sessions 被移出 .hdr-right',
   file: 'src/web/index.html',
-  from: '    <select id="sessions" title="历史会话" hidden><option value="">历史会话</option></select>\n',
+  from: '    <select id="sessions" title="历史会话" hidden aria-label="历史会话"><option value="">历史会话</option></select>\n',
   to: '',
   expect: ['#sessions 必须保留在 .hdr-right 内'],
   run: SEC,

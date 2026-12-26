@@ -13773,14 +13773,18 @@ process.exit(0);
         if ((opts && opts.method) === 'POST') calls.posts.push({ url, body: JSON.parse(opts.body) });
         return { json: async () => ({ ok: true, name: 'ws', dir: '/tmp/ws', entries: [], parent: null, home: '/home/u', cwd: '/cwd' }) };
       };
-      new Function('window', 'document', '$', 'fetch', 'uiAlert', 'renderBanner', 'refreshWorkspaces', 'refreshWsSel', 'reloadModels', slice)(
+      // v0.13.0 U1-1：目录选择器改走 openOverlay/closeOverlay（统一焦点管理器）——
+      // 桩里注入两个最小等价物（只做 hidden 开关），行为断言意图不变。
+      new Function('window', 'document', '$', 'fetch', 'uiAlert', 'renderBanner', 'refreshWorkspaces', 'refreshWsSel', 'reloadModels', 'openOverlay', 'closeOverlay', slice)(
         win,
         { createElement: () => mkEl(), querySelector: () => null },
         $,
         fetchStub,
         (/** @type {any} */ t) => calls.alerts.push(String(t)),
         () => {},
-        () => {}, () => {}, () => {}
+        () => {}, () => {}, () => {},
+        (/** @type {any} */ el) => { el.hidden = false; },
+        (/** @type {any} */ el) => { el.hidden = true; }
       );
       return { $, calls, win };
     };
@@ -16211,12 +16215,21 @@ process.exit(0);
       ['cost', 'ctx', 'elapsed', 'phase', 'state'].sort(),
       `运行条必须且只能有五个信息位（state/phase/elapsed/cost/ctx），实际：${D.join(',') || '(无)'}`
     );
-    assert.ok(/id="runStrip"/.test(htmlSrc148) && /role="status"/.test(htmlSrc148) && /aria-live="polite"/.test(htmlSrc148),
-      '运行条必须是 role=status / aria-live=polite 容器（#runStrip）');
+    // v0.13.0 U1-3：live 区从视觉运行条（含每秒走秒的秒表）拆到 visually-hidden 的 #srStatus。
+    // 运行条本身不得再 aria-live / role=status（role=status 有隐式 polite，同样会逐秒播报）。
+    const stripTag148 = (htmlSrc148.match(/<div id="runStrip"[^>]*>/) || [''])[0];
+    assert.ok(/id="runStrip"/.test(htmlSrc148) && !/aria-live=/.test(stripTag148) && !/role="status"/.test(stripTag148),
+      '运行条必须存在且不再是 live 区（去掉 aria-live 与 role=status，只留 aria-label）');
+    assert.ok(/id="srStatus"[^>]*class="sr-only"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/.test(htmlSrc148),
+      'U1-3：独立 #srStatus 必须是 visually-hidden 的 role=status / aria-live=polite / aria-atomic=true announcer');
+    assert.ok(/<div id="srStatus"[^>]*>\s*<\/div>/.test(htmlSrc148),
+      '#srStatus 必须是空的 live 区：只由 announceRunStatus 写阶段变化文本，秒表/费用/上下文/停止按钮都不得在内');
+    assert.ok(/function announceRunStatus\(/.test(appSrc148) && /if\(next\.text\) node\.textContent=next\.text/.test(appSrc148),
+      'renderWorkStatus 必须走 announceRunStatus，且只在阶段变化（next.text 非空）时写 #srStatus');
     // 运行条在对话列顶部（<main> 内、#chat 之前）且 sticky：这是「唯一状态出口」的位置约束。
     const iMain148 = htmlSrc148.indexOf('<main>');
     const iStrip148 = htmlSrc148.indexOf('id="runStrip"');
-    const iChat148 = htmlSrc148.indexOf('<div id="chat"></div>');
+    const iChat148 = htmlSrc148.indexOf('<div id="chat"');
     assert.ok(iMain148 >= 0 && iStrip148 > iMain148 && iChat148 > iStrip148,
       '运行条必须在 <main> 内、#chat 之前（对话列顶部 sticky 单行）');
     assert.ok(/#runStrip\{position:sticky;top:0;/.test(htmlSrc148), '运行条必须 position:sticky;top:0（滚动时常驻）');
@@ -16545,8 +16558,8 @@ return { runStripView, permissionSourceLabel,
     assert.equal(P.paletteNext('ArrowDown', 2, 3), 2, '↓ 在末项不得越界');
     assert.ok(/if \(mod && \(e\.key === 'k' \|\| e\.key === 'K'\)\) \{ e\.preventDefault\(\); togglePalette\(\); return; \}/.test(appSrc149),
       '⌘K / Ctrl+K 必须打开命令面板（全局 keydown，任意焦点可用）');
-    assert.ok(/paletteMask.*hidden = false/s.test(appSrc149) && /aria-activedescendant/.test(appSrc149),
-      '命令面板必须真的显示并维护 aria-activedescendant（键盘可达）');
+    assert.ok(/openPalette\(initialQuery\)[\s\S]*?openOverlay\(mask, \{ labelledBy: 'paletteTitle'/.test(appSrc149) && /aria-activedescendant/.test(appSrc149),
+      '命令面板必须真的显示（登记为 #paletteMask 的 overlay：openOverlay + aria-labelledby）并维护 aria-activedescendant（键盘可达）');
     assert.deepEqual([P.paletteNext('ArrowDown', 0, 3), P.paletteNext('ArrowUp', 2, 3), P.paletteNext('Home', 2, 3), P.paletteNext('End', 0, 3), P.paletteNext('Enter', 1, 3)],
       [1, 1, 0, 2, 1], '↑↓/Home/End/Enter 的选中项计算必须稳定');
     assert.ok(/paletteOpener/.test(appSrc149) && /\.focus\(\)/.test(appSrc149), '关闭面板后必须把焦点还给打开前的元素');
@@ -16628,7 +16641,7 @@ return { runStripView, permissionSourceLabel,
     assert.equal(P.shouldShowEmpty(0, true), false, '生成中不得显示空态（避免盖住流式输出）');
     const esStart = htmlSrc149.indexOf('<div id="emptyState"');
     assert.ok(esStart > 0, '（前置）应有 #emptyState');
-    const es149 = htmlSrc149.slice(esStart, htmlSrc149.indexOf('<div id="chat">', esStart));
+    const es149 = htmlSrc149.slice(esStart, htmlSrc149.indexOf('<div id="chat"', esStart));
     assert.ok(/<h2>开始一轮对话<\/h2>/.test(es149), '空态标题必须是「开始一轮对话」（轻量化后不再用「开始第一轮」/放大标题）');
     assert.ok(!/data-step=/.test(es149), '空态不得再有编号步骤（data-step）；v2 §4.7 要求去掉三步引导');
     assert.ok(!/empty-steps|empty-step/.test(es149), '空态不得再有 .empty-steps / .empty-step 结构');
@@ -16835,11 +16848,12 @@ return { runStripView, permissionSourceLabel,
   // —— ⑤ 设置页说明存在（cfg-hint，不新增表单控件） ——
   {
     const modelsPanel = htmlSrc150.slice(htmlSrc150.indexOf('data-panel="models"'));
-    const h4 = modelsPanel.indexOf('模型与 API Key');
+    // v0.13.0 U1-5：用户可见术语统一为「模型与端点」（不再叫「模型与 API Key」）。
+    const h4 = modelsPanel.indexOf('模型与端点');
     const hint = modelsPanel.indexOf('模型 id 以 API 返回为准');
     const pk = modelsPanel.indexOf('id="pkList"');
     assert.ok(hint >= 0 && h4 >= 0 && hint > h4 && pk > hint,
-      '设置页必须说明「模型 id 以 API 返回为准 / config.modelLabels 映射显示名」（在「模型与 API Key」标题下）');
+      '设置页必须说明「模型 id 以 API 返回为准 / config.modelLabels 映射显示名」（在「模型与端点」标题下）');
     assert.ok(/模型 id 以 API 返回为准；官方宣传名可在 <code>config\.modelLabels<\/code> 里映射为显示名（请求仍用 API id）。/.test(htmlSrc150),
       '设置页说明必须写清「显示名可映射、请求仍用 API id」');
     assert.ok(/class="cfg-hint"/.test(modelsPanel.slice(hint - 200, hint + 40)),
@@ -17268,9 +17282,13 @@ return { traceRoundView, toolStepView, traceSummaryText, traceRoundData, mergeSu
     assert.ok(openSrc.length > 100, '（前置）应能定位 openSessionSheet/closeSessionSheet');
     const sheet = { hidden: true };
     const btn = { attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } };
-    const api = new Function('$', 'renderSessionSettings', openSrc + '\nreturn { openSessionSheet, closeSessionSheet };')(
+    // v0.13.0 U1-1：会话设置改走 openOverlay/closeOverlay（非模态底 sheet）——
+    // 桩里注入最小 hidden 开关等价物，断言仍是「能开 / 能关 / aria-expanded 同步」。
+    const api = new Function('$', 'renderSessionSettings', 'openOverlay', 'closeOverlay', openSrc + '\nreturn { openSessionSheet, closeSessionSheet };')(
       (id) => (id === '#sessSheet' ? sheet : id === '#sessSettingsBtn' ? btn : null),
-      () => {}
+      () => {},
+      (/** @type {any} */ el) => { el.hidden = false; },
+      (/** @type {any} */ el) => { el.hidden = true; }
     );
     api.openSessionSheet();
     assert.equal(sheet.hidden, false, '#sessSheet 必须能被打开（openSessionSheet 置 hidden=false）');

@@ -121,6 +121,10 @@
 /* ==== 以下为组件样式：只许引用上面的令牌，禁止裸色值/字号/圆角/栅格间距 ==== */
 /* —— 可访问性基线（§6）：全站 2px 焦点环，不逐个组件写；鼠标点击不触发（:focus-visible） —— */
 :focus-visible{outline:2px solid var(--focus-ring);outline-offset:2px}
+/* v0.13.0 U1：skip-link（键盘首个 Tab 可见）与读屏专用文本（视觉隐藏、读屏可读）。 */
+.sr-only{position:absolute!important;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0,0,0,0);clip-path:inset(50%);white-space:nowrap;border:0}
+.skip-link{position:fixed;left:var(--sp-2);top:-60px;z-index:200;padding:var(--sp-2) var(--sp-3);background:var(--bg-2);color:var(--fg-1);border:1px solid var(--border);border-radius:var(--r-control);font-size:var(--fs-body-s);text-decoration:none}
+.skip-link:focus{top:var(--sp-2)}
 /* UI v2 §13.2：选中态高亮用 --brand 20% 透明底（暗/亮自适应，比灰阶更容易看出选了什么） */
 ::selection{background:color-mix(in srgb,var(--brand) 20%,transparent)}
 *{box-sizing:border-box}
@@ -301,6 +305,8 @@ main{flex:1;overflow-y:auto;padding:0 0 var(--sp-3);min-width:0;position:relativ
 .msg-ai .content pre{background:var(--bg-1);border:1px solid var(--border);border-radius:0 0 var(--r-card) var(--r-card);padding:var(--sp-3) 14px;overflow-x:auto;margin:0}
 .msg-ai .content .codeblock{border:1px solid var(--border);border-radius:var(--r-card);overflow:hidden;margin:.5em 0 var(--sp-3)}
 .msg-ai .content .cb-banner{display:flex;justify-content:space-between;align-items:center;gap:var(--sp-3);background:var(--user-bubble);border-bottom:1px solid var(--border);padding:var(--sp-2) 14px;font-size:var(--fs-caption);color:var(--fg-2);font-family:var(--mono)}
+.msg-ai .content .cb-copy{background:transparent;border:0;margin:0;padding:0;color:var(--fg-2);font:inherit;cursor:pointer;border-radius:var(--r-chip)}
+.msg-ai .content .cb-copy:hover{color:var(--fg-1)}
 .msg-ai .content .cb-lang{display:flex;align-items:center;gap:var(--sp-2)}
 .msg-sys{max-width:min(640px,92%);margin:6px auto;background:var(--tint-warn);border:1px solid var(--line-warn);color:var(--warn);border-radius:var(--r-card);padding:var(--sp-2) 14px;font-size:var(--fs-caption);line-height:1.7}
 .msg-ai .content .cb-dot{width:8px;height:8px;border-radius:50%;background:var(--fg-3)}
@@ -368,6 +374,10 @@ main{flex:1;overflow-y:auto;padding:0 0 var(--sp-3);min-width:0;position:relativ
 .usage{font-size:var(--fs-caption);color:var(--fg-3);border-top:1px dashed var(--border-weak);padding-top:6px}
 .banner{text-align:center;color:var(--fg-3);font-size:var(--fs-caption)}
 .banner-warn{background:var(--tint-warn);border:1px solid var(--line-warn);color:var(--warn);border-radius:var(--r-card);padding:var(--sp-2) 14px;text-align:left}
+/* v0.13.0 U1-5：横幅挂在 #chat 之外（#bannerSlot），不再占对话子节点、不挡空态三张示例卡。 */
+#bannerSlot{max-width:860px;margin:0 auto;padding:var(--sp-3) 18px 0;display:flex;flex-direction:column;gap:var(--sp-2)}
+#bannerSlot:empty{display:none}
+@media (max-width:860px){#bannerSlot{padding:var(--sp-2) 10px 0}}
 .errline{color:var(--err);background:var(--tint-err);border:1px solid var(--line-err);border-radius:var(--r-card);padding:10px 14px;font-size:var(--fs-body-s)}
 /* P0-3 错误折叠卡（v0.6.18 §3.68）：首行摘要 + 处置建议独立成行 + 上游原文默认折叠（<pre> 保留换行）+ 复制。
    不再用 .banner 的 textContent 把 400 字原文和 
@@ -929,7 +939,7 @@ textarea.fld{resize:vertical}
 .cfg-list-tall{padding:var(--sp-1) var(--sp-2)}
 .dir-list{flex:1;min-height:220px;padding:6px}
 #wsList{max-height:150px}
-/* v2 M2 遗留：设置页「模型与 API Key」列表不再被 150px 截断（改成随设置面板滚动）。 */
+/* v2 M2 遗留：设置页「模型与端点」列表不再被 150px 截断（改成随设置面板滚动）。 */
 #pkList{max-height:none}
 #cmList,#conflictList{max-height:120px}
 #shareList{max-height:110px}
@@ -1125,15 +1135,17 @@ textarea.fld{resize:vertical}
 </style>
 </head>
 <body class="side-wide">
+<a class="skip-link" href="#chat">跳到对话内容</a>
+<a class="skip-link" href="#input">跳到输入框</a>
 <header>
   <!-- §3.96：空窄条已删除。左栏在 <900 收成覆盖式抽屉，这个开关只在 drawer 档可见
        （wide/mid 由 left:0 的左栏自带折叠按钮），不再占任何一列。 -->
-  <button id="sideNavRailBtn" title="会话侧栏（打开/关闭）">☰</button>
+  <button id="sideNavRailBtn" type="button" title="会话侧栏（打开/关闭）" aria-label="会话侧栏（打开/关闭）">☰</button>
   <div class="logo">MingDao <span>Harness</span></div>
   <!-- v2 M2 §4.5 顶栏瘦身：只剩「Logo · 工作空间 · 会话标题 · ⌘K · 设置 · 主题 · 更新」。
        工作空间下拉紧挨 Logo（原在右半区）；搜索输入框并入 ⌘K 命令面板；运行 chip / 路由沙箱徽标 /
        费用徽标 / 任务按钮全部移入右栏「本轮运行」与右栏标签（能力不丢，见 #rpCostBadge / #rtTasks）。 -->
-  <select id="wsSel" title="工作空间（切换 / 新建，目录自动创建）"></select>
+  <select id="wsSel" title="工作空间（切换 / 新建，目录自动创建）" aria-label="工作空间"></select>
   <span class="hdr-vsep" aria-hidden="true"></span>
   <!-- 会话标题：可点重命名（v0.6.21 §3.81 的 crumb 保留 id；点击 → 重命名当前会话） -->
   <button id="crumb" type="button" title="当前会话（点击重命名）" aria-label="当前会话，点击重命名"><span id="crumbWs">工作空间</span><span class="crumb-sep" aria-hidden="true">›</span><b id="crumbSession">新对话</b><span id="crumbRename" aria-hidden="true">✎</span></button>
@@ -1146,8 +1158,8 @@ textarea.fld{resize:vertical}
     <button id="updateBtn" class="hdr-icon" title="检查更新（当前版本与升级方式）" aria-label="检查更新">⤓</button>
     <!-- v0.6.27 §3.94：「历史会话」与左栏会话列表重复——保留 hidden 兼容节点（切换仍走 #sessions 的 change）。
          v2 M2 不动它：顶栏可见项只剩上面 7 个控件（= §12 的 6 组），这些节点不参与可见计数。 -->
-    <select id="sessions" title="历史会话" hidden><option value="">历史会话</option></select>
-    <button id="sessMgrBtn" title="管理会话（重命名/删除）" hidden>✎</button>
+    <select id="sessions" title="历史会话" hidden aria-label="历史会话"><option value="">历史会话</option></select>
+    <button id="sessMgrBtn" type="button" title="管理会话（重命名/删除）" aria-label="管理会话" hidden>✎</button>
     <button id="newChat" hidden>新对话</button>
   </div>
 </header>
@@ -1165,7 +1177,7 @@ textarea.fld{resize:vertical}
     <button id="sideNavNew" type="button" title="新建对话">＋<span class="sn-label">新建对话</span></button>
     <div class="sn-ws">
       <span class="sn-ws-ico" aria-hidden="true">📁</span>
-      <select id="sideNavWs" title="工作空间（与顶栏 #wsSel 同源，切换走同一个 handler）"></select>
+      <select id="sideNavWs" title="工作空间（与顶栏 #wsSel 同源，切换走同一个 handler）" aria-label="工作空间"></select>
     </div>
     <button id="sideNavWsIcon" type="button" title="工作空间" aria-label="工作空间">📁</button>
     <div class="sn-sec-row">
@@ -1184,7 +1196,10 @@ textarea.fld{resize:vertical}
        数据只来自既有 SSE progress/usage/done 事件与 renderWorkStatus 的同一份 runState，
        不新增轮询；首帧/吞吐/工具步数等明细只在右栏「本轮运行」。
        data-k 五个锚点 = 设计稿 §4.4 的五个信息位（state/phase/elapsed/cost/ctx）。 -->
-  <div id="runStrip" class="run-strip" role="status" aria-live="polite" aria-atomic="true">
+  <!-- v0.13.0 U1-3：视觉运行条不再 aria-live（整条含每秒走秒的秒表，读屏会逐秒播报）。
+       只保留 aria-label 供按需查询；阶段变化走 body 末尾的 #srStatus 读屏专用 announcer
+       （放 body 级：模态浮层打开时 main 被 inert，live 区必须不被静音）。 -->
+  <div id="runStrip" class="run-strip" aria-label="运行状态">
     <div class="rs-inner">
       <span class="rs-state" data-k="state"><span class="rs-dot" aria-hidden="true"></span><b id="rsState">空闲</b></span>
       <span class="rs-field rs-phase" data-k="phase"><span class="rs-sep" aria-hidden="true">·</span>阶段 <b id="rsPhase">等首帧</b></span>
@@ -1196,6 +1211,8 @@ textarea.fld{resize:vertical}
       <button id="rsStop" class="rs-stop" type="button" title="停止本轮（与右栏「停止」同一个出口）" disabled>■ 停止</button>
     </div>
   </div>
+  <!-- v0.13.0 U1-5：横幅区移到 #chat 之外，空态（chatEl.children.length===0）在无 Key 时照常显示。 -->
+  <div id="bannerSlot"></div>
   <!-- v2 §4.7 / M3 空态轻量化：一行标题「开始一轮对话」+ 三张可点击示例卡（办公/生活/编程，保留
        v0.8.1 随机池）+ 一行小字。配置状态收成标题右侧两个 chip（模型 / 工作空间），不再有编号步骤列表。
        示例任务只填输入框、不发送（fillExampleTask 语义不变）；渲染见 app.js#renderEmptyState。 -->
@@ -1216,7 +1233,7 @@ textarea.fld{resize:vertical}
     </div>
     <p class="es-lead">Enter 发送 · 📎 附件 · ⌘K 命令</p>
   </div>
-  <div id="chat"></div>
+  <div id="chat" role="log" aria-label="对话记录" tabindex="-1"></div>
   <!-- §3.73：窄屏（<1100）右栏收起时，轨迹/子Agent 落在对话流末尾的这一个可折叠区块里，
        不塞回每条消息之间。宽屏隐藏（详情在 #runPanel）。 -->
   <section id="traceDock" aria-label="轨迹与子 Agent" hidden>
@@ -1237,15 +1254,15 @@ textarea.fld{resize:vertical}
   <!-- v2 M2：运行条已上移到 <main> 顶部（sticky 单行），底栏不再重复任何运行数字；
        #hint / #statusBar 已删除（快捷键提示在输入框 placeholder 与 ⌘/ 快捷键表）。
        「带上文」是功能开关，收进输入区，不占第三行文案。 -->
-  <input type="file" id="fileInput" accept="image/png,image/jpeg,image/gif,image/webp,.txt,.md,.json,.js,.py,.log,.csv,.html,.css" multiple hidden>
+  <input type="file" id="fileInput" accept="image/png,image/jpeg,image/gif,image/webp,.txt,.md,.json,.js,.py,.log,.csv,.html,.css" multiple hidden aria-label="上传附件">
   <div id="attachList" hidden></div>
   <!-- v0.6.40 插话（next-step）：生成中 Cmd/Ctrl+Enter 会插进当前轮，不结束当前任务 -->
   <div id="steerStrip" hidden></div>
   <!-- v0.6.39 输入队列（next-turn）：生成中 Enter 排队，本轮结束后自动依次发出（不打断当前任务） -->
   <div id="queueStrip" hidden></div>
   <div id="composer">
-    <button id="attachBtn" title="上传图片或文本文件（图片需支持视觉的模型）">📎</button>
-    <textarea id="input" rows="1" placeholder="输入任务…（Enter 发送 · Shift+Enter 换行）"></textarea>
+    <button id="attachBtn" type="button" title="上传图片或文本文件（图片需支持视觉的模型）" aria-label="添加附件">📎</button>
+    <textarea id="input" rows="1" placeholder="输入任务…（Enter 发送 · Shift+Enter 换行）" aria-label="输入任务"></textarea>
     <!-- v0.8.1 应用模式开关：开启后本轮由服务端执行联网搜索/深度思考/阅读链接（一轮只 1 次请求）。
          默认关闭（无 .on）：关闭时请求体与改动前完全一致；仅当 config.json 的 appApi.enabled=true
          时由 applyAppModeUI() 解除 hidden（服务端双闸门，未启用时不给用户一个"点了没反应"的按钮）。 -->
@@ -1266,7 +1283,7 @@ textarea.fld{resize:vertical}
   <div class="rp-head"><span class="rp-live" aria-hidden="true"></span><span>本轮运行</span><span class="rp-sub">指标口径：本轮（非累计）</span><button id="rpCollapse" type="button" title="收起右栏">收起</button></div>
   <!-- v2 M2 §4.5：顶栏费用徽标（#costBadge）移入右栏「本轮运行」卡片；点击→仪表盘标签，
        功能保留（数据仍是既有 15s /api/cache-stats，不新增轮询）。 -->
-  <button id="rpCostBadge" type="button" class="rp-cost" title="今日费用 · 缓存命中 · 护栏（点击展开省钱仪表盘）">📊 —</button>
+  <button id="rpCostBadge" type="button" class="rp-cost" title="今日费用 · 缓存命中 · 护栏（点击展开省钱仪表盘）" aria-label="今日费用与缓存统计">📊 —</button>
   <!-- §3.82：空结构占位（hidden）。真实的「会话配置 + 本轮数据」按 §3.90 收进下方可折叠
        「概览」区块；这里保留旧锚点，避免历史回归脚本对 rp-top 位置的断言失效。 -->
   <div class="rp-top" hidden aria-hidden="true"></div>
@@ -1344,14 +1361,14 @@ textarea.fld{resize:vertical}
     <section id="tabTasks" class="rp-tab rp-tab-flush" role="tabpanel" aria-labelledby="rtTasks" data-tab="tasks" hidden>
       <!-- 任务面板：原 <aside id="tasksPanel"> 整体搬入（#tpList/#tpCount 不动），宽度改为跟随右栏。 -->
       <aside id="tasksPanel" hidden>
-        <div class="tp-head">任务面板 <span id="tpCount"></span><button id="tpClose" class="u-float-right">✕</button></div>
+        <div class="tp-head">任务面板 <span id="tpCount"></span><button id="tpClose" type="button" class="u-float-right" aria-label="关闭任务面板">✕</button></div>
         <div id="tpList"></div>
       </aside>
     </section>
     <section id="tabDash" class="rp-tab rp-tab-flush" role="tabpanel" aria-labelledby="rtDash" data-tab="dash" hidden>
       <!-- 省钱仪表盘：原 <aside id="dashPanel"> 整体搬入（KPI/趋势/Top 全部保留），宽度改为跟随右栏。 -->
       <aside id="dashPanel" hidden>
-        <div class="dash-head">📊 省钱仪表盘 <span class="dash-sub">费用 · 命中 · 节省</span><button id="dashClose">✕</button></div>
+        <div class="dash-head">📊 省钱仪表盘 <span class="dash-sub">费用 · 命中 · 节省</span><button id="dashClose" type="button" aria-label="关闭省钱仪表盘">✕</button></div>
         <div class="dash-body">
           <div class="dash-kpi">
             <div class="kpi"><span class="kpi-l">今日费用</span><span class="kpi-v" id="kpiToday">—</span></div>
@@ -1382,13 +1399,13 @@ textarea.fld{resize:vertical}
 </aside>
 
 <!-- P1-5 会话设置弹层 -->
-<div id="sessSheet" role="dialog" aria-modal="false" aria-label="会话设置" hidden>
-  <div class="ss-head">⚙ 会话设置<span class="ss-sub">模型 / 预设 / 权限</span><button id="ssClose" type="button">关闭</button></div>
+<div id="sessSheet" role="dialog" aria-modal="false" aria-labelledby="ssTitle" hidden>
+  <div class="ss-head"><span id="ssTitle">⚙ 会话设置</span><span class="ss-sub">模型 / 预设 / 权限</span><button id="ssClose" type="button">关闭</button></div>
   <div class="ss-body">
     <div class="ss-field">
       <label for="modelSel">模型<span class="ss-scope">全局 · 下一轮生效</span></label>
       <select id="modelSel" title="切换模型"></select>
-      <div class="ss-src"><b id="ssModelLabel">—</b><br><span id="ssModelId">API id: —</span><br><span id="ssModelSrc">来源：设置 › 模型与密钥 · 写入 config.json，下一轮生效</span></div>
+      <div class="ss-src"><b id="ssModelLabel">—</b><br><span id="ssModelId">API id: —</span><br><span id="ssModelSrc">来源：设置 › 模型与端点 · 写入 config.json，下一轮生效</span></div>
       <div class="ss-src" id="ssModelAliasHint" hidden>显示名来自 config.modelLabels，请求使用 API id。</div>
     </div>
     <div class="ss-field">
@@ -1397,16 +1414,16 @@ textarea.fld{resize:vertical}
       <div class="ss-src" id="ssPresetSrc">当前：无预设 · 来源：你的选择 · 仅下一轮（工具白名单 / 参数）；不改变权限来源。</div>
     </div>
     <div class="ss-field">
-      <label>权限<span class="ss-scope">全局 + 本轮</span></label>
+      <label for="permSel">权限<span class="ss-scope">全局 + 本轮</span></label>
       <select id="permSel" title="权限模式：询问＝写文件/执行命令前先确认（推荐） · 自动＝全部直接放行 · 只读＝禁止修改与执行。此处选择随每条消息一起发送，优先于预设声明的权限（预设只能收紧、不能提权）">
         <option value="ask">询问</option>
         <option value="auto">自动</option>
         <option value="readonly">只读</option>
       </select>
       <div class="ss-seg" id="ssPermSeg" role="group" aria-label="权限模式">
-        <button type="button" data-perm="ask">询问</button>
-        <button type="button" data-perm="auto">自动</button>
-        <button type="button" data-perm="readonly">只读</button>
+        <button type="button" data-perm="ask" aria-pressed="false">询问</button>
+        <button type="button" data-perm="auto" aria-pressed="false">自动</button>
+        <button type="button" data-perm="readonly" aria-pressed="false">只读</button>
       </div>
       <div class="ss-src" id="ssPermSrc">permission=ask（来源：default）</div>
     </div>
@@ -1425,11 +1442,12 @@ textarea.fld{resize:vertical}
 </div>
 
 <!-- P1-2 命令面板（⌘K / Ctrl+K） -->
-<div class="overlay" id="paletteMask" hidden>
-  <div class="palette" role="dialog" aria-modal="true" aria-label="命令面板">
+<div class="overlay" id="paletteMask" role="dialog" aria-modal="true" aria-labelledby="paletteTitle" hidden>
+  <div class="palette">
+    <h2 class="sr-only" id="paletteTitle">命令面板</h2>
     <div class="palette-input">
       <span aria-hidden="true">🔎</span>
-      <input id="paletteInput" type="text" placeholder="搜索会话、工作空间、模型、预设、权限、设置项…" role="combobox" aria-expanded="true" aria-controls="paletteList" aria-activedescendant="" autocomplete="off">
+      <input id="paletteInput" type="text" placeholder="搜索会话、工作空间、模型、预设、权限、设置项…" role="combobox" aria-expanded="true" aria-controls="paletteList" aria-activedescendant="" autocomplete="off" aria-label="搜索命令、会话或设置">
       <span class="kbd">Esc</span>
     </div>
     <div class="palette-list" id="paletteList" role="listbox" aria-label="命令"></div>
@@ -1438,9 +1456,9 @@ textarea.fld{resize:vertical}
 </div>
 
 <!-- P1-3 快捷键表（⌘/ / Ctrl+/）：只列**真实实现**的快捷键 -->
-<div class="overlay center" id="shortcutMask" hidden>
-  <div class="shortcut-sheet" role="dialog" aria-modal="true" aria-label="键盘快捷键">
-    <div class="shortcut-head">⌨️ 键盘快捷键<span class="u-meta">（只列已实现项）</span><button id="shortcutClose" type="button">关闭</button></div>
+<div class="overlay center" id="shortcutMask" role="dialog" aria-modal="true" aria-labelledby="shortcutTitle" hidden>
+  <div class="shortcut-sheet">
+    <div class="shortcut-head"><span id="shortcutTitle">⌨️ 键盘快捷键</span><span class="u-meta">（只列已实现项）</span><button id="shortcutClose" type="button">关闭</button></div>
     <div class="shortcut-rows">
       <div class="shortcut-row" data-shortcut="⌘K"><span class="kbd">⌘K / Ctrl+K</span><span class="grow">命令面板（搜索 / 切换 / 执行）</span></div>
       <div class="shortcut-row" data-shortcut="⌘/"><span class="kbd">⌘/ / Ctrl+/</span><span class="grow">打开本表</span></div>
@@ -1455,9 +1473,9 @@ textarea.fld{resize:vertical}
 </div>
 
 <!-- 诊断 / 日志路径（不新增后端：路径来自 /api/state 的 home / workingDir，可复制） -->
-<div id="diagModal" class="modal-mask" hidden>
+<div id="diagModal" class="modal-mask" role="dialog" aria-modal="true" aria-labelledby="diagTitle" hidden>
   <div class="modal diag-modal">
-    <h3>🩺 诊断与日志</h3>
+    <h3 id="diagTitle">🩺 诊断与日志</h3>
     <div id="diagRows"></div>
     <div class="diag-note">Web 端没有打开系统文件管理器的权限（桌面 preload 只暴露目录选择器）；这里给出真实路径并可复制，便于排障。日志目录：&lt;home&gt;/logs/。 </div>
     <div class="row"><button id="diagClose">关闭</button></div>
@@ -1465,16 +1483,16 @@ textarea.fld{resize:vertical}
 </div>
 
 <div id="modalRoot"></div>
-<div id="sessModal" class="modal-mask" hidden>
+<div id="sessModal" class="modal-mask" role="dialog" aria-modal="true" aria-labelledby="sessTitle" hidden>
   <div class="modal">
-    <h3>会话管理（重命名 / 删除）</h3>
+    <h3 id="sessTitle">会话管理（重命名 / 删除）</h3>
     <div id="sessList" class="cfg-list cfg-list-tall"></div>
     <div class="row"><button id="sessClose">关闭</button></div>
   </div>
 </div>
-<div id="cfgModal" class="modal-mask" hidden>
+<div id="cfgModal" class="modal-mask" role="dialog" aria-modal="true" aria-labelledby="cfgTitle" hidden>
   <div class="modal cfg-modal">
-    <h3>⚙ 设置</h3>
+    <h3 id="cfgTitle">⚙ 设置</h3>
     <!-- P1-7 设置分组 + 搜索（v0.6.19 §3.70）：按用户任务分组；输入关键字按标题/说明/placeholder 过滤，
          不匹配的 .cfg-row 带 hidden 属性；命中项高亮。 -->
     <div class="cfg-search"><input id="cfgSearch" placeholder="搜索设置项（标题 / 关键字，如 沙箱、超时、Key）…" aria-label="搜索设置项" autocomplete="off"><span class="cfg-search-count" id="cfgSearchCount"></span></div>
@@ -1494,48 +1512,48 @@ textarea.fld{resize:vertical}
     </nav>
     <div class="cfg-panels">
     <section class="cfg-panel active" data-panel="models">
-    <h4 class="cfg-h4">模型与 API Key</h4>
+    <h4 class="cfg-h4">模型与端点</h4>
     <div class="cfg-hint">模型 id 以 API 返回为准；官方宣传名可在 <code>config.modelLabels</code> 里映射为显示名（请求仍用 API id）。</div>
     <div id="pkList" class="cfg-searchable cfg-list"></div>
     <div class="cfg-hint">自定义模型（OpenAI 兼容端点）：</div>
     <div id="cmList" class="cfg-searchable cfg-list"></div>
     <div class="cfg-row cfg-row-flex">
-      <input id="cmName" placeholder="模型名（如 my-gpt4）" class="fld">
-      <input id="cmLabel" placeholder="标签（可选）" class="fld">
+      <input id="cmName" placeholder="模型名（如 my-gpt4）" class="fld" aria-label="自定义模型名称">
+      <input id="cmLabel" placeholder="标签（可选）" class="fld" aria-label="自定义模型标签（可选）">
     </div>
     <div class="cfg-row cfg-row-flex">
-      <input id="cmUrl" placeholder="API 地址 https://…/v1" class="fld">
-      <input id="cmKey" type="password" placeholder="API Key（可选）" class="fld">
+      <input id="cmUrl" placeholder="API 地址 https://…/v1" class="fld" aria-label="自定义模型 API 地址">
+      <input id="cmKey" type="password" placeholder="API Key（可选）" class="fld" aria-label="自定义模型 API Key（可选）">
     </div>
     <div class="cfg-row cfg-row-flex">
-      <input id="cmCtx" type="number" placeholder="上下文窗口 tokens（本地模型建议填，如 131072）" class="fld">
-      <input id="cmMaxOut" type="number" placeholder="最大输出 tokens（可选，如 8192）" class="fld">
+      <input id="cmCtx" type="number" placeholder="上下文窗口 tokens（本地模型建议填，如 131072）" class="fld" aria-label="自定义模型上下文窗口 tokens">
+      <input id="cmMaxOut" type="number" placeholder="最大输出 tokens（可选，如 8192）" class="fld" aria-label="自定义模型最大输出 tokens">
     </div>
     <div class="cfg-hint">本地部署模型（127.0.0.1/localhost）：填「上下文窗口」后预算自动收紧到窗口 75% 以内并留输出余量，长任务不再撑爆窗口。</div>
     <div class="row row-start"><button id="cmAdd">＋ 添加自定义模型</button></div>
-    <div class="cfg-row cfg-row-inline"><input id="baseUrlOverride" placeholder="API 地址覆盖（可选，覆盖当前服务商地址）" class="fld"><button id="baseUrlSave">保存</button></div>
+    <div class="cfg-row cfg-row-inline"><input id="baseUrlOverride" placeholder="API 地址覆盖（可选，覆盖当前服务商地址）" class="fld" aria-label="API 地址覆盖（可选）"><button id="baseUrlSave">保存</button></div>
       </section>
     <section class="cfg-panel" data-panel="sync">
     <hr class="cfg-sep cfg-sep-mid">
     <h4 class="cfg-h4">云同步（跨设备会话同步，服务器端运行 mingdao sync-server）</h4>
     <div id="syncStatus" class="u-note"></div>
     <div class="cfg-row cfg-row-flex">
-      <input id="syncUrl" placeholder="默认 https://session.mingdao.ai/" class="fld">
-      <input id="syncUser" placeholder="用户名" class="fld">
+      <input id="syncUrl" placeholder="默认 https://session.mingdao.ai/" class="fld" aria-label="同步服务器地址">
+      <input id="syncUser" placeholder="用户名" class="fld" aria-label="同步用户名">
     </div>
     <div class="cfg-row cfg-row-flex">
-      <input id="syncPass" type="password" placeholder="密码（≥8 位）" class="fld">
-      <input id="syncDevice" placeholder="设备名（默认主机名）" class="fld">
+      <input id="syncPass" type="password" placeholder="密码（≥8 位）" class="fld" aria-label="同步密码">
+      <input id="syncDevice" placeholder="设备名（默认主机名）" class="fld" aria-label="同步设备名">
     </div>
     <div class="row row-start row-mid">
       <button id="syncLogin">登录/注册</button><button id="syncPush">立即同步</button><button id="syncLogout" class="danger">退出</button>
       <label class="u-caption-label"><input type="checkbox" id="syncAutoChk"> 会话结束自动同步</label>
     </div>
-    <div class="cfg-row cfg-row-inline"><input id="oldPass" type="password" placeholder="旧密码" class="fld"><input id="newPass" type="password" placeholder="新密码（≥8 位）" class="fld"><button id="passwdBtn">改密码</button></div>
+    <div class="cfg-row cfg-row-inline"><input id="oldPass" type="password" placeholder="旧密码" class="fld" aria-label="旧密码"><input id="newPass" type="password" placeholder="新密码（≥8 位）" class="fld" aria-label="新密码"><button id="passwdBtn">改密码</button></div>
     <div class="cfg-hint">分享与协作（分享码给对方，对方接受后进入自己的会话列表）：</div>
-    <div class="cfg-row cfg-row-inline"><input id="shareName" placeholder="要分享的会话文件名（如 2026-08-21T10-00-00-aaaa.jsonl）" class="fld"><button id="shareCreate">创建分享</button></div>
+    <div class="cfg-row cfg-row-inline"><input id="shareName" placeholder="要分享的会话文件名（如 2026-08-21T10-00-00-aaaa.jsonl）" class="fld" aria-label="要分享的会话文件名"><button id="shareCreate">创建分享</button></div>
     <div id="shareList" class="cfg-searchable cfg-list"></div>
-    <div class="cfg-row cfg-row-inline"><input id="acceptCode" placeholder="输入分享码，接受对方会话…" class="fld"><button id="shareAccept">接受</button></div>
+    <div class="cfg-row cfg-row-inline"><input id="acceptCode" placeholder="输入分享码，接受对方会话…" class="fld" aria-label="分享码"><button id="shareAccept">接受</button></div>
     <div id="shareAccepted" class="cfg-searchable cfg-list"></div>
     <div class="cfg-hint">会话冲突（多设备同时修改同一会话时出现）：</div>
     <div id="conflictList" class="cfg-searchable cfg-list"></div>
@@ -1545,8 +1563,8 @@ textarea.fld{resize:vertical}
     <div class="cfg-row" data-kw="权限 permission ask auto readonly 沙箱 sandbox 隔离"><label>权限模式（写文件 / 执行命令前是否确认）</label>
       <div class="cfg-hint">权限模式在 <b>⚙ 会话设置</b>（输入区右侧）里切换，含生效值与来源；此处只控制沙箱。</div>
     </div>
-    <div class="cfg-row" data-kw="沙箱 sandbox 隔离 bash 只读 断网"><label>沙箱模式（bash 执行隔离）</label>
-      <select id="sbxSel">
+    <div class="cfg-row" data-kw="沙箱 sandbox 隔离 bash 只读 断网"><label for="sbxSel">沙箱模式（bash 执行隔离）</label>
+      <select id="sbxSel" aria-describedby="sbxHint">
         <option value="off">off — 直接执行</option>
         <option value="readonly">readonly — 全盘只读（/tmp 可写）</option>
         <option value="safe">safe — 只读 + 断网（最安全）</option>
@@ -1569,13 +1587,13 @@ textarea.fld{resize:vertical}
       </section>
     <section class="cfg-panel" data-panel="appearance">
     <h4 class="cfg-h4">外观</h4>
-    <div class="cfg-row" data-kw="主题 theme 明暗 dark light 系统 prefers-color-scheme 外观"><label>明暗主题</label>
-      <select id="themeSel">
+    <div class="cfg-row" data-kw="主题 theme 明暗 dark light 系统 prefers-color-scheme 外观"><label for="themeSel">明暗主题</label>
+      <select id="themeSel" aria-describedby="themeHint">
         <option value="system">跟随系统（prefers-color-scheme）</option>
         <option value="dark">暗色</option>
         <option value="light">亮色</option>
       </select>
-      <div class="cfg-hint">偏好写入浏览器 localStorage（mingdao-theme）；选「跟随系统」时随系统明暗实时切换。</div>
+      <div class="cfg-hint" id="themeHint">偏好写入浏览器 localStorage（mingdao-theme）；选「跟随系统」时随系统明暗实时切换。</div>
     </div>
     <div class="cfg-row" data-kw="快捷键 keyboard shortcut ⌘K 命令面板"><label>快捷键</label>
       <div class="cfg-hint">⌘K / Ctrl+K 命令面板 · ⌘/ / Ctrl+/ 快捷键表 · Esc 分层关闭 / 停止本轮。答"实际实现了哪些"以快捷键表为准。</div>
@@ -1598,20 +1616,20 @@ textarea.fld{resize:vertical}
     <h4 class="cfg-h4">调度队列（定时 / 周期 / 依赖）</h4>
     <div id="schList" class="cfg-searchable cfg-list"></div>
     <div class="cfg-row cfg-row-flex">
-      <input id="schQuestion" placeholder="定时任务内容…" class="fld">
-      <select id="schWhen" class="fld">
+      <input id="schQuestion" placeholder="定时任务内容…" class="fld" aria-label="定时任务内容">
+      <select id="schWhen" class="fld" aria-label="调度触发方式">
         <option value="at">定时一次</option><option value="every">周期</option><option value="after">依赖任务ID</option><option value="chain">链式（每行一个任务）</option>
       </select>
     </div>
-    <div class="cfg-row" id="schAtRow"><input type="datetime-local" id="schAt" class="fld fld-block"></div>
+    <div class="cfg-row" id="schAtRow"><input type="datetime-local" id="schAt" class="fld fld-block" aria-label="定时执行时间"></div>
     <div class="cfg-row cfg-row-inline"><label class="cfg-check-label"><input type="checkbox" id="schOffpeak">🌙 避峰执行（高峰时段自动顺延到最近闲时 12:00 / 18:00，输入价省 50%）</label></div>
     <div class="cfg-row" id="schEveryRow" hidden>
-      <select id="schEvery" class="fld">
+      <select id="schEvery" class="fld" aria-label="周期">
         <option value="30s">每 30 秒</option><option value="5m">每 5 分钟</option><option value="1h">每 1 小时</option><option value="1d">每 1 天</option>
       </select>
     </div>
-    <div class="cfg-row" id="schAfterRow" hidden><input id="schAfter" placeholder="任务 ID（mingdao run 返回）或调度 ID" class="fld fld-block"></div>
-    <div class="cfg-row" id="schChainRow" hidden><textarea id="schChain" rows="4" placeholder="每行一个任务，按顺序执行（后者依赖前者成功）&#10;构建&#10;测试&#10;部署" class="fld fld-block"></textarea></div>
+    <div class="cfg-row" id="schAfterRow" hidden><input id="schAfter" placeholder="任务 ID（mingdao run 返回）或调度 ID" class="fld fld-block" aria-label="依赖任务 ID"></div>
+    <div class="cfg-row" id="schChainRow" hidden><textarea id="schChain" rows="4" placeholder="每行一个任务，按顺序执行（后者依赖前者成功）&#10;构建&#10;测试&#10;部署" class="fld fld-block" aria-label="链式任务（每行一个）"></textarea></div>
     <div class="row"><button id="schAdd">＋ 添加调度</button></div>
       </section>
     <section class="cfg-panel" data-panel="workspace">
@@ -1619,8 +1637,8 @@ textarea.fld{resize:vertical}
     <h4 class="cfg-h4">工作空间（项目目录注册表，与 CLI 共享）</h4>
     <div id="wsList" class="cfg-searchable cfg-list"></div>
     <div class="cfg-row cfg-row-flex">
-      <input id="wsName" placeholder="空间名称…" class="fld">
-      <input id="wsDir" placeholder="目录（可点右侧选择；留空登记时也会弹选择器，选「不指定」= 服务器工作目录）" title="可点右侧「选择目录…」用系统对话框选，或直接手输绝对路径" class="fld">
+      <input id="wsName" placeholder="空间名称…" class="fld" aria-label="工作空间名称">
+      <input id="wsDir" placeholder="目录（可点右侧选择；留空登记时也会弹选择器，选「不指定」= 服务器工作目录）" title="可点右侧「选择目录…」用系统对话框选，或直接手输绝对路径" class="fld" aria-label="工作空间目录">
       <button id="wsDirPick" title="用系统/内置目录选择器选目录">选择目录…</button>
     </div>
     <div class="row row-start"><button id="wsAdd">＋ 登记工作空间</button></div>
@@ -1628,7 +1646,7 @@ textarea.fld{resize:vertical}
     <section class="cfg-panel" data-panel="memory">
     <hr class="cfg-sep">
     <h4 class="cfg-h4">长期记忆（注入每次会话的偏好/约定）</h4>
-    <textarea id="memArea" rows="5" placeholder="例如：所有文档用中文；提交信息用约定式提交…" class="fld fld-block"></textarea>
+    <textarea id="memArea" rows="5" placeholder="例如：所有文档用中文；提交信息用约定式提交…" class="fld fld-block" aria-label="长期记忆内容"></textarea>
     <div class="row row-start"><button id="memSave">保存记忆</button><button id="memDedupe">去重合并</button><span id="memMsg" class="u-faint-caption"></span></div>
       </section>
 
@@ -1637,15 +1655,15 @@ textarea.fld{resize:vertical}
     <h4 class="cfg-h4">MCP 生态预设（一键接入，重启生效）</h4>
     <div id="mcpList" class="u-note"></div>
     <div class="cfg-row cfg-row-flex">
-      <select id="mcpPresetSel" class="fld"></select>
-      <input id="mcpArg" placeholder="参数（按提示，留空用默认）" class="fld">
+      <select id="mcpPresetSel" class="fld" aria-label="MCP 服务预设"></select>
+      <input id="mcpArg" placeholder="参数（按提示，留空用默认）" class="fld" aria-label="MCP 服务参数">
     </div>
     <div class="row row-start"><button id="mcpAdd">＋ 接入 MCP 服务</button></div>
       </section>
     <section class="cfg-panel" data-panel="skills">
     <hr class="cfg-sep">
     <h4 class="cfg-h4">技能库（搜索 / 一键安装，装到用户级可改可删）<button id="skillRegRefresh" class="btn-xs">刷新线上</button></h4>
-    <div class="cfg-row"><input id="skillSearch" placeholder="搜索技能…（留空显示全部）" class="fld fld-block"></div>
+    <div class="cfg-row"><input id="skillSearch" placeholder="搜索技能…（留空显示全部）" class="fld fld-block" aria-label="搜索技能"></div>
     <div id="skillLibList" class="cfg-searchable cfg-list"></div>
       </section>
     </div>
@@ -1654,11 +1672,11 @@ textarea.fld{resize:vertical}
   </div>
 </div>
 <!-- 回到底部悬浮按钮（参照 DeepSeek-Harness：上滚时出现，点击回到最新消息） -->
-<button id="scrollBottomBtn" title="回到最新消息" hidden>↓</button>
+<button id="scrollBottomBtn" type="button" title="回到最新消息" aria-label="回到最新消息" hidden>↓</button>
 <!-- 目录选择器（新建工作空间 / 改目录：浏览服务器磁盘目录树） -->
-<div id="dirModal" class="modal-mask" hidden>
+<div id="dirModal" class="modal-mask" role="dialog" aria-modal="true" aria-labelledby="dirTitle" hidden>
   <div class="modal dir-modal">
-    <h4 class="dir-h4">选择目录（点目录进入，点「使用此目录」确认）</h4>
+    <h4 class="dir-h4" id="dirTitle">选择目录（点目录进入，点「使用此目录」确认）</h4>
     <div id="dirPath" class="dir-path"></div>
     <div id="dirList" class="cfg-list dir-list"></div>
     <div class="row">
@@ -1675,7 +1693,7 @@ textarea.fld{resize:vertical}
      图片 → 居中；其它文本 → 前 200 行；不支持的二进制 → 提示用默认应用打开。
      所有动作（打开文件夹/复制路径/另存为/默认应用）成功失败都给 toast。 -->
 <div id="pvMask" hidden></div>
-<aside id="pvDrawer" role="dialog" aria-modal="false" aria-label="交付物预览" hidden>
+<aside id="pvDrawer" role="dialog" aria-modal="true" aria-labelledby="pvTitle" hidden>
   <div id="pvHead"><span id="pvTitle">预览</span><span id="pvMeta"></span><button id="pvClose" type="button" title="关闭预览（Esc）">关闭 ✕</button></div>
   <div id="pvBody"></div>
   <div id="pvFoot">
@@ -1693,6 +1711,9 @@ textarea.fld{resize:vertical}
 <!-- 交付物行「⋯」的行内菜单（复用同一套视觉令牌）。-->
 <div id="popMenu" role="menu" aria-label="交付物操作" hidden></div>
 <!-- 所有动作的反馈出口（成功/失败都说话；撤销 toast 带按钮）。-->
+<!-- 读屏专用 live 区（v0.13.0 U1-3）：只写「开始 / 阶段变化 / 停止 / 完成 / 失败」，不含秒表/费用/上下文。
+     放在 body 末尾（toast 同级）：overlay 打开时 main 会被 inert，live 区不能被一起静音。 -->
+<div id="srStatus" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
 <div id="toastHost" aria-live="polite"></div>
 </body>
 </html>

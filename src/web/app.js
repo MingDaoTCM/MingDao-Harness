@@ -1,7 +1,7 @@
 // v0.12.6（MDH-M-002）：appHistoryHtml（util.js 内）用 app-projection.js 的投影渲染数组 content；旧纯文本会话仍走原 renderMarkdown 路径。
 import { $, esc, highlight, renderMarkdown, appHistoryHtml, scrollBottom, expandableBody, resultText, truncText, textBody, fmtDur, fmtTok, fmtT } from './util.js';
 import { MAX_ATTACHMENTS, MAX_IMAGE_BYTES, MAX_TEXT_BYTES } from './constants.js';
-import { sideNavBreakpoint, sideNavLayout, errCardParts, runStripView, runStatusLabel, fmtRunElapsed, runCtxPercent, permissionSourceLabel, toolStepView, toolTimelineSummary, toolTimelineVisibility, traceRoundView, cacheHitView, CACHE_HIT_TITLE } from './viewmodel.js';
+import { sideNavBreakpoint, sideNavLayout, errCardParts, runStripView, runStatusLabel, fmtRunElapsed, runCtxPercent, permissionSourceLabel, toolStepView, toolTimelineSummary, toolTimelineVisibility, traceRoundView, cacheHitView, CACHE_HIT_TITLE, runA11yAnnouncement } from './viewmodel.js';
 import { enqueueMessage, dequeueMessage, shouldDrainQueue, queueView, QUEUE_MAX, enqueueSteer, steerView, STEER_MAX, pickExamples } from './viewmodel.js';
 // v0.6.41（§1.1 B1）：SSE 序号跳号 → 整窗重取（resync），不逐帧续接
 import { seqContinuity, resyncPlan, seqBanner } from './viewmodel.js';
@@ -57,10 +57,24 @@ function showTip(text, anchor) {
   t.style.top = top + 'px';
 }
 function hideTip() { if (tipEl) tipEl.style.display = 'none'; }
+let tipDescSeq = 0;
 function attachTip(el, text) {
   if (!el || !text) return;
   el.removeAttribute('title'); // 去掉原生 title，避免双提示
   const get = typeof text === 'function' ? text : () => text;
+  // v0.13.0 U1-4：自绘气泡不再只靠视觉——把同一段文案同步进 visually-hidden 的描述节点，
+  // 用 aria-describedby 关联（focus 时同步最新值，比如模型下拉当前项的说明）。
+  try {
+    const descId = (el.id ? el.id + '-tip' : 'tip-desc-' + (++tipDescSeq));
+    let desc = document.getElementById(descId);
+    if (!desc) { desc = document.createElement('span'); desc.id = descId; desc.className = 'sr-only'; document.body.appendChild(desc); }
+    const syncDesc = () => { desc.textContent = String(get() || ''); };
+    syncDesc();
+    const prev = el.getAttribute('aria-describedby');
+    if (!prev || !String(prev).split(/\s+/).includes(descId)) el.setAttribute('aria-describedby', ((prev ? prev + ' ' : '') + descId).trim());
+    el.addEventListener('mouseenter', syncDesc);
+    el.addEventListener('focus', syncDesc);
+  } catch { /* 桩 DOM 无 getElementById 等：不影响视觉气泡 */ }
   el.addEventListener('mouseenter', () => showTip(get(), el));
   el.addEventListener('mouseleave', hideTip);
   el.addEventListener('focus', () => showTip(get(), el));
@@ -79,37 +93,227 @@ function initTips() {
 }
 initTips();
 
+// ============================================================================
+// v0.13.0 U1-1：统一 overlay / focus 管理器（设置 / 会话管理 / 诊断 / 目录 / 预览抽屉 /
+// 会话设置（非模态） / 命令面板 / 快捷键表 / 确认·输入·提示弹窗 / 右键菜单 全部走这里）。
+//   · role="dialog" / "alertdialog"（右键菜单沿用自身 role="menu"）+ aria-modal + aria-labelledby
+//   · 打开记住 document.activeElement、关闭还原（元素仍在文档时）
+//   · 模态：Tab 焦点在浮层内循环；背景 body 子节点 inert + aria-hidden（toast / srStatus 除外）
+//   · Esc 栈式关闭顶层；确认框的初始焦点由调用方传 initialFocus（删除确认 → 「取消」）
+// ============================================================================
+/** @type {Array<{el: any, modal: boolean, trap: boolean, role: string, opener: any, onClose: Function|null, scrim: any}>} */
+const overlayStack = [];
+/** @type {Map<any, {inert: boolean, ariaHidden: string|null}>} */
+const overlayInertSaved = new Map();
+let overlayIdSeq = 0; // uiPrompt/uiConfirm/uiAlert 的标题 id（aria-labelledby 指向可见 <h3>）
+
+/** 浮层内可聚焦元素（Tab 顺序的近似；排除 disabled / hidden / inert / tabindex<0）。 */
+function overlayFocusables(root) {
+  if (!root || typeof root.querySelectorAll !== 'function') return [];
+  const list = root.querySelectorAll('a[href],button,input,select,textarea,[tabindex],[contenteditable="true"]');
+  return Array.from(list || []).filter((el) => {
+    if (!el || el.disabled) return false;
+    if (el.hasAttribute && el.hasAttribute('hidden')) return false;
+    if (el.getAttribute && el.getAttribute('aria-hidden') === 'true') return false;
+    if (el.closest && el.closest('[hidden],[inert]')) return false;
+    if (el.tabIndex != null && el.tabIndex < 0) return false;
+    return true;
+  });
+}
+
+/** 记录/恢复元素原有的 inert 与 aria-hidden（只动自己设置过的，绝不误清页面原有属性）。 */
+function overlaySetInert(el, on) {
+  if (!el || !el.setAttribute) return;
+  if (on) {
+    if (!overlayInertSaved.has(el)) {
+      overlayInertSaved.set(el, {
+        inert: Boolean(el.hasAttribute && el.hasAttribute('inert')),
+        ariaHidden: el.getAttribute ? el.getAttribute('aria-hidden') : null,
+      });
+    }
+    el.setAttribute('inert', '');
+    el.setAttribute('aria-hidden', 'true');
+    return;
+  }
+  if (!overlayInertSaved.has(el)) return;
+  const prev = overlayInertSaved.get(el);
+  overlayInertSaved.delete(el);
+  if (prev && prev.inert) el.setAttribute('inert', ''); else if (el.removeAttribute) el.removeAttribute('inert');
+  if (prev && prev.ariaHidden != null) el.setAttribute('aria-hidden', prev.ariaHidden); else if (el.removeAttribute) el.removeAttribute('aria-hidden');
+}
+
+/** 按栈顶重算背景 inert：模态浮层之外的全部 body 子节点 inert + aria-hidden。 */
+function overlaySyncBackground() {
+  const top = overlayStack.length ? overlayStack[overlayStack.length - 1] : null;
+  const body = document.body;
+  if (!body || !body.children) return;
+  const keep = new Set();
+  if (top && top.modal !== false) {
+    if (top.scrim) keep.add(top.scrim);
+    let n = top.el;
+    while (n && n.parentNode && n.parentNode !== body) n = n.parentNode;
+    if (n && n.parentNode === body) keep.add(n);
+    // 读屏 live 区（toast / 运行 announcer）保持可播报
+    for (const id of ['toastHost', 'srStatus']) {
+      let live = null;
+      try { live = document.getElementById(id); } catch { /* 桩 DOM */ }
+      if (live) keep.add(live);
+    }
+  }
+  for (const child of Array.from(body.children)) {
+    const tag = String((child && child.tagName) || '').toUpperCase();
+    if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'LINK' || tag === 'TEMPLATE') continue;
+    if (top && top.modal !== false && !keep.has(child)) overlaySetInert(child, true);
+    else overlaySetInert(child, false);
+  }
+}
+
+/** 打开浮层（已在栈中则复用原 entry，不重置 opener / 不重复入栈）。 */
+function openOverlay(el, opts) {
+  if (!el) return null;
+  const o = opts || {};
+  const modal = o.modal !== false;
+  const existing = overlayStack.find((e) => e.el === el);
+  const role = o.role || (el.getAttribute && el.getAttribute('role')) || 'dialog';
+  const entry = existing || { el, modal, trap: false, role, opener: null, onClose: null, scrim: null };
+  entry.modal = modal;
+  entry.trap = o.trap != null ? Boolean(o.trap) : modal;
+  entry.role = role;
+  if (typeof o.onClose === 'function') entry.onClose = o.onClose;
+  if (o.scrim) entry.scrim = o.scrim;
+  if (!existing) {
+    let active = null;
+    try { active = document.activeElement; } catch { /* 桩 DOM */ }
+    entry.opener = (active && active !== document.body) ? active : null;
+    overlayStack.push(entry);
+  }
+  if (el.setAttribute) {
+    if (role === 'dialog' || role === 'alertdialog') {
+      el.setAttribute('role', role);
+      el.setAttribute('aria-modal', modal ? 'true' : 'false');
+      if (o.labelledBy) { el.setAttribute('aria-labelledby', o.labelledBy); if (el.removeAttribute) el.removeAttribute('aria-label'); }
+      else if (o.label && !(el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('aria-labelledby')))) el.setAttribute('aria-label', o.label);
+      if (o.describedBy) el.setAttribute('aria-describedby', o.describedBy);
+      if (!(el.hasAttribute && el.hasAttribute('tabindex'))) el.setAttribute('tabindex', '-1');
+    }
+    el.hidden = false;
+  }
+  if (entry.scrim) entry.scrim.hidden = false;
+  overlaySyncBackground();
+  if (o.focus !== false) {
+    let target = null;
+    try { target = typeof o.initialFocus === 'function' ? o.initialFocus() : o.initialFocus; } catch { target = null; }
+    if (!target) target = overlayFocusables(el)[0] || null;
+    if (!target) target = el;
+    try { if (target && typeof target.focus === 'function') target.focus({ preventScroll: true }); } catch { try { if (target && target.focus) target.focus(); } catch { /* ignore */ } }
+  }
+  return entry;
+}
+
+/** 关闭浮层：出栈 → 隐藏（含 scrim）→ 重算背景 inert → 焦点归还 opener。 */
+function closeOverlay(el) {
+  if (!el) return false;
+  const i = overlayStack.findIndex((e) => e.el === el);
+  if (i < 0) { if (el.hidden !== undefined) el.hidden = true; return false; }
+  const entry = overlayStack[i];
+  overlayStack.splice(i, 1);
+  el.hidden = true;
+  if (entry.scrim && entry.scrim.hidden !== undefined) entry.scrim.hidden = true;
+  overlaySyncBackground();
+  const op = entry.opener;
+  if (op && typeof op.focus === 'function' && op.isConnected !== false) {
+    try { op.focus({ preventScroll: true }); } catch { try { op.focus(); } catch { /* ignore */ } }
+  }
+  return true;
+}
+
+/** Esc：关闭栈顶（优先调 onClose 走各浮层自己的收尾；没关掉就兜底直接关）。 */
+function closeTopOverlay() {
+  const top = overlayStack[overlayStack.length - 1];
+  if (!top) return false;
+  if (typeof top.onClose === 'function') { try { top.onClose(); } catch { /* ignore */ } }
+  if (overlayStack[overlayStack.length - 1] === top) closeOverlay(top.el);
+  return true;
+}
+
+// Esc / Tab 焦点陷阱：capture 阶段先于旧的分层 Esc 处理器（它们已把浮层分支删掉）。
+document.addEventListener('keydown', (e) => {
+  if (e.isComposing) return;
+  const top = overlayStack[overlayStack.length - 1];
+  if (!top) return;
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    if (e.stopImmediatePropagation) e.stopImmediatePropagation(); else if (e.stopPropagation) e.stopPropagation();
+    closeTopOverlay();
+    return;
+  }
+  if (e.key === 'Tab' && top.trap) {
+    const items = overlayFocusables(top.el);
+    if (!items.length) { e.preventDefault(); return; }
+    const first = items[0], last = items[items.length - 1];
+    let active = null;
+    try { active = document.activeElement; } catch { /* ignore */ }
+    const inside = typeof top.el.contains === 'function' ? top.el.contains(active) : true;
+    if (e.shiftKey) {
+      if (!inside || !active || active === first) { e.preventDefault(); try { last.focus(); } catch { /* ignore */ } }
+    } else if (!inside || !active || active === last) {
+      e.preventDefault(); try { first.focus(); } catch { /* ignore */ }
+    }
+  }
+}, true);
+// 焦点被程序化移到浮层外 → 拉回浮层（inert 之外的第二道保险）。
+document.addEventListener('focusin', (e) => {
+  const top = overlayStack[overlayStack.length - 1];
+  if (!top || !top.trap) return;
+  if (typeof top.el.contains === 'function' && top.el.contains(e.target)) return;
+  const items = overlayFocusables(top.el);
+  const target = items[0] || top.el;
+  try { target.focus({ preventScroll: true }); } catch { try { target.focus(); } catch { /* ignore */ } }
+}, true);
+
 // —— 弹窗三件套（Electron 不实现 window.prompt/confirm/alert：prompt 恒返回 null、confirm 恒 false、
 // alert 静默无反应——桌面版「⚙ 设置里点设Key 没反应」即由此而来）。统一替换为应用内模态框。
 function modalBox(inner){
   const mask=document.createElement('div'); mask.className='modal-mask';
   const m=document.createElement('div'); m.className='modal'; m.innerHTML=inner;
   mask.appendChild(m); document.body.appendChild(mask);
-  return {mask, m};
+  // U1-1：给标题生成 id，供 openOverlay 的 aria-labelledby 指向可见标题（prompt/confirm/alert 共用）。
+  const h = m.querySelector ? m.querySelector('h3') : null;
+  let titleId = '';
+  if (h) { titleId = 'uiTitle' + (++overlayIdSeq); h.id = titleId; }
+  return {mask, m, titleId};
 }
 function uiPrompt(title, def, opts){
   opts=opts||{};
   return new Promise((resolve)=>{
-    const {mask, m}=modalBox('<h3>'+esc(String(title??''))+'</h3><input class="uiPromptInput fld fld-block uiPromptInput-mt" '+(opts.hidden?'type="password" ':'')+'><div class="row"><button class="danger" data-a="c">取消</button><button class="primary" data-a="y">确定</button></div>');
+    const {mask, m, titleId}=modalBox('<h3>'+esc(String(title??''))+'</h3><input class="uiPromptInput fld fld-block uiPromptInput-mt" '+(opts.hidden?'type="password" ':'')+'aria-label="'+esc(String(title??'输入'))+'" autocomplete="off"><div class="row"><button type="button" class="danger" data-a="c">取消</button><button type="button" class="primary" data-a="y">确定</button></div>');
     const inp=m.querySelector('input');
     if(def!==undefined&&def!==null) inp.value=String(def);
-    const done=(v)=>{ mask.remove(); resolve(v); };
+    let settled=false;
+    const done=(v)=>{ if(settled) return; settled=true; closeOverlay(mask); mask.remove(); resolve(v); };
+    // U1-1：alertdialog + aria-labelledby；Esc = 取消（返回 null）；默认焦点在输入框。
+    openOverlay(mask, { role: 'alertdialog', labelledBy: titleId, onClose: () => done(null), initialFocus: () => inp });
     m.querySelector('[data-a=y]').onclick=()=>done(inp.value);
     m.querySelector('[data-a=c]').onclick=()=>done(null);
-    inp.addEventListener('keydown',(e)=>{ if(e.key==='Enter') done(inp.value); if(e.key==='Escape') done(null); });
-    setTimeout(()=>inp.focus(),0);
+    inp.addEventListener('keydown',(e)=>{ if(e.key==='Enter') done(inp.value); });
   });
 }
 function uiConfirm(title){
   return new Promise((resolve)=>{
-    const {mask, m}=modalBox('<h3>'+esc(String(title??''))+'</h3><div class="row"><button class="danger" data-a="c">取消</button><button class="primary" data-a="y">确定</button></div>');
-    m.querySelector('[data-a=y]').onclick=()=>{ mask.remove(); resolve(true); };
-    m.querySelector('[data-a=c]').onclick=()=>{ mask.remove(); resolve(false); };
+    const {mask, m, titleId}=modalBox('<h3>'+esc(String(title??''))+'</h3><div class="row"><button type="button" class="danger" data-a="c">取消</button><button type="button" class="primary" data-a="y">确定</button></div>');
+    let settled=false;
+    const done=(v)=>{ if(settled) return; settled=true; closeOverlay(mask); mask.remove(); resolve(v); };
+    // U1-1：删除/危险确认默认焦点在「取消」（[data-a=c] 在 DOM 里排第一，也是 initialFocus）。
+    openOverlay(mask, { role: 'alertdialog', labelledBy: titleId, onClose: () => done(false), initialFocus: () => m.querySelector('[data-a=c]') });
+    m.querySelector('[data-a=y]').onclick=()=>done(true);
+    m.querySelector('[data-a=c]').onclick=()=>done(false);
   });
 }
 function uiAlert(title){
-  const {mask, m}=modalBox('<h3>'+esc(String(title??''))+'</h3><div class="row"><button class="primary" data-a="y">确定</button></div>');
-  m.querySelector('[data-a=y]').onclick=()=>mask.remove();
+  const {mask, m, titleId}=modalBox('<h3>'+esc(String(title??''))+'</h3><div class="row"><button type="button" class="primary" data-a="y">确定</button></div>');
+  const done=()=>{ closeOverlay(mask); mask.remove(); };
+  openOverlay(mask, { role: 'alertdialog', labelledBy: titleId, onClose: done, initialFocus: () => m.querySelector('[data-a=y]') });
+  m.querySelector('[data-a=y]').onclick=done;
 }
 // —— 目录选择器（新建工作空间 / 改目录）：浏览服务器磁盘目录树 ——
 let pickerCb = null, pickerDir = '/';
@@ -169,16 +373,21 @@ function openDirPickerWeb(startDir, cb){
       loadDirList();
     }).catch(() => { pickerDir = '/'; loadDirList(); });
   }
-  $('#dirModal').hidden = false;
+  openOverlay($('#dirModal'), { labelledBy: 'dirTitle', onClose: closeDirPicker, initialFocus: () => $('#dirPickOk') });
+}
+/** 关闭内置目录选择器（取消/关闭按钮与 Esc 共用；清掉回调用以丢弃迟到的选择）。 */
+function closeDirPicker(){
+  pickerCb = null;
+  closeOverlay($('#dirModal'));
 }
 $('#dirPickHome').onclick = () => {
   fetch('/api/workspaces', { cache: 'no-store' }).then((r) => r.json()).then((j) => {
     if (j && j.home) { pickerDir = j.home; loadDirList(); }
   }).catch(() => {});
 };
-$('#dirPickOk').onclick = () => { const cb = pickerCb; pickerCb = null; $('#dirModal').hidden = true; if (cb) cb(pickerDir); };
-$('#dirPickNone').onclick = () => { const cb = pickerCb; pickerCb = null; $('#dirModal').hidden = true; if (cb) cb(null); };
-$('#dirPickCancel').onclick = () => { pickerCb = null; $('#dirModal').hidden = true; };
+$('#dirPickOk').onclick = () => { const cb = pickerCb; pickerCb = null; closeOverlay($('#dirModal')); if (cb) cb(pickerDir); };
+$('#dirPickNone').onclick = () => { const cb = pickerCb; pickerCb = null; closeOverlay($('#dirModal')); if (cb) cb(null); };
+$('#dirPickCancel').onclick = closeDirPicker;
 const chatEl = $('#chat'), input = $('#input'), sendBtn = $('#sendBtn');
 let presetData = []; // v0.4.0 Agent Preset：预设列表缓存（含 description/tools/permission，供下拉提示与选中反馈）
 let activeAiMsg=null, bgRunning=0, curSteps=0, curWorkT0=0, curTools=0, curTasks=0; // 本轮进度（状态条/轨迹共用）
@@ -191,6 +400,8 @@ const runState = {
   phase: '空闲',
   rawPhase: '',
   aborted: false,
+  // v0.13.0 U1-3：本轮结局（done / aborted / error），仅供读屏 announcer 区分「完成/失败/中止」。
+  outcome: '',
   ttftMs: null,
   tokensPerSec: null,
   toolCalls: 0,
@@ -723,8 +934,16 @@ function renderBanner(ev){
   const text=String(ev.text||ev.title||'');
   // 长错误走上图的三段式卡；普通横幅（已停止/已保存/预设提示…）保持原样，不制造"满屏都是错误"
   if(isFoldableError(text)){ renderErrCard(text, ev); return; }
-  const d=document.createElement('div'); d.className='banner'+(ev.warn?' banner-warn':''); d.textContent=text; insertBeforeActiveMsg(d); scrollBottom();
+  const d=document.createElement('div'); d.className='banner'+(ev.warn?' banner-warn':''); d.textContent=text;
+  // v0.13.0 U1-5：横幅挂到 #chat 之外的 #bannerSlot —— 不再占 #chat 子节点，无 Key 的欢迎条
+  // 不会再把空态（三张示例卡 + 模型/工作空间 chip，要求 chatEl.children.length===0）挡掉。
+  // 无槽位的旧 DOM/桩环境退回原路径（error 卡仍留在消息流里，跟当前轮上下文绑定）。
+  const slot=$('#bannerSlot');
+  if(slot){ slot.appendChild(d); } else { insertBeforeActiveMsg(d); }
+  scrollBottom();
 }
+/** 清空横幅区（与 chatEl.innerHTML='' 的会话边界同步调用，避免上一会话的提示串台）。 */
+function clearBanners(){ const slot=$('#bannerSlot'); if(slot) slot.innerHTML=''; }
 // 工具卡/横幅/代码块统一插到「本轮 AI 消息」之前：结论与交付物永远位于消息最底部
 function insertBeforeActiveMsg(el){ if(activeAiMsg && activeAiMsg.parentNode){ chatEl.insertBefore(el, activeAiMsg); } else { chatEl.appendChild(el); } }
 
@@ -1094,7 +1313,7 @@ async function send(){
   const msg=newAiMsg(new Date().toISOString()); let content=aiContent(msg); let raw='';
   activeAiMsg=msg; msg._traj=[]; msg._steps=0; msg._round=++turnSeq; msg._startedAt=Date.now(); msg._endedAt=null; pendingSubagent=null; curSteps=0; curWorkT0=Date.now();
   // P0-1：本轮开始 → 运行状态条归零（上一轮的费用/首帧/工具数不许泄漏到本轮；上下文基数保留）
-  runState.rawPhase='发请求（等首帧）'; runState.phase='等首帧'; runState.aborted=false;
+  runState.rawPhase='发请求（等首帧）'; runState.phase='等首帧'; runState.aborted=false; runState.outcome='';
   runState.turnStartMs=Date.now();
   runState.ttftMs=null; runState.tokensPerSec=null; runState.toolCalls=0; runState.contentChars=0;
   runState.contextApprox=true; runState.contextUsed=lastBudgetUsed; runState.contextTotal=ctxLimit;
@@ -1115,6 +1334,7 @@ async function send(){
   runState.turnStartMs=workT0; runState.lastTurnMs=null;
   const hintTimer=setInterval(()=>{ renderWorkStatus(); },1000);
   generating=true; setBtn(); // 本地在途状态（前置 DOM 段完成后才置位，异常不影响按钮）
+  renderWorkStatus(); // U1-3：置位 generating 后立刻刷一次，读屏 announcer 才能播「本轮开始」
   const scroller=document.querySelector('main');
   const nearBottom=()=> scroller? (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 90) : true;
   const scroll=()=>{ if(nearBottom()&&scroller) scroller.scrollTop = scroller.scrollHeight; };
@@ -1339,6 +1559,7 @@ async function send(){
         if(ev.budget){ const b=ev.budget; lastBudgetUsed=Number(b.used)||0; runState.contextUsed=Math.max(0,Number(b.used)||0); runState.contextTotal=Number(b.total)||runState.contextTotal; runState.contextApprox=false; }
         // P0-1：结局写进状态条——stalled/aborted 必须显示「已中止」，不得回落成「空闲」冒充正常完成
         runState.aborted=Boolean(ev.stalled||ev.aborted);
+        runState.outcome=runState.aborted?'aborted':'done';
         runState.rawPhase=runState.aborted?'已中止':'空闲';
         runState.phase=runState.aborted?'已中止':'空闲';
         if(ev.durationMs!=null) runState.lastTurnMs=Math.max(0,Number(ev.durationMs)||0);
@@ -1363,6 +1584,7 @@ async function send(){
     if (resyncInFlight) await resyncInFlight.catch(() => {});
   }catch(e){ onActivity(); // 诊断（v0.4.2 network error 排查）：静默中断此前无任何日志，无法区分
     if((e&&e.name==='AbortError')||killedByWatchdog) runState.aborted=true;
+    else runState.outcome='error'; // U1-3：非中止的流异常 → 读屏播「本轮失败」（不是「完成」）
     // 「手点停止 / 看门狗 / fetch 流静默断裂」。v0.4.3 修：第二参改 JSON 字符串——Electron 日志
     // 对对象只会落 [object Object]，异常细节丢失。
     const diag = { name: e && e.name, message: e && e.message, err: String(e), taskId, rawLen: raw.length, steps: stepsCount, elapsedS: Math.round((Date.now() - workT0) / 1000) };
@@ -1372,7 +1594,7 @@ async function send(){
     // 具体错误形态已进日志（fetch failed 等不再绕开续跑提示）。
     d.textContent=(e&&e.name==='AbortError')?(killedByWatchdog?'响应超时已中断（120 秒无任何响应），请重试':'已中断'):('连接中断，本轮未完成。已执行的工作已保存检查点——直接发送「继续」即可从断点续跑（' + Math.round((Date.now() - workT0) / 1000) + 's · ' + stepsCount + ' 步）。');
     msg.appendChild(d); scroll(); }
-  finally{ clearInterval(hintTimer); disarm(); clearTimeout(stopFallbackTimer); stopFallbackTimer=null; stopping=false; turnAbortCtrl=null; generating=false; setBtn(); curTaskId=null; curPhase='模型推理中'; console.log('[MingDao] 回合收尾：generating=false，按钮恢复发送'); if(runState.lastTurnMs==null) runState.lastTurnMs=Math.max(0, Date.now()-workT0); pending=false; msg._endedAt=Date.now(); finalizePendingSubagent(msg); freezeAiContent(msg); renderAppCitations(msg, citations, scroll); attachTrajMeta(msg); renderTracePanels(); activeAiMsg=null; curWorkT0=0; if(!runState.aborted){ runState.rawPhase='空闲'; runState.phase='空闲'; } else { runState.rawPhase='已中止'; runState.phase='已中止'; } renderWorkStatus(); scroll(); updateTasksPanel(); settleSteering(); drainQueue(); }
+  finally{ clearInterval(hintTimer); disarm(); clearTimeout(stopFallbackTimer); stopFallbackTimer=null; stopping=false; turnAbortCtrl=null; generating=false; setBtn(); curTaskId=null; curPhase='模型推理中'; console.log('[MingDao] 回合收尾：generating=false，按钮恢复发送'); if(runState.lastTurnMs==null) runState.lastTurnMs=Math.max(0, Date.now()-workT0); pending=false; msg._endedAt=Date.now(); finalizePendingSubagent(msg); freezeAiContent(msg); renderAppCitations(msg, citations, scroll); attachTrajMeta(msg); renderTracePanels(); activeAiMsg=null; curWorkT0=0; if(!runState.aborted){ runState.rawPhase='空闲'; runState.phase='空闲'; } else { runState.rawPhase='已中止'; runState.phase='已中止'; } if(runState.aborted) runState.outcome='aborted'; else if(!runState.outcome) runState.outcome='done'; renderWorkStatus(); scroll(); updateTasksPanel(); settleSteering(); drainQueue(); }
 }
 
 let curTaskId=null; // 本轮 SSE 任务 id（质检 L1：主停止按钮只断本任务，不再误伤其他 tab）
@@ -1445,6 +1667,18 @@ function runElapsedMs(){
   if (runState.turnStartMs && generating) return Math.max(0, Date.now() - runState.turnStartMs);
   return runState.lastTurnMs;
 }
+// U1-3：上一次announcer 快照（跨 renderWorkStatus 调用保存；每秒走秒不改变它 → 不重复播报）。
+let runA11yPrev = null;
+/** 只把「开始 / 阶段变化 / 停止 / 完成 / 失败 / 中止」写进 visually-hidden 的 #srStatus（视觉运行条不再 live）。 */
+function announceRunStatus(view){
+  const node=$('#srStatus'); if(!node) return;
+  const next=runA11yAnnouncement(runA11yPrev, {
+    generating:Boolean(generating), aborted:Boolean(runState.aborted), phase:view.phase,
+    stopping:Boolean(stopping), outcome:String(runState.outcome||''),
+  });
+  runA11yPrev=next;
+  if(next.text) node.textContent=next.text;
+}
 function renderWorkStatus(){
   const el=$('#runStrip'); if(!el) return;
   const view=runStripView(runState, generating);
@@ -1471,6 +1705,7 @@ function renderWorkStatus(){
   const d=$('#rsDetail'); if(d) d.textContent=detail.join(' · ');
   el.setAttribute('aria-label','运行状态：'+state+' · 阶段 '+view.phase+' · 已用 '+fmtRunElapsed(runElapsedMs())
     +' · 本轮费用 '+view.cost+' · 上下文 '+(pct==null?'—':pct+'%'));
+  announceRunStatus(view);
   // 停止键：与右栏「■ 停止」同一个出口（stopTurnFromButton → POST /api/abort）
   const stop=$('#rsStop');
   if(stop){ stop.disabled=!generating||stopping; stop.textContent=stopping?'■ 停止中…':'■ 停止'; }
@@ -1508,7 +1743,7 @@ function runPanelView(st, isGenerating) {
     cost: base.cost,
     model: st.turnModel || st.modelName || '—',
     modelLabel: st.modelLabel || '',
-    modelSource: '设置 › 模型与密钥',
+    modelSource: '设置 › 模型与端点',
     preset: st.presetName || '无预设',
     permission: st.permissionMode || 'ask',
     permissionSource: st.permissionSource || 'default',
@@ -2413,14 +2648,14 @@ function renderSessionSettings() {
   const set = (id, text) => { const n = $(id); if (n) n.textContent = text; };
   set('#ssModelLabel', md.label);
   set('#ssModelId', md.subtitle);
-  set('#ssModelSrc', '来源：设置 › 模型与密钥 · 写入 config.json，下一轮生效');
+  set('#ssModelSrc', '来源：设置 › 模型与端点 · 写入 config.json，下一轮生效');
   const hint = $('#ssModelAliasHint');
   if (hint) hint.hidden = !(md && md.label && md.label !== (md.id || md.name));
   const permSel = $('#permSel');
   const mode = runState.permissionMode || (permSel && permSel.value) || 'ask';
   const source = runState.permissionSource || 'default';
   set('#ssPermSrc', permissionDisplay(mode, source));
-  document.querySelectorAll('#ssPermSeg [data-perm]').forEach((b) => b.classList.toggle('on', b.dataset.perm === mode));
+  document.querySelectorAll('#ssPermSeg [data-perm]').forEach((b) => { b.classList.toggle('on', b.dataset.perm === mode); b.setAttribute('aria-pressed', b.dataset.perm === mode ? 'true' : 'false'); });
   const psel = $('#presetSel');
   const presetLabel = psel && psel.value
     ? ((presetData.find((p) => p.name === psel.value) || {}).label || psel.value)
@@ -2437,12 +2672,14 @@ function renderSessionSettings() {
 function openSessionSheet() {
   renderSessionSettings();
   const s = $('#sessSheet'); if (!s) return;
-  s.hidden = false;
+  // U1-1：底 sheet 是非模态 popover（不 inert 背景、不锁 Tab），但同样走统一管理器：
+  // Esc 栈顶关闭、打开记焦点/关闭还原、aria-modal=false + aria-labelledby 指向可见标题。
+  openOverlay(s, { modal: false, labelledBy: 'ssTitle', onClose: closeSessionSheet, initialFocus: () => $('#modelSel') });
   const btn = $('#sessSettingsBtn'); if (btn) btn.setAttribute('aria-expanded', 'true');
 }
 function closeSessionSheet() {
   const s = $('#sessSheet'); if (!s) return;
-  s.hidden = true;
+  closeOverlay(s);
   const btn = $('#sessSettingsBtn'); if (btn) btn.setAttribute('aria-expanded', 'false');
 }
 $('#sessSettingsBtn').onclick = () => {
@@ -2560,7 +2797,8 @@ function renderPalette() {
 async function openPalette(initialQuery) {
   paletteOpener = document.activeElement;
   paletteOpen = true;
-  const mask = $('#paletteMask'); if (mask) mask.hidden = false;
+  const mask = $('#paletteMask');
+  if (mask) openOverlay(mask, { labelledBy: 'paletteTitle', onClose: closePalette, initialFocus: () => $('#paletteInput') });
   const inp = $('#paletteInput'); if (inp) inp.value = String(initialQuery || '');
   paletteSelected = 0;
   renderPalette();
@@ -2569,8 +2807,9 @@ async function openPalette(initialQuery) {
   if (paletteOpen) { renderPalette(); try { $('#paletteInput').focus(); } catch { /* ignore */ } }
 }
 function closePalette() {
-  const mask = $('#paletteMask'); if (mask) mask.hidden = true;
+  const mask = $('#paletteMask');
   paletteOpen = false;
+  if (mask) closeOverlay(mask);
   if (paletteOpener && paletteOpener.focus) { try { paletteOpener.focus(); } catch { /* ignore */ } }
 }
 function togglePalette() { if (paletteOpen) closePalette(); else openPalette(); }
@@ -2600,8 +2839,8 @@ $('#paletteInput').addEventListener('keydown', (e) => {
 $('#paletteMask').addEventListener('mousedown', (e) => { if (e.target === $('#paletteMask')) closePalette(); });
 
 // —— 快捷键表 ——
-function openShortcutSheet() { const m = $('#shortcutMask'); if (m) m.hidden = false; }
-function closeShortcutSheet() { const m = $('#shortcutMask'); if (m) m.hidden = true; }
+function openShortcutSheet() { openOverlay($('#shortcutMask'), { labelledBy: 'shortcutTitle', onClose: closeShortcutSheet, initialFocus: () => $('#shortcutClose') }); }
+function closeShortcutSheet() { closeOverlay($('#shortcutMask')); }
 function toggleShortcutSheet() { const m = $('#shortcutMask'); if (!m) return; if (m.hidden) openShortcutSheet(); else closeShortcutSheet(); }
 $('#shortcutClose').onclick = closeShortcutSheet;
 $('#shortcutMask').addEventListener('mousedown', (e) => { if (e.target === $('#shortcutMask')) closeShortcutSheet(); });
@@ -2758,9 +2997,11 @@ function openDiagnostics() {
     row.appendChild(kk); row.appendChild(vv); row.appendChild(cp);
     box.appendChild(row);
   }
-  $('#diagModal').hidden = false;
+  openOverlay($('#diagModal'), { labelledBy: 'diagTitle', onClose: closeDiagnostics, initialFocus: () => $('#diagClose') });
 }
-$('#diagClose').onclick = () => { $('#diagModal').hidden = true; };
+/** 关闭诊断弹窗（关闭按钮与 Esc 共用）。 */
+function closeDiagnostics() { closeOverlay($('#diagModal')); }
+$('#diagClose').onclick = closeDiagnostics;
 
 // —— 全局键盘：⌘K / ⌘/ / Esc 分层 / ⌘Enter（输入法组合期一律忽略） ——
 document.addEventListener('keydown', (e) => {
@@ -2771,12 +3012,8 @@ document.addEventListener('keydown', (e) => {
   if (mod && (e.key === '/' || e.key === '?')) { e.preventDefault(); toggleShortcutSheet(); return; }
   if (mod && e.key === 'Enter' && document.activeElement === input) { e.preventDefault(); send(); return; }
   if (e.key === 'Escape') {
-    if (paletteOpen) { e.preventDefault(); closePalette(); return; }
-    const sm = $('#shortcutMask'); if (sm && !sm.hidden) { e.preventDefault(); closeShortcutSheet(); return; }
-    const ss = $('#sessSheet'); if (ss && !ss.hidden) { e.preventDefault(); closeSessionSheet(); return; }
-    if (!$('#diagModal').hidden) { e.preventDefault(); $('#diagModal').hidden = true; return; }
-    if (!$('#cfgModal').hidden) { e.preventDefault(); $('#cfgModal').hidden = true; return; }
-    if (!$('#dirModal').hidden) { e.preventDefault(); $('#dirModal').hidden = true; return; }
+    // 浮层（设置/命令面板/快捷键表/会话设置/诊断/目录/预览/菜单/确认框）已由 U1-1 的
+    // overlay 栈在 capture 阶段统一处理（Esc = 关栈顶并 stopImmediatePropagation），这里只剩非浮层分层。
     if (document.body.classList.contains('run-drawer')) { e.preventDefault(); setRunPanel(false); return; }
     if (activeAsk) return; // 内联确认自己的 Esc 处理器负责（拒绝，不是停止）
     if (generating) { e.preventDefault(); stopTurnFromButton(); return; }
@@ -3100,7 +3337,7 @@ async function init(){
     setRouteSandbox(j);
     // 首次使用引导：无 API Key 时明确提示去设置（桌面版自动初始化后必走这里）
     if (j.keyReady === false) {
-      renderBanner({ text: '🔑 欢迎使用 MingDao Harness！还没有配置 API Key：请点击右上角 ⚙ 设置 →「模型与 API Key」选择模型并填入密钥（DeepSeek 平台申请）后即可对话。' });
+      renderBanner({ text: '🔑 欢迎使用 MingDao Harness！还没有配置 API Key：请点击右上角 ⚙ 设置 →「模型与端点」选择模型并填入密钥（DeepSeek 平台申请）后即可对话。' });
     }
   }catch(e){
     const ms=$('#modelSel'); if(!ms.options.length){ const o=document.createElement('option'); o.textContent='加载失败，刷新重试'; ms.appendChild(o); }
@@ -3145,11 +3382,15 @@ function showCfgPanel(name){
 document.querySelectorAll('.cfg-nav-btn').forEach(b=>{ b.onclick=()=>showCfgPanel(b.dataset.panel); });
 /** P1-2：命令面板「打开设置」与深链复用同一入口（可指定分组）。 */
 function openSettingsPanel(panel){
-  $('#cfgModal').hidden=false;
   showCfgPanel(panel||cfgPanel);
+  // U1-1：设置弹窗走统一 overlay（role=dialog + aria-modal + aria-labelledby=cfgTitle；
+  // 打开焦点落在搜索框，关闭回触发按钮，背景 inert，Esc 栈顶关闭）。
+  openOverlay($('#cfgModal'), { labelledBy: 'cfgTitle', onClose: closeSettingsPanel, initialFocus: () => $('#cfgSearch') });
 }
+/** 关闭设置弹窗（取消 / 保存后 / Esc 共用）。 */
+function closeSettingsPanel(){ closeOverlay($('#cfgModal')); }
 $('#cfgBtn').onclick=()=>openSettingsPanel(cfgPanel);
-$('#cfgCancel').onclick=()=>{ $('#cfgModal').hidden=true; };
+$('#cfgCancel').onclick=closeSettingsPanel;
 // —— 工作空间头部下拉（⚙ 右侧：切换 / 新建 / 管理） ——
 async function refreshWsSel(){
   const r=await fetch('/api/workspaces',{cache:'no-store'}).catch(()=>null); if(!r) return;
@@ -3196,7 +3437,7 @@ $('#wsSel').addEventListener('change', async e=>{
     return;
   }
   if(v==='__manage__'){
-    $('#cfgModal').hidden=false; showCfgPanel('workspace'); refreshWorkspaces();
+    openSettingsPanel('workspace'); refreshWorkspaces();
     refreshWsSel();
     return;
   }
@@ -3395,7 +3636,7 @@ async function refreshSkillLib(q, force){
   }
 }
 $('#skillRegRefresh').onclick=()=>{ refreshSkillLib($('#skillSearch').value.trim(), true); };
-// —— 模型与 API Key ——
+// —— 模型与端点 ——
 async function reloadModels(){
   try{
     const r=await fetch('/api/state',{cache:'no-store'}); const j=await r.json();
@@ -3566,7 +3807,7 @@ async function refreshSyncConflicts(){
     list.appendChild(div);
   }
 }
-$('#cfgSave').onclick=()=>{ const to={}; const ft=Number($('#toFirstToken').value), si=Number($('#toStreamIdle').value), tt=Number($('#toTotal').value); if(ft>0) to.firstTokenMs=Math.round(ft*1000); if(si>0) to.streamIdleMs=Math.round(si*1000); if(tt>0) to.totalMs=Math.round(tt*1000); const payload={sandbox:$('#sbxSel').value, routing:$('#routeChk').checked, contextBudget:Number($('#budgetInput').value), autostart:$('#autoStartChk').checked, notify:$('#notifyChk').checked}; if(Object.keys(to).length) payload.timeout=to; applyConfig(payload); $('#cfgModal').hidden=true; };
+$('#cfgSave').onclick=()=>{ const to={}; const ft=Number($('#toFirstToken').value), si=Number($('#toStreamIdle').value), tt=Number($('#toTotal').value); if(ft>0) to.firstTokenMs=Math.round(ft*1000); if(si>0) to.streamIdleMs=Math.round(si*1000); if(tt>0) to.totalMs=Math.round(tt*1000); const payload={sandbox:$('#sbxSel').value, routing:$('#routeChk').checked, contextBudget:Number($('#budgetInput').value), autostart:$('#autoStartChk').checked, notify:$('#notifyChk').checked}; if(Object.keys(to).length) payload.timeout=to; applyConfig(payload); closeSettingsPanel(); };
 async function applyConfig(payload, revertTarget){
   const r=await fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
   const j=await r.json().catch(()=>({error:'请求失败'}));
@@ -3600,7 +3841,7 @@ async function loadSession(file){
   const r=await fetch('/api/session?file='+encodeURIComponent(file));
   const j=await r.json().catch(()=>({}));
   if(!r.ok) return null; // 不抛：既有调用方忽略返回值；resync 看到 null 就走"重取失败"的可见提示
-  currentSession=file; chatEl.innerHTML=''; resetTraceState();
+  currentSession=file; chatEl.innerHTML=''; clearBanners(); resetTraceState();
   for(const m of j.messages||[]){ if(typeof m.content==='string'&&m.content.startsWith('（系统提示）')) continue; if(m.role==='user') addUser(m.content, m.ts); else { const el=newAiMsg(m.ts); aiContent(el).innerHTML=typeof m.content==='string'?renderMarkdown(m.content):appHistoryHtml(m.content); } } if(j.workspace){ const sel=$('#wsSel'); const has=[...sel.options].some(o=>o.value===j.workspace); if(has){ sel.value=j.workspace; } else { refreshWsSel(); } renderBanner({text:'↩ 已回到该会话的工作空间：'+j.workspace}); } if(j.taskState&&(j.taskState.status==='cap'||j.taskState.status==='interrupted')){ renderBanner({text:'⚠ 该会话有未完成任务（步数上限中断）——直接发送消息即可从断点续跑，已完成文件不会重复做。', warn:true}); } scrollBottom(); renderEmptyState(); renderCrumb();
   return j; // resync 用 j.messages 确认快照形状；j.lastEventSeq 属 B2（事件日志游标）
 }
@@ -3616,11 +3857,14 @@ input.addEventListener('keydown',e=>{
   send();
 });
 input.addEventListener('input',()=>{ input.style.height='44px'; input.style.height=Math.min(input.scrollHeight,200)+'px'; });
-$('#newChat').onclick=()=>{ finalizeCurrentSession(); currentSession=null; chatEl.innerHTML=''; resetTraceState(); renderEmptyState(); renderCrumb(); refreshSessions(); };
+$('#newChat').onclick=()=>{ finalizeCurrentSession(); currentSession=null; chatEl.innerHTML=''; clearBanners(); resetTraceState(); renderEmptyState(); renderCrumb(); refreshSessions(); };
 $('#sessMgrBtn').onclick=openSessModal;
-$('#sessClose').onclick=()=>{ $('#sessModal').hidden=true; };
+/** 关闭会话管理（关闭按钮 / Esc 共用）。 */
+function closeSessModal(){ closeOverlay($('#sessModal')); }
+$('#sessClose').onclick=closeSessModal;
 async function openSessModal(){
-  $('#sessModal').hidden=false;
+  // U1-1：会话管理走统一 overlay；重新打开（改名/删除后）复用已入栈的 entry，不重置 opener。
+  openOverlay($('#sessModal'), { labelledBy: 'sessTitle', onClose: closeSessModal, initialFocus: () => $('#sessClose') });
   await refreshSessions(); // 复用同一次分组缓存：打开管理面板不再单独算一遍
   const list=$('#sessList'); list.innerHTML='';
   if(!sessionsCache.length){ list.innerHTML='<div class="u-empty">暂无会话</div>'; return; }
@@ -3631,12 +3875,12 @@ async function openSessModal(){
       const div=document.createElement('div'); div.className='list-row list-row-md';
       div.innerHTML='<span class="u-grow">'+esc(s.label)+'</span>';
       const rn=document.createElement('button'); rn.textContent='重命名'; rn.classList.add('btn-compact'); rn.onclick=async()=>{ const t=await uiPrompt('新标题：', s.file.replace(/\.jsonl$/,'')); if(!t) return; const rr=await fetch('/api/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'rename',file:s.file,title:t})}); const jj=await rr.json().catch(()=>({error:'失败'})); if(jj.ok){ await refreshSessions(); openSessModal(); } else uiAlert(jj.error||'重命名失败'); };
-      const dl=document.createElement('button'); dl.textContent='删除'; dl.className='danger'; dl.classList.add('btn-compact'); dl.onclick=async()=>{ if(!await uiConfirm('删除会话 '+s.file+'？此操作不可恢复。')) return; const rr=await fetch('/api/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'delete',file:s.file})}); const jj=await rr.json().catch(()=>({error:'失败'})); if(jj.ok){ if(currentSession===s.file){ currentSession=null; chatEl.innerHTML=''; renderEmptyState(); } await refreshSessions(); openSessModal(); } else uiAlert(jj.error||'删除失败'); };
+      const dl=document.createElement('button'); dl.textContent='删除'; dl.className='danger'; dl.classList.add('btn-compact'); dl.onclick=async()=>{ if(!await uiConfirm('删除会话 '+s.file+'？此操作不可恢复。')) return; const rr=await fetch('/api/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'delete',file:s.file})}); const jj=await rr.json().catch(()=>({error:'失败'})); if(jj.ok){ if(currentSession===s.file){ currentSession=null; chatEl.innerHTML=''; clearBanners(); renderEmptyState(); } await refreshSessions(); openSessModal(); } else uiAlert(jj.error||'删除失败'); };
       div.appendChild(rn); div.appendChild(dl); list.appendChild(div);
     }
   }
 }
-$('#sessions').onchange=e=>{ if(e.target.value){ loadSession(e.target.value); } else { finalizeCurrentSession(); currentSession=null; chatEl.innerHTML=''; resetTraceState(); renderEmptyState(); renderCrumb(); } };
+$('#sessions').onchange=e=>{ if(e.target.value){ loadSession(e.target.value); } else { finalizeCurrentSession(); currentSession=null; chatEl.innerHTML=''; clearBanners(); resetTraceState(); renderEmptyState(); renderCrumb(); } };
 
 // ============================================================================
 // UI v2 §13.3 交付物：右栏列表 + 只读预览抽屉 + 行内文件操作
@@ -3751,7 +3995,7 @@ function renderDeliverCard(list, parent) {
     pv.type = 'button'; pv.className = 'dv-btn'; pv.textContent = '预览'; pv.title = '预览（只读）';
     pv.onclick = (e) => { e.stopPropagation(); openPreview(item); };
     const more = document.createElement('button');
-    more.type = 'button'; more.className = 'dv-btn'; more.textContent = '⋯'; more.title = '更多操作';
+    more.type = 'button'; more.className = 'dv-btn'; more.textContent = '⋯'; more.title = '更多操作'; more.setAttribute('aria-label', '更多操作');
     more.onclick = (e) => { e.stopPropagation(); openDeliverMenu(item, more); };
     acts.appendChild(pv); acts.appendChild(more);
     row.appendChild(name); row.appendChild(acts);
@@ -3854,7 +4098,7 @@ function renderDeliverables() {
     previewBtn.onclick = (e) => { e.stopPropagation(); openPreview(item); };
     const moreBtn = document.createElement('button');
     moreBtn.type = 'button'; moreBtn.className = 'dv-btn'; moreBtn.textContent = '⋯';
-    moreBtn.title = '更多操作';
+    moreBtn.title = '更多操作'; moreBtn.setAttribute('aria-label', '更多操作');
     moreBtn.onclick = (e) => { e.stopPropagation(); openDeliverMenu(item, moreBtn); };
     acts.appendChild(previewBtn); acts.appendChild(moreBtn);
     row.appendChild(ico); row.appendChild(main); row.appendChild(acts);
@@ -3902,7 +4146,8 @@ function openDeliverMenu(item, anchor) {
 
 /** 行内菜单定位（先显示再量尺寸，避免贴在屏幕外）。 */
 function placePopMenu(menu, x, y) {
-  menu.hidden = false;
+  // U1-1：交付物菜单入栈（非模态、不锁焦点、不 inert 背景；Esc 关栈顶 → closeAllMenus）。
+  openOverlay(menu, { modal: false, trap: false, focus: false, onClose: closeAllMenus });
   const rect = menu.getBoundingClientRect();
   const pad = 8;
   const left = Math.max(pad, Math.min(x, window.innerWidth - rect.width - pad));
@@ -3994,14 +4239,12 @@ async function saveArtifactAs(item) {
 /** 关闭预览抽屉（撤销 objectURL，避免大图占内存）。 */
 function closePreview() {
   const drawer = $('#pvDrawer');
-  const mask = $('#pvMask');
   if (pvCurrent && pvCurrent.objectUrl) { try { URL.revokeObjectURL(pvCurrent.objectUrl); } catch { /* ignore */ } }
   pvCurrent = null;
   if (drawer) {
     drawer.classList.remove('on');
-    drawer.hidden = true;
+    closeOverlay(drawer); // U1-1：统一管理器负责隐藏抽屉 + scrim(#pvMask)、恢复背景 inert 与焦点
   }
-  if (mask) mask.hidden = true;
 }
 
 /** 预览底部操作条：桌面专属按钮在浏览器里**隐藏**（不是可点但失败）。 */
@@ -4029,8 +4272,9 @@ async function openPreview(item) {
   const view = artifactRowView(item);
   const title = $('#pvTitle'); if (title) title.textContent = view.name;
   const metaEl = $('#pvMeta'); if (metaEl) metaEl.textContent = view.meta;
-  drawer.hidden = false;
-  mask.hidden = false;
+  // U1-1：预览抽屉走统一 overlay——模态（scrim 挡住正文）、aria-labelledby 指向 #pvTitle；
+  // #pvMask 作为 scrim 由管理器一起显隐并排除在 inert 之外（否则点遮罩关不掉）。
+  openOverlay(drawer, { labelledBy: 'pvTitle', scrim: mask, onClose: closePreview, initialFocus: () => $('#pvClose') });
   // 下一帧加 .on 让过渡真正发生（hidden 元素上直接加类不会有 transition）
   requestAnimationFrame(() => drawer.classList.add('on'));
   syncPreviewActions();
@@ -4481,11 +4725,11 @@ const ctxState = { open: false, kb: -1 };
 function closeAllMenus() {
   closeCtxMenu();
   const pop = $('#popMenu');
-  if (pop) pop.hidden = true;
+  if (pop) closeOverlay(pop);
 }
 function closeCtxMenu() {
   const menu = $('#ctxMenu');
-  if (menu) { menu.hidden = true; menu.innerHTML = ''; }
+  if (menu) { closeOverlay(menu); menu.innerHTML = ''; }
   ctxState.open = false;
   ctxState.kb = -1;
 }
@@ -4520,7 +4764,8 @@ function ctxMenuItem(opts) {
 
 /** 定位右键菜单（先显示再量尺寸，防贴边溢出）。 */
 function placeCtxMenu(menu, x, y) {
-  menu.hidden = false;
+  // U1-1：右键菜单入栈（非模态、不锁焦点、不 inert 背景；Esc 关栈顶 → closeCtxMenu）。
+  openOverlay(menu, { modal: false, trap: false, focus: false, onClose: closeCtxMenu });
   const rect = menu.getBoundingClientRect();
   const pad = 8;
   const left = Math.max(pad, Math.min(x, window.innerWidth - rect.width - pad));
@@ -4659,10 +4904,7 @@ document.addEventListener('mousedown', (e) => {
 window.addEventListener('scroll', closeAllMenus, true);
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
-    if ($('#pvDrawer') && !$('#pvDrawer').hidden) { closePreview(); return; }
-    if (ctxState.open) { closeCtxMenu(); return; }
-    const pop = $('#popMenu');
-    if (pop && !pop.hidden) { closeAllMenus(); return; }
+    // 浮层 / 菜单 / 预览的 Esc 已由 U1-1 overlay 栈在 capture 阶段统一处理；这里只剩「取消编辑重发」。
     if (editingUserMsg) cancelEditUserMessage();
     return;
   }

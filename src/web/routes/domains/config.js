@@ -226,7 +226,7 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
       const tpc = resolveProviderConfig(cfg, target);
       if (!tpc.apiKey) {
         const hint = tpc.name.startsWith('custom:')
-          ? '请在 设置 → 模型与 API Key 中填写该模型的 Key'
+          ? '请在 设置 → 模型与端点 中填写该模型的 Key'
           : `请先运行 mingdao key set ${tpc.name}`;
         return json(res, 400, { error: `模型 ${target} 没有可用 API Key（服务商 ${tpc.name}），${hint}` });
       }

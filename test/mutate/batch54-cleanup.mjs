@@ -85,8 +85,8 @@ M.mutate({
 M.mutate({
   name: '⑧ 顶栏 #sessions 去掉 hidden（可见入口回增）',
   file: 'src/web/index.html',
-  from: '<select id="sessions" title="历史会话" hidden>',
-  to: '<select id="sessions" title="历史会话">',
+  from: '<select id="sessions" title="历史会话" hidden aria-label="历史会话">',
+  to: '<select id="sessions" title="历史会话" aria-label="历史会话">',
   expect: ['顶栏 #sessions 必须是 hidden'],
   run: SEC,
 });
@@ -95,8 +95,8 @@ M.mutate({
 M.mutate({
   name: '⑨ 顶栏 #sessMgrBtn 去掉 hidden',
   file: 'src/web/index.html',
-  from: '<button id="sessMgrBtn" title="管理会话（重命名/删除）" hidden>',
-  to: '<button id="sessMgrBtn" title="管理会话（重命名/删除）">',
+  from: '<button id="sessMgrBtn" type="button" title="管理会话（重命名/删除）" aria-label="管理会话" hidden>',
+  to: '<button id="sessMgrBtn" type="button" title="管理会话（重命名/删除）" aria-label="管理会话">',
   expect: ['顶栏 #sessMgrBtn 必须是 hidden'],
   run: SEC,
 });
@@ -105,8 +105,8 @@ M.mutate({
 M.mutate({
   name: '⑩ 设置弹层 #cfgModal 的 id 丢失',
   file: 'src/web/index.html',
-  from: '<div id="cfgModal" class="modal-mask" hidden>',
-  to: '<div id="cfgModalOld" class="modal-mask" hidden>',
+  from: '<div id="cfgModal" class="modal-mask" role="dialog" aria-modal="true" aria-labelledby="cfgTitle" hidden>',
+  to: '<div id="cfgModalOld" class="modal-mask" role="dialog" aria-modal="true" aria-labelledby="cfgTitle" hidden>',
   expect: ['设置入口与 #cfgModal 必须保留'],
   run: SEC,
 });

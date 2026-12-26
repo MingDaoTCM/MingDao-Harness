@@ -1146,7 +1146,7 @@ export async function runWebServer({ host = '127.0.0.1', port = 3820, authToken,
     try {
       // 首次使用引导：未配置密钥时给明确指引，而不是晦涩的 401 原始报错
       if (!(resolveProviderConfig(cfg, runModel) || {}).apiKey) {
-        throw new Error(`模型 ${runModel} 尚未配置 API Key：请点击右上角 ⚙ 设置 →「模型与 API Key」填入密钥。`);
+        throw new Error(`模型 ${runModel} 尚未配置 API Key：请点击右上角 ⚙ 设置 →「模型与端点」填入密钥。`);
       }
       providerNow = await getProviderFor(runModel); // 审计 P1-1：失败时清理任务占位，避免僵尸 running 耗尽并发
       if (!ensureLive()) return;

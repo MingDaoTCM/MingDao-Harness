@@ -843,3 +843,183 @@ export function pickExamples({ count = 3, rng = Math.random } = {}) {
   }
   return chosen;
 }
+
+// ===========================================================================
+// v0.13.0 U1：可访问性纯函数（源码层审计 / 读屏播报判定，不读 DOM、不读时钟）
+// ===========================================================================
+
+/** HTML 空元素：没有闭合标签（解析时不能压栈）。 */
+const VOID_HTML_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
+
+/**
+ * 极简 HTML 实体解码（只覆盖文案里会出现的几种；不追求完整解析器）。
+ * @param {string} s
+ * @returns {string}
+ */
+function decodeBasicEntities(s) {
+  return String(s).replace(/&(?:#(\d+)|#x([0-9a-fA-F]+)|(amp|lt|gt|quot|apos|nbsp));/g, (all, dec, hex, name) => {
+    if (dec) return String.fromCodePoint(Number(dec));
+    if (hex) return String.fromCodePoint(parseInt(hex, 16));
+    /** @type {Record<string, string>} */
+    const map = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+    return map[name] || all;
+  });
+}
+
+/**
+ * 表单控件可访问名称审计（v0.13.0 U1-2）。
+ *
+ * 解析一段 HTML 里每个 `input` / `select` / `textarea`，按浏览器可计算名称的简化子集判定：
+ * `aria-label` → `aria-labelledby`（引用的 id 必须真实存在）→ `<label for="id">` → 包裹 `<label>`。
+ * 只做源码层静态审计，不执行 DOM / 脚本（node 可直接跑，也可给源码断言用）。
+ *
+ * @param {string} html
+ * @returns {{total: number, named: Array<{tag: string, id: string, name: string, via: string}>, unnamed: Array<{tag: string, id: string, placeholder: string, index: number}>}}
+ */
+export function auditFormLabels(html) {
+  const src = String(html == null ? '' : html).replace(/<!--[\s\S]*?-->/g, '');
+  /** @typedef {{tag: string, forId: string, openStart: number, contentStart: number, text?: string}} LabelNode */
+  /** @type {LabelNode[]} */
+  const labelNodes = [];
+  /** @type {Array<{tag: string, id: string, type: string, ariaLabel: string, ariaLabelledBy: string, placeholder: string, index: number, label?: LabelNode}>} */
+  const controls = [];
+  /** @type {LabelNode[]} */
+  const stack = [];
+  /** @type {Set<string>} */
+  const ids = new Set();
+
+  /**
+   * @param {string} attrs
+   * @param {string} name
+   * @returns {string}
+   */
+  const attrOf = (attrs, name) => {
+    const re = new RegExp('(?:^|\\s)' + name + '\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\'|([^\\s"\'=<>`]+))', 'i');
+    const mm = attrs.match(re);
+    if (!mm) return '';
+    const raw = mm[1] != null ? mm[1] : mm[2] != null ? mm[2] : mm[3] || '';
+    return decodeBasicEntities(raw).trim();
+  };
+  /** @param {string} s @returns {string} */
+  const stripTags = (s) => decodeBasicEntities(s.replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
+
+  const tagRe = /<(\/?)([A-Za-z][\w:-]*)((?:"[^"]*"|'[^']*'|[^>"'])*?)(\/?)>/g;
+  let m;
+  while ((m = tagRe.exec(src))) {
+    const closing = m[1] === '/';
+    const tag = m[2].toLowerCase();
+    const attrs = m[3] || '';
+    if (closing) {
+      for (let j = stack.length - 1; j >= 0; j -= 1) {
+        if (stack[j].tag !== tag) continue;
+        const open = stack[j];
+        stack.length = j;
+        if (tag === 'label') {
+          open.text = stripTags(src.slice(open.contentStart, m.index));
+          labelNodes.push(open);
+        }
+        break;
+      }
+      continue;
+    }
+    const id = attrOf(attrs, 'id');
+    if (id) ids.add(id);
+    if (tag === 'label') {
+      /** @type {LabelNode} */
+      const node = { tag, forId: attrOf(attrs, 'for'), openStart: m.index, contentStart: m.index + m[0].length };
+      if (!(m[4] === '/' || VOID_HTML_TAGS.has(tag))) stack.push(node);
+      continue;
+    }
+    if (tag === 'input' || tag === 'select' || tag === 'textarea') {
+      let enclosing;
+      for (let j = stack.length - 1; j >= 0; j -= 1) {
+        if (stack[j].tag === 'label') { enclosing = stack[j]; break; }
+      }
+      controls.push({
+        tag,
+        id,
+        type: attrOf(attrs, 'type'),
+        ariaLabel: attrOf(attrs, 'aria-label'),
+        ariaLabelledBy: attrOf(attrs, 'aria-labelledby'),
+        placeholder: attrOf(attrs, 'placeholder'),
+        index: m.index,
+        label: enclosing,
+      });
+    }
+    if (!(m[4] === '/' || VOID_HTML_TAGS.has(tag))) {
+      stack.push({ tag, forId: '', openStart: m.index, contentStart: m.index + m[0].length });
+    }
+  }
+  // 未闭合的 <label> 兜底：取到片段结尾（真实 index.html 都是闭合的；防御坏输入）。
+  for (const node of stack) {
+    if (node.tag !== 'label' || node.text != null) continue;
+    node.text = stripTags(src.slice(node.contentStart));
+    labelNodes.push(node);
+  }
+  /** @type {Map<string, string>} */
+  const labelsByFor = new Map();
+  for (const l of labelNodes) {
+    if (l.forId && l.text && !labelsByFor.has(l.forId)) labelsByFor.set(l.forId, l.text);
+  }
+  /** @type {Array<{tag: string, id: string, name: string, via: string}>} */
+  const named = [];
+  /** @type {Array<{tag: string, id: string, placeholder: string, index: number}>} */
+  const unnamed = [];
+  for (const c of controls) {
+    let name = '';
+    let via = '';
+    if (c.ariaLabel) { name = c.ariaLabel; via = 'aria-label'; }
+    if (!name && c.ariaLabelledBy) {
+      const targets = c.ariaLabelledBy.split(/\s+/).filter((x) => ids.has(x));
+      if (targets.length) { name = targets.join(' '); via = 'aria-labelledby'; }
+    }
+    if (!name && c.id && labelsByFor.has(c.id)) { name = labelsByFor.get(c.id) || ''; via = 'label-for'; }
+    if (!name && c.label && c.label.text) { name = c.label.text; via = 'label-wrapped'; }
+    if (name) named.push({ tag: c.tag, id: c.id, name, via });
+    else unnamed.push({ tag: c.tag, id: c.id, placeholder: c.placeholder, index: c.index });
+  }
+  return { total: controls.length, named, unnamed };
+}
+
+/**
+ * 运行条读屏播报（v0.13.0 U1-3）：只在「开始 / 阶段变化 / 停止 / 完成 / 失败 / 中止」时产出文本。
+ *
+ * 运行条每秒刷新一次（秒表走秒），但 `renderWorkStatus` 把上一次的返回值原样传回这里即可：
+ * 同样的生成态 / 阶段 → 返回空 text（不写 live 区）→ 读屏不会逐秒播报。
+ * 纯函数：不读 DOM、不读时钟；`key` 是状态指纹，`text` 非空才应该写进 announcer。
+ *
+ * @param {{generating?: boolean, aborted?: boolean, phase?: string, stopping?: boolean, outcome?: string}|null} prev 上一次返回值（可为 null）
+ * @param {{generating?: boolean, aborted?: boolean, phase?: string, stopping?: boolean, outcome?: string}} snap 本次快照
+ * @returns {{key: string, text: string, generating: boolean, aborted: boolean, phase: string, stopping: boolean}}
+ */
+export function runA11yAnnouncement(prev, snap) {
+  const p = prev || {};
+  const s = snap || {};
+  const generating = Boolean(s.generating);
+  const aborted = Boolean(s.aborted);
+  const phase = String(s.phase || '空闲');
+  const stopping = Boolean(s.stopping);
+  const outcome = String(s.outcome || '');
+  let text = '';
+  if (generating && !p.generating) {
+    text = aborted ? '本轮已中止' : '本轮开始，阶段：' + phase;
+  } else if (generating && p.generating) {
+    if (aborted && !p.aborted) text = '本轮已中止';
+    else if (stopping && !p.stopping) text = '正在停止本轮';
+    else if (!aborted && !stopping && phase !== p.phase) text = '阶段：' + phase;
+  } else if (!generating && p.generating) {
+    if (aborted) text = p.aborted ? '' : '本轮已中止';
+    else if (outcome === 'error') text = '本轮失败';
+    else text = '本轮完成';
+  } else if (!generating && aborted && !p.aborted) {
+    text = '本轮已中止';
+  }
+  return {
+    key: [generating ? 'g' : 'i', aborted ? 'a' : '', stopping ? 's' : '', phase, outcome].join('|'),
+    text,
+    generating,
+    aborted,
+    phase,
+    stopping,
+  };
+}
