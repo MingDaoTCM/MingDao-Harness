@@ -55,7 +55,7 @@ const problems = [];
   const dir = path.join(root, 'test/mutate');
   let actual = 0;
   for (const f of fs.readdirSync(dir).filter((x) => /^batch.*\.mjs$/.test(x))) {
-    actual += [...fs.readFileSync(path.join(dir, f), 'utf8').matchAll(/^\s{2}name:\s*'/gm)].length;
+    actual += [...fs.readFileSync(path.join(dir, f), 'utf8').matchAll(/^\s*name:\s*['"]/gm)].length;
   }
   const readme = fs.readFileSync(path.join(dir, 'README.md'), 'utf8');
   const m = readme.match(/变异总数：(\d+)/);

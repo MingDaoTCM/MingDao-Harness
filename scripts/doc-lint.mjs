@@ -251,7 +251,7 @@ function parseDispatchKeys(src) {
   const dir = path.join(root, 'test', 'mutate');
   const files = fs.readdirSync(dir).filter((f) => /^batch.*\.mjs$/.test(f));
   let actual = 0;
-  for (const f of files) actual += [...fs.readFileSync(path.join(dir, f), 'utf8').matchAll(/^\s{2}name:\s*'/gm)].length;
+  for (const f of files) actual += [...fs.readFileSync(path.join(dir, f), 'utf8').matchAll(/^\s*name:\s*['"]/gm)].length;
   const readme = fs.readFileSync(path.join(dir, 'README.md'), 'utf8');
   const claimed = Number((/变异总数[:：]\s*(\d+)/.exec(readme) || [0, NaN])[1]);
   if (!Number.isFinite(claimed)) problems.push('test/mutate/README.md 必须写明「变异总数：N」（供守卫比对）');

@@ -172,6 +172,11 @@ const SUITES = [
   ['cli-app-buffer', 'node', ['test/cli-app-buffer.js']],
   ['subagent-event-scope', 'node', ['test/subagent-event-scope.js']],
   ['schedule-permission', 'node', ['test/schedule-permission.js']],
+  ['ui-narrow', 'node', ['test/ui-narrow.js']],
+  ['app-history-ui', 'node', ['test/app-history-ui.js']],
+  ['ui-visual-check', 'node', ['test/ui-visual-check.js']],
+  ['security-medium', 'node', ['test/security-medium.js']],
+  ['readonly-subagent-fetch', 'node', ['test/readonly-subagent-fetch.js']],
   // Windows 上 npm 需以 npm.cmd 调用（workbuddy 报告：spawn('npm') 无 shell 在 Windows 必 ENOENT）
   ['bench', process.platform === 'win32' ? 'npm.cmd' : 'npm', ['run', 'bench']],
 ];

@@ -31,7 +31,7 @@ node test/mutate/run.mjs batch12    # 只跑某一批
 
 ## 变异总数
 
-变异总数：1205（由 `scripts/doc-lint.mjs` 守卫：文档里的数字必须等于各 `batch*.mjs` 里真实的 `name:` 条数，漂移即 CI 红）。
+变异总数：1267（由 `scripts/doc-lint.mjs` 守卫：文档里的数字必须等于各 `batch*.mjs` 里真实的 `name:` 条数，漂移即 CI 红）。
 
 > v2 M2（UI v2 主界面重排：工具行 / 消息节奏 / 流式增量 / 内联确认卡）：在既有
 > `batch45-visual` 上追加 §165 的 9 条——⑩ 工具行成功默认展开（折叠策略失效）/
@@ -88,6 +88,9 @@ adapter 识别、系统安装器优先、manual(immutable)、kind 标记、安�
 > `batch115-cost-cli`（28 条）——H-03 成本 Breakdown、MDH-M-004 CLI 阶段/有界缓冲/取消。
 > `batch116-subagent-events`（15 条）——H-06 子代理事件作用域（scope/agentId，重放只认 main）。
 > `batch118-schedule-perm`（14 条）——report1 M-02 调度权限闸门（无令牌+基线非 auto 拒绝 auto）。
+> `batch119-ui-narrow-appmode`（28 条）——U2 窄屏/移动端（390 composer/发送键/⋯ 菜单/运行入口/左栏）+ U3 应用模式历史卡/数据去向/费用明细。
+> `batch120-readonly-fetch`（12 条）——H-08 只读子代理 allowed 集从 READONLY_TOOLS 派生（不含 fetch/NET_TOOLS）。
+> `batch121-security-medium`（20 条）——M-03 权限匹配器 / M-04 运行时 SSRF 钉扎 / M-06 Pack 符号链接指纹 / M-07 旧 sha256 口令升级。
 
 > v0.11.2（UI v2 §13.1，编辑用户消息后重发 —— 服务端原子截断 + 可撤销恢复）：新增
 > `batch102-session-edit`（9 条）——① `file` 不校验路径字符（`../x.jsonl` 被 `path.basename`
@@ -292,7 +295,7 @@ node test/mutate/run.mjs --changed HEAD~1 --select-only   # 只看会跑哪些�
 | --- | --- | --- |
 | **提交前**（2 秒，只查结构） | `npm run preflight` | **0.03 秒** |
 | **日常迭代**（只跑受影响的批次） | `npm run mutate:changed` | 1–6 分钟（6–17/70 批） |
-| **发版前**（全量，必须） | `node test/mutate/run.mjs`（93 批 1205 条） | ~25 分钟 |
+| **发版前**（全量，必须） | `node test/mutate/run.mjs`（94 批 1267 条） | ~25 分钟 |
 | **发版前（推荐，并行）** | `npm run mutate:shard`（默认 4 片） | **约 8 分钟**（实测 73 批全中） |
 
 `shard.mjs` 的做法：按批次体积做 LPT 分桶 → 每片一个 **独立 `git worktree`**（HEAD）+ 独立

@@ -6234,25 +6234,27 @@ if (process.platform !== 'win32') {
     safeRmSync(packRoot94, { recursive: true, force: true });
   }
 
-  // 94b. P2-11：只读子代理工具集必须**从只读档派生**，不得另写第二份
-  const { READONLY_TIER_SET } = await import(pathToFileURL(path.join(srcDir, 'agent.js')).href);
+  // 94b. P2-11 + v0.13.0 H-08：只读子代理 allowed 集必须从权限引擎 READONLY_TOOLS 派生（不含 fetch/NET_TOOLS）
+  // 旧契约：从 READONLY_TIER_SET（只读档**可见**集）派生 → 含 fetch → 只读子代理可绕过出网确认（审计 H-08）。
+  const { READONLY_TOOLS, NET_TOOLS } = await import(pathToFileURL(path.join(srcDir, 'tools/index.js')).href);
   const agentSrc94 = fs.readFileSync(path.join(srcDir, 'agent.js'), 'utf8');
   assert.ok(
-    /const READONLY_TOOLS_SET = new Set\(\[\.\.\.READONLY_TIER_SET\]/.test(agentSrc94),
-    '只读子代理工具集必须由 READONLY_TIER_SET 派生（否则两份集合各自漂移）'
+    /const READONLY_TOOLS_SET = new Set\(\[\.\.\.READONLY_TOOLS\]\.filter\([^\n]*!NET_TOOLS\.has\(n\)/.test(agentSrc94),
+    '只读子代理工具集必须由 READONLY_TOOLS 派生（权限引擎只读集是单一来源）'
   );
   assert.ok(
     !/const READONLY_TOOLS_SET = new Set\(\['read'/.test(agentSrc94),
     '不得再出现手写的第二份字面量集合'
   );
-  // 派生结果（刻意差异：去掉 task / todo）必须与历史可见集一致，不能悄悄改变行为
-  const derived94 = [...READONLY_TIER_SET].filter((n) => n !== 'task' && n !== 'todo').sort();
-  assert.deepEqual(
-    derived94,
-    ['fetch', 'git', 'glob', 'grep', 'ls', 'read', 'skill'],
-    '派生结果必须与既有的只读子代理可见集完全一致（行为不变，只是单一来源）'
-  );
-  ok('v0.6.2 P2-4/P2-11：pack list 读 config.packs / 只读子代理工具集从只读档派生（行为不变）');
+  const derived94 = [...READONLY_TOOLS].filter((n) => n !== 'task' && n !== 'todo' && !NET_TOOLS.has(n)).sort();
+  // 注意：READONLY_TOOLS 是**运行时** Set —— smoke 前文已 registerTool / 挂载 Pack 的只读工具
+  // （ro-probe、pack__*）都在里面。所以不能断言"恰好是内置六个"，只能断言：
+  // 内置只读工具都在；不含 NET_TOOLS（fetch）；不含写工具 / task / todo。
+  assert.equal(derived94.includes('fetch'), false, '只读子代理不得继承 fetch');
+  for (const n of ['read', 'glob', 'grep', 'ls', 'skill', 'git']) assert.ok(derived94.includes(n), `只读子代理 allowed 集必须含内置只读工具 ${n}`);
+  for (const n of NET_TOOLS) assert.equal(derived94.includes(n), false, `只读子代理不得继承 NET_TOOLS（${n}）`);
+  for (const w of ['write', 'edit', 'bash', 'undo', 'task', 'todo']) assert.equal(derived94.includes(w), false, `只读子代理 allowed 集不得含 ${w}`);
+  ok('v0.6.2 P2-4/P2-11 + v0.13.0 H-08：pack list 读 config.packs / 只读子代理工具集从 READONLY_TOOLS 派生（不含 fetch）');
 }
 
 
