@@ -23,7 +23,7 @@ import { APP_DEFAULT_MODEL, appLatestReminder, streamAppChat, withLatestReminder
 import { resolveAppProviderConfig } from '../providers/index.js';
 import { recordUsageAsync } from '../cachestats.js';
 import { checkCostGuard } from '../cost-guard.js';
-import { APP_REFUSAL_MESSAGE, appUsageRecord } from '../app-protocol.js';
+import { APP_REFUSAL_MESSAGE, appServerToolUseCounts, appUsageRecord } from '../app-protocol.js';
 
 /**
  * 执行一轮 WebUI 应用模式对话。调用方（handleChat）负责：已通过 `body.appMode === true &&
@@ -127,6 +127,11 @@ export async function runAppModeChat(deps) {
     );
     // 用量入账（v0.8.2 应用模式记账）：锚定**请求发起时刻**，与 recordUsage 的峰谷价口径一致。
     const requestStartAt = Date.now();
+    /** 最近一次应用接口聚合结果（v0.13.0 H-03：供用量入账从中数 server_tool_use 次数）。 */
+    /** @type {any} */
+    let lastAppResult = null;
+    /** @type {any} */
+    let lastCostBreakdown = null;
     /**
      * 把应用接口 usage 记进 cache-stats；**失败只 warn**——记账不能吞掉已经产出的回答。
      * @param {any} usage
@@ -134,7 +139,15 @@ export async function runAppModeChat(deps) {
     const recordAppUsage = async (usage) => {
       // v0.12.6（MDH-M-003）：与 CLI 共用 appUsageRecord——缺 usage / 空对象 / 部分字段都写
       // usageUnknown:true（金额未知，不是 0）；不再在 appUsageToCost 返回 null 时直接 return。
-      const rec = appUsageRecord(usage, requestStartAt);
+      // v0.13.0（H-03）：带 model + 服务端工具次数 → perf.costBreakdown（token + 搜索/抓取成本；
+      // Web 应用模式没有附件上传 → filePages=0）。
+      const rec = appUsageRecord(usage, requestStartAt, {
+        model: appModel,
+        date: new Date(requestStartAt),
+        serverToolUse: appServerToolUseCounts(lastAppResult),
+        filePages: 0,
+      });
+      lastCostBreakdown = rec.costBreakdown || null;
       try {
         const written = await recordUsageAsync(appModel, rec.usage, rec.perf);
         if (written && written.ok === false) {
@@ -168,6 +181,7 @@ export async function runAppModeChat(deps) {
       },
       signal: appAbort.signal,
     });
+    lastAppResult = r;
     // v0.8.2（T02）：拒答是撤回终态——即使传输层还没给出 `outcome`（依赖 T01 落地），
     // `stopReason:'refusal'` 也必须按拒答收尾，绝不能落盘正文/发成功 done。
     const refused = r?.outcome === 'refused' || r?.stopReason === 'refusal';
@@ -220,6 +234,9 @@ export async function runAppModeChat(deps) {
         model: appModel,
         usage: r.usage,
         durationMs: entry.durationMs,
+        // v0.13.0（H-03）：本轮成本明细（token + 搜索/抓取；完整/未知都在 complete/total 里）——
+        // UI 运行条/费用明细可直接用，无需再读账本；旧前端忽略未知字段即可。
+        ...(lastCostBreakdown ? { costBreakdown: lastCostBreakdown, costComplete: lastCostBreakdown.complete === true } : {}),
       });
       finishChat();
       return;

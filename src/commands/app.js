@@ -42,11 +42,13 @@ import {
   APP_REFUSAL_MESSAGE,
   DOC_MAX_FILES,
   appUsageRecord,
+  appServerToolUseCounts,
   asrContainerOf,
   checkAsrSize,
   checkAsrAudio,
   checkDocumentsBudget,
   checkTtsBudget,
+  ttsBilledChars,
 } from '../app-protocol.js';
 import { C, sanitizeTerminal, style } from '../ui.js';
 
@@ -79,6 +81,16 @@ const HELP = `用法：
 不受全局 baseUrl 影响。上传文件默认在 DeepSeek 服务端保留 1 小时，并在对话结束后删除
 （appApi.cleanupFiles=false 可关闭删除；删除失败会打印含 file_id 的告警）。
 未配置 API Key 时先运行 mingdao init 或 mingdao key set deepseek。`;
+
+/**
+ * 长生成的有界缓冲默认上限：4 MiB（UTF-8 字节，v0.13.0 审计 MDH-M-004）。
+ *
+ * 流式正文在安全复审通过前**不能**直接打到 stdout（拒答要整体撤回），所以仍先缓冲；但旧实现
+ * 无上限（长回答内存无界增长、无任何反馈）。现在超限时丢弃**最早**的 delta 并置
+ * `truncatedByBuffer`，最终输出「内容过长：前部已省略」+ 末尾内容；拒答/取消仍整体丢弃。
+ * 可用 `MINGDAO_APP_STREAM_BUFFER_BYTES` 或 `overrides.bufferMaxBytes` 覆盖（正整数）。
+ */
+export const APP_STREAM_BUFFER_MAX_BYTES = 4 * 1024 * 1024;
 
 /** 需要服务端「版面解析」的文件扩展名（PDF/Word/PPT/图片）——其余走 user_data。 */
 const RICH_LAYOUT_EXTS = new Set(['pdf', 'doc', 'docx', 'ppt', 'pptx', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tiff']);
@@ -484,6 +496,124 @@ export function createDeltaPrinter(write) {
 }
 
 /**
+ * 取字符串的**末尾**至多 `maxBytes` 个 UTF-8 字节（不切断多字节字符 / 代理对）。v0.13.0。
+ * @param {string} text
+ * @param {number} maxBytes
+ * @returns {string}
+ */
+export function tailByBytes(text, maxBytes) {
+  const s = String(text ?? '');
+  const limit = Number(maxBytes);
+  if (!Number.isFinite(limit) || limit <= 0) return '';
+  if (Buffer.byteLength(s, 'utf8') <= limit) return s;
+  let total = 0;
+  let i = s.length;
+  while (i > 0) {
+    let j = i - 1;
+    const code = s.charCodeAt(j);
+    // UTF-16 代理对：低位代理前还有高位代理，作为一个码点整体计入/整体丢弃。
+    if (code >= 0xdc00 && code <= 0xdfff && j > 0) j -= 1;
+    const chBytes = Buffer.byteLength(s.slice(j, i), 'utf8');
+    if (total + chBytes > limit) break;
+    total += chBytes;
+    i = j;
+  }
+  return s.slice(i);
+}
+
+/**
+ * 有界文本缓冲（v0.13.0，MDH-M-004）：超过 `maxBytes`（UTF-8）时丢弃**最早**的已缓冲内容，
+ * 并标记 `truncated` / `droppedBytes`。绝不丢掉最新内容（尾部更有信息量），也不写入 stdout。
+ * @param {number} [maxBytes]
+ */
+export function createBoundedTextBuffer(maxBytes = APP_STREAM_BUFFER_MAX_BYTES) {
+  const rawLimit = Number(maxBytes);
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : APP_STREAM_BUFFER_MAX_BYTES;
+  /** @type {string[]} */
+  let chunks = [];
+  let bytes = 0;
+  let droppedBytes = 0;
+  let truncated = false;
+  /** @param {string} text */
+  const append = (text) => {
+    if (!text) return;
+    let s = String(text);
+    let b = Buffer.byteLength(s, 'utf8');
+    if (b > limit) {
+      // 单个 delta 本身超限：只保留它的末尾（同样先标记截断）。
+      const keep = tailByBytes(s, limit);
+      droppedBytes += b - Buffer.byteLength(keep, 'utf8');
+      chunks = [];
+      bytes = 0;
+      s = keep;
+      b = Buffer.byteLength(s, 'utf8');
+      truncated = true;
+    }
+    chunks.push(s);
+    bytes += b;
+    // 超限时从最老的整块开始丢（O(1) 均摊；不切多字节字符）。
+    while (bytes > limit && chunks.length > 1) {
+      const head = chunks.shift();
+      if (head === undefined) break;
+      const hb = Buffer.byteLength(head, 'utf8');
+      bytes -= hb;
+      droppedBytes += hb;
+      truncated = true;
+    }
+    if (bytes > limit && chunks.length === 1) {
+      const keep = tailByBytes(/** @type {string} */ (chunks[0]), limit);
+      droppedBytes += bytes - Buffer.byteLength(keep, 'utf8');
+      bytes = Buffer.byteLength(keep, 'utf8');
+      chunks[0] = keep;
+      truncated = true;
+    }
+  };
+  return {
+    append,
+    /** @returns {string} */
+    text: () => chunks.join(''),
+    /** 清空内容并复位截断标记（取消/拒答时整体丢弃用，调用方无需再输出）。 */
+    reset: () => {
+      chunks = [];
+      bytes = 0;
+      droppedBytes = 0;
+      truncated = false;
+    },
+    get bytes() {
+      return bytes;
+    },
+    get truncated() {
+      return truncated;
+    },
+    get droppedBytes() {
+      return droppedBytes;
+    },
+    get limit() {
+      return limit;
+    },
+  };
+}
+
+/**
+ * 长生成阶段文案（v0.13.0；只写 stderr，永不写 stdout）。
+ * @param {'connecting'|'generating'|'reviewing'|'done'|'failed'|'refused'|'cancelled'} stage
+ * @param {{chars?: number, elapsedMs?: number}} [info]
+ * @returns {string}
+ */
+export function formatAppStage(stage, info = {}) {
+  const chars = Number(info.chars) || 0;
+  const secs = (Math.max(0, Number(info.elapsedMs) || 0) / 1000).toFixed(1);
+  if (stage === 'connecting') return '… 连接中';
+  if (stage === 'generating') return `… 生成中（已收 ${chars} 字符 · ${secs}s；安全复审完成后显示）`;
+  if (stage === 'reviewing') return `… 安全复审中（已收 ${chars} 字符 · ${secs}s）`;
+  if (stage === 'done') return `✓ 完成（已收 ${chars} 字符 · ${secs}s）`;
+  if (stage === 'failed') return `✗ 失败（已收 ${chars} 字符 · ${secs}s）`;
+  if (stage === 'refused') return `⛔ 已拒答：已撤回本轮生成的正文（${secs}s）`;
+  if (stage === 'cancelled') return `■ 已取消（已中止请求，未输出未经复审的正文 · ${secs}s）`;
+  return '';
+}
+
+/**
  * 命令依赖注入点（单测用；生产路径全部走真实实现）。
  * @typedef {Object} AppOverrides
  * @property {() => any} [loadConfig]
@@ -500,6 +630,11 @@ export function createDeltaPrinter(write) {
  * @property {(model: string, usage: any, perf?: any) => any} [recordUsage] 用量记账（默认 cache-stats）
  * @property {(model?: string) => any} [checkCostGuard] 发送前费用护栏（默认 cost-guard.js）
  * @property {any} [cfg] 直接注入配置（跳过 loadConfig）
+ * @property {number} [bufferMaxBytes] 长生成有界缓冲上限（默认 APP_STREAM_BUFFER_MAX_BYTES=4 MiB）
+ * @property {(text: string) => void} [stderr] 阶段提示输出（默认 process.stderr.write；仅 TTY 非 --json）
+ * @property {boolean} [isTTY] 注入 TTY 判定（测试用；默认看 process.stderr.isTTY）
+ * @property {AbortSignal} [signal] 外部取消信号（测试/SIGINT 注入用）
+ * @property {number} [cancelGraceMs] 取消后等待传输层落地的宽限（默认 800ms，保证 <1s 返回）
  */
 
 /** @param {any} err @returns {string} */
@@ -548,6 +683,276 @@ async function cleanupUploadedFiles({ ids, baseUrl, apiKey, out, json, deleteImp
     console.warn(`[MingDao] ${warning}`);
     if (!json) out.print(style(warning, C.yellow));
   }
+}
+
+/**
+ * 应用模式对话（模式 ③）的流式执行与输出：有界缓冲 / 阶段提示 / SIGINT 取消 / 成本 breakdown。
+ *
+ * v0.13.0 从 handleApp 抽出（审计 MDH-M-004 的实现让 handleApp 超过 500 行结构红线；纯搬移，
+ * 行为等价）。输出与退出码语义全部保持：拒答撤回、取消 exit 130、--json 纯 JSON、截断提示。
+ * @param {any} ctx
+ * @returns {Promise<boolean>}
+ */
+async function runAppChatStream(ctx) {
+  const {
+    parsed, out, overrides, model, modelInfo, appCfg, baseUrl, apiKey, messages, thinking, search, readUrl,
+    attachments, measuredFiles, recordCostUsage, speakToFile,
+  } = ctx;
+
+  // —— 长生成（v0.13.0，MDH-M-004）：有界缓冲 + TTY 阶段提示 + SIGINT 取消 ——
+  // 流式正文在安全复审通过前**不能**直接打到 stdout（拒答要整体撤回），所以仍先进本地缓冲；
+  // 但现在是**有界**的：超过上限丢弃最早的 delta 并标 truncatedByBuffer（见 createBoundedTextBuffer）。
+  const bufferLimitRaw = Number(overrides.bufferMaxBytes ?? process.env.MINGDAO_APP_STREAM_BUFFER_BYTES);
+  const bufferMaxBytes = Number.isFinite(bufferLimitRaw) && bufferLimitRaw > 0 ? Math.floor(bufferLimitRaw) : APP_STREAM_BUFFER_MAX_BYTES;
+  const buffer = createBoundedTextBuffer(bufferMaxBytes);
+  /** @param {string} text */
+  const bufferWrite = (text) => {
+    buffer.append(text);
+  };
+
+  // 阶段提示只写 stderr；只在 TTY 且非 --json 时输出（非 TTY / --json 的 stdout 保持纯净契约）。
+  const stderrWrite = overrides.stderr || ((/** @type {string} */ text) => process.stderr.write(text));
+  const progressOn = !parsed.json && (overrides.isTTY !== undefined ? overrides.isTTY === true : Boolean(process.stderr.isTTY));
+  let receivedChars = 0;
+  let stage = '';
+  let lastStageAt = 0;
+  const requestStartAt = Date.now();
+  /**
+   * @param {'connecting'|'generating'|'reviewing'|'done'|'failed'|'refused'|'cancelled'} next
+   * @param {{force?: boolean}} [opts]
+   */
+  const reportStage = (next, opts = {}) => {
+    if (!progressOn) return;
+    const now = Date.now();
+    // 生成中：首帧立即打，之后最多 1 秒一次（长流不刷屏）；其余阶段变化立即打。
+    if (next === 'generating' && stage === 'generating' && !opts.force && now - lastStageAt < 1000) return;
+    if (next === stage && !opts.force) return;
+    const line = formatAppStage(next, { chars: receivedChars, elapsedMs: now - requestStartAt });
+    if (!line) return;
+    stage = next;
+    lastStageAt = now;
+    stderrWrite(`[MingDao] ${line}\n`);
+  };
+  const deltaPrinter = parsed.json ? null : createDeltaPrinter(bufferWrite);
+  /** @type {((event: any) => void)|undefined} */
+  const onDelta = deltaPrinter
+    ? (event) => {
+        if (event && typeof event === 'object') {
+          if ((event.type === 'text' || event.type === 'thinking') && event.text) receivedChars += String(event.text).length;
+          if (event.type === 'text' || event.type === 'thinking' || event.type === 'search' || event.type === 'fetch' || event.type === 'citation') reportStage('generating');
+          else if (event.type === 'stop') reportStage('reviewing', { force: true });
+        }
+        deltaPrinter(event);
+      }
+    : undefined;
+  // 输出缓冲（仅非拒答/非取消路径）：超限时先提示「前部已省略」，再打保留的末尾。
+  const emitBuffered = () => {
+    const text = buffer.text();
+    const truncatedByBuffer = buffer.truncated;
+    const omittedBytes = buffer.droppedBytes;
+    if (truncatedByBuffer && text && !parsed.json) {
+      out.print(style(`⚠ 内容过长：前部已省略（${omittedBytes} 字节，缓冲上限 ${buffer.limit} 字节），以下为末尾内容。`, C.yellow));
+    }
+    if (text) out.write(text);
+    return { text, truncatedByBuffer, omittedBytes };
+  };
+  /** @param {any} res @returns {any} */
+  const chatCostExtra = (res) => ({
+    model,
+    // 与 cachestats 的 token 计价同一峰谷锚点（requestStartAt），避免 breakdown 与 entry.cost 漂移。
+    date: new Date(requestStartAt),
+    serverToolUse: appServerToolUseCounts(res),
+    // 文件解析按页计费：富解析文件（PDF/Office/图片）的页数 API 拿不到 → null（未知）；
+    // 只有 user_data（纯文本/表格/电子书，不计页费）或没带文件 → 0（已知 0 元）。
+    filePages: measuredFiles.some((/** @type {any} */ entry) => purposeForFile(entry.file) === 'rich_layout_recognition') ? null : 0,
+  });
+
+  reportStage('connecting');
+
+  // —— 取消（SIGINT，v0.13.0）：abort 请求；未复审正文全部丢弃；1s 内返回（宽限 800ms）——
+  const ac = new AbortController();
+  let cancelled = false;
+  const onSigint = () => {
+    if (cancelled) return;
+    cancelled = true;
+    try { ac.abort(); } catch {}
+  };
+  const externalSignal = overrides.signal;
+  const onExternalAbort = () => onSigint();
+  if (externalSignal) {
+    if (externalSignal.aborted) onSigint();
+    else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  process.on('SIGINT', onSigint);
+
+  /** @type {any} */
+  let result;
+  const graceRaw = Number(overrides.cancelGraceMs);
+  const graceMs = Number.isFinite(graceRaw) && graceRaw >= 0 ? graceRaw : 800;
+  /** @type {any} */
+  const cancelledResult = { ok: false, outcome: 'cancelled', error: '已取消（Ctrl+C）', text: '', thinking: '', title: '', searches: [], citations: [], fetches: [], usage: null, stopReason: '' };
+  /** @type {ReturnType<typeof setTimeout>|null} */
+  let cancelTimer = null;
+  try {
+    const chatPromise = Promise.resolve().then(() =>
+      (overrides.streamAppChat || streamAppChat)({
+        baseUrl,
+        apiKey,
+        model,
+        messages,
+        thinking,
+        search,
+        readUrl,
+        safetyLevel: appCfg.safetyLevel,
+        title: appCfg.title,
+        hasFiles: attachments.length > 0,
+        onDelta,
+        signal: ac.signal,
+      }),
+    );
+    // 取消后最多等 graceMs 让传输层落地（真 fetch abort 通常毫秒级）；超时直接按取消收尾，保证 <1s。
+    const cancelFallback = new Promise((resolve) => {
+      const settle = () => {
+        // 不能 unref：传输层若忽略 abort 且无其它 handle，未 ref 的定时器会让事件循环提前退出。
+        cancelTimer = setTimeout(() => resolve(cancelledResult), graceMs);
+      };
+      if (ac.signal.aborted) settle();
+      else ac.signal.addEventListener('abort', settle, { once: true });
+    });
+    result = await Promise.race([chatPromise, cancelFallback]);
+  } catch (err) {
+    process.removeListener('SIGINT', onSigint);
+    externalSignal?.removeEventListener?.('abort', onExternalAbort);
+    if (cancelled) {
+      buffer.reset();
+      reportStage('cancelled');
+      if (parsed.json) out.print(JSON.stringify({ ok: false, outcome: 'cancelled', error: '已取消（Ctrl+C）' }, null, 2));
+      else out.print(style('已取消：请求已中止，未输出未经安全复审的正文。', C.yellow));
+      process.exitCode = 130;
+      return true;
+    }
+    emitBuffered();
+    if (parsed.json) out.print(JSON.stringify({ ok: false, error: `应用接口调用失败：${describeError(err)}` }, null, 2));
+    else fail(out, `应用接口调用失败：${describeError(err)}`);
+    return true;
+  } finally {
+    process.removeListener('SIGINT', onSigint);
+    externalSignal?.removeEventListener?.('abort', onExternalAbort);
+    if (cancelTimer) {
+      clearTimeout(cancelTimer);
+      cancelTimer = null;
+    }
+  }
+  if (deltaPrinter) deltaPrinter.flush();
+
+  // —— 取消终态：绝不输出未通过安全复审的缓冲正文；非零退出（130）——
+  if (cancelled || result?.outcome === 'cancelled') {
+    const cancelRes = result || cancelledResult;
+    // 上游可能已计费：有 usage 就照常入账（缺 usage 则 usageUnknown，未知 ≠ 0）。
+    recordCostUsage(cancelRes?.usage, requestStartAt, chatCostExtra(cancelRes));
+    buffer.reset();
+    reportStage('cancelled');
+    if (parsed.json) out.print(JSON.stringify({ ok: false, outcome: 'cancelled', error: '已取消（Ctrl+C）' }, null, 2));
+    else out.print(style('已取消：请求已中止，未输出未经安全复审的正文。', C.yellow));
+    process.exitCode = 130;
+    return true;
+  }
+  // 生成已结束：若流内没有 stop 事件，这里补一次「安全复审中」阶段。
+  reportStage('reviewing');
+  // 用量入账（成功/拒答/流内失败都记：上游可能已经计费；记账失败只 warn）。
+  // v0.13.0（H-03）：带 tool 计数/文件页数 → perf.costBreakdown（token + 工具成本明细）。
+  recordCostUsage(result?.usage, requestStartAt, chatCostExtra(result));
+  // 审计 M-9：--json 不能打印提示行（会破坏机器可读），回落信息作为字段返回（只在真回落时出现，
+  // 未回落时 JSON 形状与旧版完全一致）。
+  const fallbackJson = modelInfo.fellBack ? { model, fellBackFrom: modelInfo.configured } : {};
+
+  // —— 拒答（T02）：撤回已流出的正文，只打印固定安全拒答文案，退出码非零 ——
+  const refused = result?.outcome === 'refused' || result?.stopReason === 'refusal' || result?.refused === true;
+  if (refused) {
+    buffer.reset(); // 被撤下的正文/思考不得出现在终端
+    reportStage('refused');
+    if (parsed.json) {
+      // 机器可读终态：含 outcome:'refused'，**不含**被拒答的 text/thinking。
+      out.print(
+        JSON.stringify(
+          {
+            ok: false,
+            outcome: 'refused',
+            error: String(result?.error || APP_REFUSAL_MESSAGE),
+            stopReason: 'refusal',
+            ...fallbackJson,
+            usage: result?.usage ?? null,
+          },
+          null,
+          2,
+        ),
+      );
+    } else {
+      out.print(APP_REFUSAL_MESSAGE);
+    }
+    process.exitCode = 1;
+    return true;
+  }
+
+  // 非拒答：一次性写出缓冲内容（含半截正文），再走既有成功/失败输出。
+  const emitted = emitBuffered();
+  const outputOpen = emitted.text.length > 0 && !emitted.text.endsWith('\n');
+  const truncatedJson = emitted.truncatedByBuffer ? { truncatedByBuffer: true, omittedBytes: emitted.omittedBytes } : {};
+
+  const ok = result?.ok === true;
+  const shaped = formatAppResult(result || {});
+  if (parsed.json) {
+    if (ok) {
+      out.print(JSON.stringify({ ...shaped.json, ...fallbackJson, ...truncatedJson }, null, 2));
+    } else {
+      out.print(
+        JSON.stringify(
+          {
+            ok: false,
+            error: String(result?.error || '应用接口失败'),
+            text: shaped.json.text,
+            thinking: shaped.json.thinking,
+            title: shaped.json.title,
+            stopReason: shaped.json.stopReason,
+            // 传输层的机器可读终态（T01：truncated/failed）；旧实现没有该字段时不硬塞。
+            ...(result?.outcome ? { outcome: String(result.outcome) } : {}),
+            ...fallbackJson,
+            ...truncatedJson,
+          },
+          null,
+          2
+        )
+      );
+    }
+  } else {
+    if (outputOpen) out.write('\n');
+    for (const line of shaped.lines) out.print(line);
+  }
+
+  // 流内 error / 上游拒绝：已产出的正文与思考已经打出来了（半截回答要让用户看见），
+  // 这里只补充原因并按非零退出；绝不能因为「有部分正文」就当成功。
+  if (!ok) {
+    reportStage('failed');
+    if (parsed.json) {
+      // --json 已输出纯 JSON（含 ok:false/error/outcome）；绝不再追加 `[错误]` 行污染契约。
+      process.exitCode = 1;
+    } else {
+      fail(out, `应用接口失败：${String(result?.error || '未知错误')}`);
+    }
+    return true;
+  }
+
+  // —— 可选：聊天后把正文合成 PCM（--voice 但没给 --tts 时） ——
+  if (parsed.voice) {
+    const spoke = await speakToFile(shaped.json.text);
+    if (!spoke) {
+      reportStage('failed');
+      return true;
+    }
+  }
+  reportStage('done');
+  process.exitCode = 0;
+  return true;
 }
 
 /**
@@ -702,11 +1107,13 @@ export async function handleApp(cmd, args, overrides = {}) {
    * 「今日 N 次用量未知」），金额记 null——「未知 ≠ 0」，绝不假装没花钱。
    * @param {any} usage
    * @param {number} requestStartAt
+   * @param {{model?: string, serverToolUse?: {searchRequests?: any, fetchRequests?: any}|null, filePages?: number|null, asrSeconds?: number|null, ttsBilledChars?: number|null, tokenUsageApplicable?: boolean, date?: Date, prices?: any}|null} [extra] 成本 breakdown 额外输入（v0.13.0 H-03）
    */
-  const recordCostUsage = (usage, requestStartAt) => {
+  const recordCostUsage = (usage, requestStartAt, extra = null) => {
     // v0.12.6（MDH-M-003）：与 Web 共用 appUsageRecord——缺 usage / 空对象 / 部分字段统一
     // usageUnknown:true（金额未知，不是 0）；完整 usage 仍按原口径计价。
-    const rec = appUsageRecord(usage, requestStartAt);
+    // v0.13.0（H-03）：extra 传入 → 同时产出 perf.costBreakdown（token + 工具成本明细）。
+    const rec = appUsageRecord(usage, requestStartAt, extra);
     try {
       const written = recordUsageFn(model, rec.usage, rec.perf);
       if (written && written.ok === false) {
@@ -730,6 +1137,7 @@ export async function handleApp(cmd, args, overrides = {}) {
       return null;
     }
     const target = parsed.out || './out.pcm';
+    const ttsStartedAt = Date.now();
     /** @type {any} */
     let r;
     try {
@@ -747,6 +1155,15 @@ export async function handleApp(cmd, args, overrides = {}) {
       fail(out, `语音合成失败：${r?.error || '未返回音频数据'}`);
       return null;
     }
+    // v0.13.0（H-03）：TTS 按计费字符收费（汉字 2、其它 1）——此前写了 PCM 却**没有任何费用记录**。
+    // 优先用 deepseek-app 返回的 billedChars；注入的假实现没给就按同一 ttsBilledChars() 现算。
+    const ttsBilled = Number.isFinite(Number(r.billedChars)) ? Number(r.billedChars) : ttsBilledChars(text);
+    recordCostUsage(null, ttsStartedAt, {
+      model,
+      ttsBilledChars: ttsBilled,
+      tokenUsageApplicable: false,
+      filePages: 0,
+    });
     try {
       writeFile(target, r.pcm);
     } catch (err) {
@@ -814,7 +1231,16 @@ export async function handleApp(cmd, args, overrides = {}) {
       fail(out, `语音转写失败：${describeError(err)}`);
       return true;
     }
-    recordCostUsage(r?.usage, startedAt);
+    // v0.13.0（H-03）：ASR 按秒计费（不足 1 秒进 1）；保留官方 duration_ms 并接进 breakdown。
+    // 没有 token 用量是 ASR 的常态（不是「用量未知」）；duration_ms 缺失时才标 unknown。
+    const asrDurationRaw = Number(r?.durationMs ?? r?.duration_ms);
+    const asrSeconds = Number.isFinite(asrDurationRaw) && asrDurationRaw >= 0 ? Math.ceil(asrDurationRaw / 1000) : null;
+    recordCostUsage(r?.usage, startedAt, {
+      model,
+      asrSeconds,
+      tokenUsageApplicable: false,
+      filePages: 0,
+    });
     if (!r?.ok) {
       fail(out, `语音转写失败：${r?.error || '未知错误'}`);
       return true;
@@ -934,119 +1360,11 @@ export async function handleApp(cmd, args, overrides = {}) {
   const thinking = parsed.think || appCfg.thinking;
   const readUrl = parsed.readUrl && appCfg.readUrl;
 
-  // v0.8.2（T02）：流式输出先进**本地缓冲**——拒答到达时必须整体撤回，不能已经打到 stdout。
-  // 正常/失败路径在流结束后一次性写出（原有「半截正文也照常显示」语义不变）。
-  let buffered = '';
-  /** @param {string} text */
-  const bufferWrite = (text) => {
-    if (text) buffered += text;
-  };
-  const onDelta = parsed.json ? undefined : createDeltaPrinter(bufferWrite);
-  const requestStartAt = Date.now();
-
-  /** @type {any} */
-  let result;
-  try {
-    result = await (overrides.streamAppChat || streamAppChat)({
-      baseUrl,
-      apiKey,
-      model,
-      messages,
-      thinking,
-      search,
-      readUrl,
-      safetyLevel: appCfg.safetyLevel,
-      title: appCfg.title,
-      hasFiles: attachments.length > 0,
-      onDelta,
-    });
-  } catch (err) {
-    if (buffered) out.write(buffered);
-    fail(out, `应用接口调用失败：${describeError(err)}`);
-    return true;
-  }
-  if (onDelta) onDelta.flush();
-  // 用量入账（成功/拒答/流内失败都记：上游可能已经计费；记账失败只 warn）。
-  recordCostUsage(result?.usage, requestStartAt);
-  // 审计 M-9：--json 不能打印提示行（会破坏机器可读），回落信息作为字段返回（只在真回落时出现，
-  // 未回落时 JSON 形状与旧版完全一致）。
-  const fallbackJson = modelInfo.fellBack ? { model, fellBackFrom: modelInfo.configured } : {};
-
-  // —— 拒答（T02）：撤回已流出的正文，只打印固定安全拒答文案，退出码非零 ——
-  const refused = result?.outcome === 'refused' || result?.stopReason === 'refusal' || result?.refused === true;
-  if (refused) {
-    buffered = ''; // 被撤下的正文/思考不得出现在终端
-    if (parsed.json) {
-      // 机器可读终态：含 outcome:'refused'，**不含**被拒答的 text/thinking。
-      out.print(
-        JSON.stringify(
-          {
-            ok: false,
-            outcome: 'refused',
-            error: String(result?.error || APP_REFUSAL_MESSAGE),
-            stopReason: 'refusal',
-            ...fallbackJson,
-            usage: result?.usage ?? null,
-          },
-          null,
-          2,
-        ),
-      );
-    } else {
-      out.print(APP_REFUSAL_MESSAGE);
-    }
-    process.exitCode = 1;
-    return true;
-  }
-
-  // 非拒答：一次性写出缓冲内容（含半截正文），再走既有成功/失败输出。
-  const outputOpen = buffered.length > 0 && !buffered.endsWith('\n');
-  if (buffered) out.write(buffered);
-  buffered = '';
-
-  const ok = result?.ok === true;
-  const shaped = formatAppResult(result || {});
-  if (parsed.json) {
-    if (ok) {
-      out.print(JSON.stringify({ ...shaped.json, ...fallbackJson }, null, 2));
-    } else {
-      out.print(
-        JSON.stringify(
-          {
-            ok: false,
-            error: String(result?.error || '应用接口失败'),
-            text: shaped.json.text,
-            thinking: shaped.json.thinking,
-            title: shaped.json.title,
-            stopReason: shaped.json.stopReason,
-            // 传输层的机器可读终态（T01：truncated/failed）；旧实现没有该字段时不硬塞。
-            ...(result?.outcome ? { outcome: String(result.outcome) } : {}),
-            ...fallbackJson,
-          },
-          null,
-          2
-        )
-      );
-    }
-  } else {
-    if (outputOpen) out.write('\n');
-    for (const line of shaped.lines) out.print(line);
-  }
-
-  // 流内 error / 上游拒绝：已产出的正文与思考已经实时打出来了（半截回答要让用户看见），
-  // 这里只补充原因并按非零退出；绝不能因为「有部分正文」就当成功。
-  if (!ok) {
-    fail(out, `应用接口失败：${String(result?.error || '未知错误')}`);
-    return true;
-  }
-
-  // —— 可选：聊天后把正文合成 PCM（--voice 但没给 --tts 时） ——
-  if (parsed.voice) {
-    const spoke = await speakToFile(shaped.json.text);
-    if (!spoke) return true;
-  }
-  process.exitCode = 0;
-  return true;
+  // —— 模式 ③ 的流式执行/输出（v0.13.0 抽成独立函数，H-03 成本 breakdown + MDH-M-004 缓冲/阶段/取消）——
+  return await runAppChatStream({
+    parsed, out, overrides, model, modelInfo, appCfg, baseUrl, apiKey, messages, thinking, search, readUrl,
+    attachments, measuredFiles, recordCostUsage, speakToFile,
+  });
   } finally {
     await cleanupFiles();
   }

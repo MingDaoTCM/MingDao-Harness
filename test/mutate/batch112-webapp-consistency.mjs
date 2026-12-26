@@ -159,8 +159,8 @@ M.mutate({
 M.mutate({
   name: '⑮ Web 再次跳过 usageUnknown（空/部分 usage 零落账原缺陷）',
   file: 'src/web/app-mode-run.js',
-  from: '      const rec = appUsageRecord(usage, requestStartAt);\n      try {',
-  to: '      const rec = appUsageRecord(usage, requestStartAt);\n      if (rec.usageUnknown) return; // 变异：未知用量不落账\n      try {',
+  from: '      lastCostBreakdown = rec.costBreakdown || null;\n      try {',
+  to: '      if (rec.usageUnknown) return; // 变异：未知用量不落账\n      lastCostBreakdown = rec.costBreakdown || null;\n      try {',
   expect: ['空 usage 也必须有账本记录'],
   run: USAGE,
 });
@@ -186,8 +186,8 @@ M.mutate({
 M.mutate({
   name: '⑱ CLI 再次跳过 unknown 用量（跨端语义不一致）',
   file: 'src/commands/app.js',
-  from: '    const rec = appUsageRecord(usage, requestStartAt);\n    try {',
-  to: '    const rec = appUsageRecord(usage, requestStartAt);\n    if (rec.usageUnknown) return; // 变异：CLI 不记未知\n    try {',
+  from: '    const rec = appUsageRecord(usage, requestStartAt, extra);\n    try {',
+  to: '    const rec = appUsageRecord(usage, requestStartAt, extra);\n    if (rec.usageUnknown) return; // 变异：CLI 不记未知\n    try {',
   expect: ['CLI 每次成功调用必须写 1 条账本'],
   run: USAGE,
 });

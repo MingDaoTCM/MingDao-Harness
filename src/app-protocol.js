@@ -11,7 +11,10 @@
 //     8000/16000/22050/24000/32000/44100/48000 Hz，声道只允许 1 或 2；
 //   · TTS：最多 10000 **计费字符**（汉字 2、其它 1，按 Unicode 码点）、请求体最大 64 KiB。
 //
-// 零运行时依赖；本模块不读文件、不发网络。
+// 零第三方运行时依赖；本模块不发网络。（v0.13.0 起 import pricing.js 以产出成本 breakdown，
+// 那是纯计算模块——价格覆盖的配置读取在 pricing.js 内部完成。）
+
+import { buildAppCostBreakdown } from './pricing.js';
 
 /**
  * 安全拒答的**固定文案**（CLI / Web / 前端三处共用同一份，不夹带任何被撤下的正文）。
@@ -413,6 +416,51 @@ export function appUsageComplete(usage) {
 }
 
 /**
+ * 从 streamAppChat 的聚合结果里数出「服务端工具调用次数」（v0.13.0 H-03，事件侧兜底）。
+ *
+ * 首选协议 `usage.server_tool_use`（更准：含失败尝试）；该字段缺席/缺字段时用这里的计数兜底：
+ * 一次 `server_tool_use` 块 = 一次调用；`action` 为 `search` = 搜索，`open_page`/`read_link`/
+ * `find_in_page` = 抓取。老调用方/夹具可能只有 `searches`/`fetches` 数组 → 按其长度兜底。
+ * @param {any} result streamAppChat 的聚合结果
+ * @returns {{searchRequests: number, fetchRequests: number}}
+ */
+export function appServerToolUseCounts(result) {
+  const r = result && typeof result === 'object' ? result : {};
+  let searchRequests = 0;
+  let fetchRequests = 0;
+  const rawBlocks = Array.isArray(r.rawBlocks) ? r.rawBlocks : [];
+  const rawUses = rawBlocks.filter((/** @type {any} */ b) => b && b.type === 'server_tool_use');
+  if (rawUses.length) {
+    for (const b of rawUses) {
+      const action = String(b?.input?.action || '');
+      const name = String(b?.name || '');
+      const kind = String(b?.kind || '');
+      if (action === 'search' || (action === '' && (name === 'web_search' || name === 'deepseek_web_search' || kind === 'search' || kind === 'deep_search' || kind === 'image_search' || kind === 'deep_image_search'))) {
+        searchRequests += 1;
+      } else if (action === 'open_page' || action === 'read_link' || action === 'find_in_page' || name === 'web_fetch' || name === 'deepseek_read_url') {
+        fetchRequests += 1;
+      }
+    }
+    return { searchRequests, fetchRequests };
+  }
+  const blocks = Array.isArray(r.blocks) ? r.blocks : [];
+  const toolUses = blocks.filter((/** @type {any} */ b) => b && b.type === 'tool_use');
+  if (toolUses.length) {
+    for (const b of toolUses) {
+      const action = String(b?.action || '');
+      if (action === 'search') searchRequests += 1;
+      else if (action === 'open_page' || action === 'read_link' || action === 'find_in_page') fetchRequests += 1;
+    }
+    return { searchRequests, fetchRequests };
+  }
+  // 兜底：searches 每条 = 一次搜索 server_tool_use；fetches 只在拿到结果块时才有（可能少计）。
+  return {
+    searchRequests: Array.isArray(r.searches) ? r.searches.length : 0,
+    fetchRequests: Array.isArray(r.fetches) ? r.fetches.length : 0,
+  };
+}
+
+/**
  * 组装一次应用调用要写进 cache-stats 的入参（纯函数，Web / CLI 共用同一口径）。
  *
  * 审计 MDH-M-003：Web 此前在 `appUsageToCost()` 返回 null 时直接 return → 缺 usage 的调用
@@ -420,17 +468,47 @@ export function appUsageComplete(usage) {
  * 仍按可计价金额落账。现在两端都调用本函数：不完整 → `usageUnknown: true`（金额未知），
  * 已拿到的 token 仍原样保留；完整 → 与旧口径相同（正常金额与 token 统计不回归）。
  *
+ * v0.13.0（H-03）：第三个参数 `extra` 存在时，附带 `perf.costBreakdown`（token + 搜索/抓取/
+ * 文件/ASR/TTS 成本明细，见 pricing.js#buildAppCostBreakdown）；不传时行为/返回形状**与旧版完全一致**。
+ * `extra.tokenUsageApplicable === false` 用于 ASR/TTS（没有 token 用量，不是用量未知）。
+ *
  * @param {any} usage 应用接口原始 usage
  * @param {number} [requestStartAt] 请求发起时刻（峰谷价锚点）
- * @returns {{usage: {prompt_tokens?: number, completion_tokens?: number, prompt_cache_hit_tokens?: number, prompt_cache_miss_tokens?: number}, perf: {requestStartAt?: number, usageUnknown?: true}, usageUnknown: boolean}}
+ * @param {{model?: string, serverToolUse?: {searchRequests?: any, fetchRequests?: any}|null, filePages?: number|null, asrSeconds?: number|null, ttsBilledChars?: number|null, tokenUsageApplicable?: boolean, date?: Date, prices?: any}|null} [extra] 成本 breakdown 的额外输入（可选）
+ * @returns {{usage: {prompt_tokens?: number, completion_tokens?: number, prompt_cache_hit_tokens?: number, prompt_cache_miss_tokens?: number}, perf: {requestStartAt?: number, usageUnknown?: true, costBreakdown?: any}, usageUnknown: boolean, costBreakdown?: any, costComplete?: boolean}}
  */
-export function appUsageRecord(usage, requestStartAt) {
+export function appUsageRecord(usage, requestStartAt, extra = null) {
   const normalized = appUsageToCost(usage);
   const complete = appUsageComplete(usage);
-  /** @type {{requestStartAt?: number, usageUnknown?: true}} */
+  /** @type {{requestStartAt?: number, usageUnknown?: true, costBreakdown?: any}} */
   const perf = {};
   if (Number(requestStartAt) > 0) perf.requestStartAt = Number(requestStartAt);
   if (!complete) perf.usageUnknown = true;
   // 归一失败记空用量（{}）而非假造 0 token：cachestats 在 usageUnknown 下把金额记 null（未知 ≠ 0）。
-  return { usage: normalized || {}, perf, usageUnknown: !complete };
+  /** @type {{usage: {prompt_tokens?: number, completion_tokens?: number, prompt_cache_hit_tokens?: number, prompt_cache_miss_tokens?: number}, perf: {requestStartAt?: number, usageUnknown?: true, costBreakdown?: any}, usageUnknown: boolean, costBreakdown?: any, costComplete?: boolean}} */
+  const rec = { usage: normalized || {}, perf, usageUnknown: !complete };
+  if (extra && typeof extra === 'object') {
+    const tokenApplicable = extra.tokenUsageApplicable !== false;
+    const breakdown = buildAppCostBreakdown({
+      model: extra.model,
+      usage,
+      serverToolUse: extra.serverToolUse,
+      filePages: extra.filePages,
+      asrSeconds: extra.asrSeconds,
+      ttsBilledChars: extra.ttsBilledChars,
+      tokenUsageApplicable: tokenApplicable,
+      date: extra.date,
+      prices: extra.prices,
+    });
+    perf.costBreakdown = breakdown;
+    // 非 token 调用（ASR/TTS）没有 token 用量可缺；「是否用量未知」改由 breakdown 的用量侧判定。
+    if (!tokenApplicable) {
+      if (breakdown.usageUnknown) perf.usageUnknown = true;
+      else delete perf.usageUnknown;
+    }
+    rec.costBreakdown = breakdown;
+    rec.costComplete = breakdown.complete === true;
+  }
+  rec.usageUnknown = perf.usageUnknown === true;
+  return rec;
 }

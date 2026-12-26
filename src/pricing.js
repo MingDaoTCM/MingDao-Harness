@@ -379,3 +379,244 @@ export function estimateCostLabel(modelName, promptTokens, completionTokens, usa
     cache && cache.hit + cache.miss > 0 ? ` · 缓存命中 ${(cache.rate * 100).toFixed(0)}%` : ' · 未计缓存折扣';
   return ` ≈¥${yuan}（${isPeakHour() ? '高峰' : '闲时'}${hitPart}）${pricingDataStale() ? ' · ⚠ 价格表过期，运行 mingdao update --pricing 刷新' : ''}`;
 }
+
+// ============================================================================
+// v0.13.0（H-03）：应用全家桶成本 Breakdown —— 非 token 工具成本（搜索/抓取/文件/ASR/TTS）
+// ============================================================================
+//
+// 审计 H-03：estimateCost 只算 token；`server_tool_use` 次数、Files 按页、ASR 时长、TTS 字符
+// 都没计，费用护栏与 /cost 失真。这里把**非 token 用量**也纳入一份可审计的 breakdown：
+//   · 用量（次数/页数/秒数/计费字符）来自协议（usage.server_tool_use / ASR duration_ms / TTS billedChars）；
+//   · 单价外置在 TOOL_PRICES（带日期 + 来源）；**官方文档日 2026-12-16 / 未核实**；
+//   · 拿不到用量、或没有单价 → 对应金额 null（未知），`complete:false`、`total:null`；
+//     绝不把未知显示成近似 ¥0。"0 次" 是已知的 0 元，与 "未知" 严格区分。
+//   · 与既有 `estimateCost` / cache-stats 的 token 口径完全兼容：token 金额仍走 estimateCost。
+
+/** 官方价格页快照日期（按 v0.13.0 计划口径；实际访问 2026-12-26）。价格未核实。 */
+export const APP_TOOL_PRICE_AS_OF = '2026-12-16';
+/** 官方价格文档链接（2026-12-26 访问）。 */
+export const APP_TOOL_PRICE_SOURCE = 'https://api-docs.deepseek.com/zh-cn/quick_start/pricing/';
+
+/**
+ * 应用全家桶「非 token」工具单价表 —— **官方文档日 2026-12-16 / 未核实**。
+ *
+ * 单位统一为「元 / 下表单位」：`*Per1k` = 元 / 1000 次（搜索/抓取）或 1000 页（文件）或
+ * 1000 计费字符（TTS）；`asrPerSecond` = 元 / 秒。**刊例价（未计限时折扣）**，保守上界。
+ *
+ * 官方文档（2026-12-26 访问，价格页 2026-12-14 更新）：
+ *   · 服务端搜索/抓取（Messages 联网工具，即 `usage.server_tool_use` 所计）：
+ *     自北京时间 **2026-11-18 12:00** 起**不再按次计费**——结果拼进上下文，按模型 token 计费。
+ *     所以 `webSearchPer1k = webFetchPer1k = 0`；**不是**漏计。
+ *   · 独立 Search / Fetch API 才按次：¥5 / 1000 次成功请求（本模块的 app 路径不走那两个接口）。
+ *   · 文件解析 / OCR：¥1.5 / 1000 页（`user_data` 原文件不计费；页数 API 不返回 → 只能标未知）。
+ *   · TTS：¥3 / 10,000 计费字符（汉字 2、其它 1）→ ¥0.3 / 1000 计费字符；限时 5 折 ¥1.5/万。
+ *   · ASR：¥0.78 / 小时（刊例价；限时 5 折 ¥0.39/小时），按秒、不足 1 秒进 1。
+ *
+ * 价格会变、且未与真实账单核对 → 所有 breakdown 带 `pricesVerified:false` / `pricedAt` / `source`；
+ * 调用方/UI 不得把它当作已核实金额。要改价请改这里（不是散落在 UI）。
+ *
+ * @type {Readonly<{asOf: string, currency: string, verified: boolean, source: string, webSearchPer1k: number|null, webFetchPer1k: number|null, filePagePer1k: number|null, asrPerSecond: number|null, ttsPer1kBilledChar: number|null}>}
+ */
+export const TOOL_PRICES = Object.freeze({
+  asOf: APP_TOOL_PRICE_AS_OF,
+  currency: 'CNY',
+  verified: false,
+  source: APP_TOOL_PRICE_SOURCE,
+  // 2026-11-18 起模型内服务端搜索/抓取不再按次计费（仅 token）；独立 API 才是 ¥5/千次。
+  webSearchPer1k: 0,
+  webFetchPer1k: 0,
+  // 文件解析 / OCR：¥1.5 / 1000 页。
+  filePagePer1k: 1.5,
+  // ASR：¥0.78 / 小时，按秒（不足 1 秒进 1）。
+  asrPerSecond: 0.78 / 3600,
+  // TTS：¥3 / 10,000 计费字符 → ¥0.3 / 1000 计费字符。
+  ttsPer1kBilledChar: 3 / 10000 * 1000,
+});
+
+/**
+ * @typedef {Object} AppCostAmounts
+ * @property {number|null} tokens token 金额（元）
+ * @property {number|null} webSearch 服务端搜索金额（元）
+ * @property {number|null} webFetch 服务端抓取金额（元）
+ * @property {number|null} filePages 文件解析/OCR 金额（元）
+ * @property {number|null} asr ASR 金额（元）
+ * @property {number|null} tts TTS 金额（元）
+ */
+
+/**
+ * @typedef {Object} AppCostBreakdown
+ * @property {{applicable: boolean, input: number|null, output: number|null, cacheRead: number|null, cacheWrite: number|null, cost: number|null}} tokens
+ * @property {number|null} webSearchRequests 服务端搜索次数（`usage.server_tool_use.web_search_requests`，含失败尝试）
+ * @property {number|null} webFetchRequests 服务端抓取次数（`usage.server_tool_use.web_fetch_requests`）
+ * @property {number|null} filePages 文件解析/OCR 页数（API 不返回 → 通常为 null）
+ * @property {number|null} asrSeconds ASR 秒数（向上取整；未传/未知 → null）
+ * @property {number|null} ttsBilledChars TTS 计费字符（汉字 2、其它 1）
+ * @property {AppCostAmounts} amounts 逐项金额；null = 未知（无价或缺量），不是 0
+ * @property {number|null} total 全部有价时 = 各项之和；有任何未知 = null
+ * @property {boolean} usageUnknown 是否存在未知用量（token 缺失，或次数/页数/秒数/字符缺失）
+ * @property {boolean} complete 是否全部有价（无 missing）
+ * @property {string[]} missing 未知项（tokens/webSearch/webFetch/filePages/asr/tts）
+ * @property {string} currency 币种（CNY）
+ * @property {string} pricedAt 单价表日期（官方文档日 2026-12-16）
+ * @property {boolean} pricesVerified 单价是否经真实账单核实（当前恒 false）
+ * @property {string} source 单价的官方文档链接
+ */
+
+/**
+ * 把任意值归一成「有限非负数或 null」。
+ * @param {any} value
+ * @returns {number|null}
+ */
+function nonNegativeOrNull(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+/**
+ * 按「元 / 1k 单位」计价；次数为 0 → 0（已知免费），次数未知 → null，缺单价（null）→ null。
+ * @param {number|null} count
+ * @param {any} per1k
+ * @returns {number|null}
+ */
+function pricePer1k(count, per1k) {
+  if (count === null) return null;
+  if (count === 0) return 0;
+  const p = nonNegativeOrNull(per1k);
+  if (p === null) return null;
+  return (count * p) / 1000;
+}
+
+/**
+ * 构造一次应用调用的 **AppCostBreakdown**（v0.13.0 H-03；Web / CLI 共用，纯计算）。
+ *
+ * token 部分复用 `estimateCost`（缓存命中口径与 cachestats 完全一致：prompt = input + cacheRead
+ * + cacheWrite；hit = cacheRead；miss = input + cacheWrite）。非 token 部分按 TOOL_PRICES 定价。
+ * 任何一项「用量未知」或「单价未知」→ 该项金额 null、`complete:false`、`total:null`；
+ * 未知绝不写成 0。
+ *
+ * @param {{
+ *   model?: string|null,
+ *   usage?: any,
+ *   serverToolUse?: {searchRequests?: any, fetchRequests?: any}|null,
+ *   filePages?: number|null,
+ *   asrSeconds?: number|null,
+ *   ttsBilledChars?: number|null,
+ *   tokenUsageApplicable?: boolean,
+ *   date?: Date,
+ *   prices?: any,
+ * }} [input]
+ * @returns {AppCostBreakdown}
+ */
+export function buildAppCostBreakdown(input = {}) {
+  const rawPrices = input.prices && typeof input.prices === 'object' ? input.prices : {};
+  const prices = { ...TOOL_PRICES, ...rawPrices };
+  const tokenApplicable = input.tokenUsageApplicable !== false;
+  const usage = input.usage && typeof input.usage === 'object' ? /** @type {any} */ (input.usage) : null;
+  const u = /** @type {any} */ (usage || {});
+
+  const rawInput = u.input_tokens ?? u.prompt_tokens;
+  const rawOutput = u.output_tokens ?? u.completion_tokens;
+  const inputTokens = nonNegativeOrNull(rawInput);
+  const outputTokens = nonNegativeOrNull(rawOutput);
+  const tokenComplete = !tokenApplicable || (inputTokens !== null && outputTokens !== null && inputTokens + outputTokens > 0);
+  const cacheRead = tokenApplicable ? (usage ? nonNegativeOrNull(u.cache_read_input_tokens) ?? 0 : null) : 0;
+  const cacheWrite = tokenApplicable ? (usage ? nonNegativeOrNull(u.cache_creation_input_tokens) ?? 0 : null) : 0;
+
+  /** @type {{applicable: boolean, input: number|null, output: number|null, cacheRead: number|null, cacheWrite: number|null, cost: number|null}} */
+  let tokens;
+  if (!tokenApplicable) {
+    // ASR / TTS：没有 token 用量（不是「未知」）——0 是已知的 0，不参与 token 计价。
+    tokens = { applicable: false, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
+  } else {
+    let tokenCost = null;
+    if (tokenComplete) {
+      const prompt = /** @type {number} */ (inputTokens) + /** @type {number} */ (cacheRead) + /** @type {number} */ (cacheWrite);
+      const hit = /** @type {number} */ (cacheRead);
+      const miss = /** @type {number} */ (inputTokens) + /** @type {number} */ (cacheWrite);
+      const cache = hit + miss > 0 ? { hit, miss } : null;
+      tokenCost = estimateCost(String(input.model || ''), prompt, /** @type {number} */ (outputTokens), cache, input.date || new Date());
+    }
+    tokens = {
+      applicable: true,
+      input: inputTokens,
+      output: outputTokens,
+      cacheRead,
+      cacheWrite,
+      cost: tokenCost,
+    };
+  }
+
+  // —— 工具计数：协议 usage.server_tool_use 为准；缺失时用事件侧计数兜底 ——
+  const st = usage && u.server_tool_use && typeof u.server_tool_use === 'object' ? u.server_tool_use : null;
+  const eventSearch = nonNegativeOrNull(input.serverToolUse?.searchRequests);
+  const eventFetch = nonNegativeOrNull(input.serverToolUse?.fetchRequests);
+  let webSearchRequests = st ? nonNegativeOrNull(st.web_search_requests) : null;
+  let webFetchRequests = st ? nonNegativeOrNull(st.web_fetch_requests) : null;
+  if (webSearchRequests === null) webSearchRequests = eventSearch;
+  if (webFetchRequests === null) webFetchRequests = eventFetch;
+  // 官方：server_tool_use 仅在任一项 > 0 时出现 → 有 usage 但字段缺席 = 0 次（已知）。
+  // 但 usage 本身缺失（token 未知）且事件侧也没计数 → 次数未知（null），不能假装 0。
+  if (webSearchRequests === null && tokenComplete) webSearchRequests = 0;
+  if (webFetchRequests === null && tokenComplete) webFetchRequests = 0;
+
+  // —— 非 token 用量：未传 = 0（没有该调用）；显式 null/非法 = 未知 ——
+  const filePages = input.filePages === undefined ? 0 : nonNegativeOrNull(input.filePages);
+  const asrSeconds = input.asrSeconds === undefined ? 0 : nonNegativeOrNull(input.asrSeconds);
+  const ttsBilledChars = input.ttsBilledChars === undefined ? 0 : nonNegativeOrNull(input.ttsBilledChars);
+
+  // —— 逐项金额（null = 未知，不是 0）——
+  /** @type {AppCostAmounts} */
+  const amounts = {
+    tokens: tokens.cost,
+    webSearch: pricePer1k(webSearchRequests, prices.webSearchPer1k),
+    webFetch: pricePer1k(webFetchRequests, prices.webFetchPer1k),
+    filePages: pricePer1k(filePages, prices.filePagePer1k),
+    asr: asrSeconds === null ? null : asrSeconds === 0 ? 0 : (() => {
+      const p = nonNegativeOrNull(prices.asrPerSecond);
+      return p === null ? null : asrSeconds * p;
+    })(),
+    tts: ttsBilledChars === null ? null : ttsBilledChars === 0 ? 0 : (() => {
+      const p = nonNegativeOrNull(prices.ttsPer1kBilledChar);
+      return p === null ? null : (ttsBilledChars * p) / 1000;
+    })(),
+  };
+
+  /** @type {string[]} */
+  const missing = [];
+  for (const key of /** @type {(keyof AppCostAmounts)[]} */ (['tokens', 'webSearch', 'webFetch', 'filePages', 'asr', 'tts'])) {
+    if (amounts[key] === null) missing.push(key);
+  }
+  const complete = missing.length === 0;
+  let sum = 0;
+  for (const key of /** @type {(keyof AppCostAmounts)[]} */ (['tokens', 'webSearch', 'webFetch', 'filePages', 'asr', 'tts'])) {
+    const v = amounts[key];
+    if (v !== null) sum += v;
+  }
+  const total = complete ? sum : null;
+  const usageUnknown =
+    (tokenApplicable && !tokenComplete) ||
+    webSearchRequests === null ||
+    webFetchRequests === null ||
+    filePages === null ||
+    asrSeconds === null ||
+    ttsBilledChars === null;
+
+  return {
+    tokens,
+    webSearchRequests,
+    webFetchRequests,
+    filePages,
+    asrSeconds,
+    ttsBilledChars,
+    amounts,
+    total,
+    usageUnknown,
+    complete,
+    missing,
+    currency: String(prices.currency || 'CNY'),
+    pricedAt: String(prices.asOf || APP_TOOL_PRICE_AS_OF),
+    pricesVerified: prices.verified === true,
+    source: String(prices.source || APP_TOOL_PRICE_SOURCE),
+  };
+}

@@ -76,7 +76,8 @@
    「原文件字节合计 32 MiB」做伪协议闸——例如 33 MiB 的 PDF 官方允许、本地也必须放行）。
    MDH 本地只在读取/上传前判：数量 ≤20、富解析单文件 ≤100 MiB、`user_data` 原文件 ≤32 MiB。
 10. **usage 口径**：`message_start.message.usage` 只覆盖第一步推理；最终用量读 `message_delta.usage`
-    （含 `server_tool_use` 的次数统计）。
+    （含 `server_tool_use` 的次数统计：`web_search_requests` / `tool_search` /
+    `web_fetch_requests` / `tool_fetch` / `tool_image_search`；仅任一项 > 0 时出现）。
 11. **`max_tokens` 停止原因**：搜索/读链接后上下文耗尽也会是 `max_tokens`，别一概当成「输出太长」。
 12. **带 web 工具的回复不能续写**（continue → 400），要重发上一轮请求。
 13. **上传文件的生命周期（v0.12.6，审计 H-05）**：官方 Files API 在**不传 `expires_after` 时文件永久保存**。
@@ -147,20 +148,88 @@ mingdao app "问题" --file report.pdf  # 文件输入（自动上传 + 引用 f
 
 ## 6. 费用
 
-官方按「次/页/时长/字符」分别计费，这里不写死价格数字（价格会变，以官方为准）：
+官方按「次/页/时长/字符」分别计费。**价格会变，以官方为准；MDH 的单价表是未核实的快照**：
 
-- 搜索、图片搜索、页面抓取：**按次另计**，而且工具调用次数会出现在 `usage.server_tool_use`。
-- 文件：上传解析成功时**按页**计费；`user_data` 类（纯文本/表格/电子书）上传不收费；对话里只按输入 token。
+- **服务端搜索 / 抓取**：调用模型时由服务端触发（`usage.server_tool_use`）——自北京时间
+  **2026-11-18 12:00** 起**不再按次计费**（工具结果拼进上下文，按模型 token 计费）。
+  `usage.server_tool_use = { web_search_requests, tool_search, web_fetch_requests, tool_fetch,
+  tool_image_search }`（仅任一项 > 0 时返回；`web_search_requests` 是尝试次数、含失败/超限，累计值，
+  流式取最后 `message_delta.usage`）。**独立** Search / Fetch API 才按 ¥5 / 1000 次成功请求计费
+  （本应用的 app 模式不走那两个接口）。
+- 文件：上传解析成功时**按页**计费（¥1.5 / 1000 页）；`user_data` 类（纯文本/表格/电子书）上传
+  不收费；**页数 API 不返回** → `filePages` 只能记 `null`（未完整计价），不猜。
 - 安全复审消耗的 token 计入 output，并在 `usage.output_tokens_details.safety_tokens` 单列；
   输入被拦（400）时输入 token 仍按缓存命中价计费。
-- ASR 按音频时长计费（按秒，不足 1 秒算 1 秒）；TTS 按**计费字符**计费：**汉字 2、其它 1**
-  （按 Unicode 码点；`ttsBilledChars()`），单请求最多 10000 计费字符，请求体 ≤64 KiB。
+- ASR 按音频时长计费：**按秒、不足 1 秒算 1 秒**（响应 `duration_ms` →
+  `asrSeconds=ceil(ms/1000)`；`transcribeAudio()` 返回 `durationMs` / `duration_ms`）。
   ASR 的 WAV 采样率只支持 8000/16000/22050/24000/32000/44100/48000 Hz，声道 1 或 2
   （立体声只识别左声道）；超限由 MDH 本地拒绝、零网络。
+- TTS 按**计费字符**计费：**汉字 2、其它 1**（按 Unicode 码点；`ttsBilledChars()`），单请求最多
+  10000 计费字符，请求体 ≤64 KiB。`synthesizeSpeech()` 返回 `billedChars`。
 
 官方入口：[Web Tools](https://api-docs.deepseek.com/guides/web_tools)、
 [File Parsing](https://api-docs.deepseek.com/guides/document_parsing)、
-[ASR](https://api-docs.deepseek.com/guides/asr)、[TTS](https://api-docs.deepseek.com/guides/tts)。
+[ASR](https://api-docs.deepseek.com/guides/asr)、[TTS](https://api-docs.deepseek.com/guides/tts)、
+[模型 & 价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)。
+
+### 6.1 成本口径：AppCostBreakdown（v0.13.0，审计 H-03）
+
+`src/pricing.js#TOOL_PRICES` 是唯一单价表——**官方文档日 2026-12-16 / 未核实**（文档访问
+2026-12-26；来源 `https://api-docs.deepseek.com/zh-cn/quick_start/pricing/`）：
+
+| 项 | 字段 | 单价 | 备注 |
+| --- | --- | --- | --- |
+| 服务端搜索 | `webSearchPer1k` | 0 元/千次 | 2026-11-18 起仅 token 内计费；独立 Search API 才 ¥5/千次 |
+| 服务端抓取 | `webFetchPer1k` | 0 元/千次 | 同上；独立 Fetch API 才 ¥5/千次 |
+| 文件解析 / OCR | `filePagePer1k` | ¥1.5/千页 | `user_data` 不计；页数 API 不给 → `filePages:null` |
+| ASR | `asrPerSecond` | ¥0.78/小时（刊例；限时 5 折 ¥0.39） | 按秒，不足 1 秒进 1 |
+| TTS | `ttsPer1kBilledChar` | ¥0.3/千计费字符（= ¥3/万；限时 5 折 ¥1.5/万） | 汉字 2、其它 1 |
+
+**全部标 `pricesVerified:false`（文档口径、未核实）**；不是已与真实账单核对的金额。
+`TOOL_PRICES = { asOf:'2026-12-16', verified:false, currency:'CNY', source, webSearchPer1k,
+webFetchPer1k, filePagePer1k, asrPerSecond, ttsPer1kBilledChar }`。
+
+每次应用调用写进 `cache-stats.jsonl` 的记录新增 `entry.costBreakdown`
+（`buildAppCostBreakdown`）：
+
+- `tokens`: `{ applicable, input, output, cacheRead, cacheWrite, cost }`
+- `webSearchRequests` / `webFetchRequests`：来自 `usage.server_tool_use`（缺失时事件侧
+  `serverToolUse` 计数兜底；完整 usage 但 `server_tool_use` 缺席 = 官方语义「0 次」；用量整段
+  缺失且无事件计数 = `null` 未知）
+- `filePages`（`null` = 未知）、`asrSeconds`、`ttsBilledChars`
+- `amounts`: `{ tokens, webSearch, webFetch, filePages, asr, tts }`，每项 `number|null`
+- `total`：**全部有价**时 = 各项之和；任何一项未知 → `null`（**绝不写 0 冒充免费**）
+- `complete` / `missing[]` / `usageUnknown` / `currency:'CNY'` / `pricedAt:'2026-12-16'` /
+  `pricesVerified:false` / `source`
+- `entry.costComplete`：`breakdown.complete === true` 才写 `true`（旧记录/无明细无此字段）
+- `costBreakdown()` 汇总新增 `incompleteCostCount` / `todayIncompleteCostCount`（只加可见计数，
+  **不改金额算法口径**）
+- **`entry.cost` 的既有口径不变**：应用对话仍按 token 价（缓存命中口径同 `estimateCost`）；
+  ASR/TTS 这类「tokens 不适用」（`tokens.applicable:false`）的记录，
+  `entry.cost = breakdown.complete ? breakdown.total : null`。缺 usage 沿用 v0.12.6：
+  `usageUnknown:true` + `cost:null`（未知 ≠ 0）。
+- `appUsageRecord(usage, requestStartAt, extra?)`：Web（`web/app-mode-run.js`）与 CLI
+  （`commands/app.js`）共用；`extra = { model, date, serverToolUse, filePages, asrSeconds,
+  ttsBilledChars, tokenUsageApplicable, prices }`。Web 成功回合的 `done` 帧额外带
+  `costBreakdown` / `costComplete`（本轮明细）。
+
+### 6.2 CLI 长生成：阶段 / 有界缓冲 / 取消（v0.13.0，审计 MDH-M-004）
+
+- **阶段**：`连接中 → 生成中（已收 N 字符 · X.Xs；安全复审完成后显示）→ 安全复审中 → 完成 /
+  失败 / 已拒答 / 已取消`。只在 **TTY 且非 `--json`** 时写 **stderr**；非 TTY / `--json` 完全不发
+  阶段行（stdout 保持纯净、`--json` 可解析）。`生成中` 首帧立即，之后最多 1 秒一行。
+- **有界缓冲**：默认上限 **4 MiB（UTF-8）**（`APP_STREAM_BUFFER_MAX_BYTES`；
+  `MINGDAO_APP_STREAM_BUFFER_BYTES` 或测试注入 `bufferMaxBytes` 可覆盖）。超限丢弃**最早**的
+  已缓冲 delta 并置 `truncatedByBuffer`；最终输出先提示「⚠ 内容过长：前部已省略（N 字节，缓冲
+  上限 M 字节），以下为末尾内容。」再输出保留的尾部。`--json` 不走 delta 缓冲（`text` 来自聚合
+  结果），不受该上限影响。
+- **取消**：`SIGINT`（Ctrl+C）或外部 `AbortSignal` → abort 传给 `streamAppChat` 的 signal、丢弃
+  未通过安全复审的缓冲正文、提示「已取消」、退出码 **130**；最多等 800ms 让传输层落地，保证
+  **<1s 返回**（`overrides.cancelGraceMs` 可调）；`--json` 输出 `{ok:false, outcome:"cancelled"}`
+  （不含正文）；SIGINT 监听器用完即摘。
+- **拒答**：仍整体撤回——即使缓冲已截断也不输出任何被撤正文 / 截断提示，只打固定拒答文案。
+- 已知边界：`--json` 的完整 `text` 由 `streamAppChat` 聚合（无 delta 缓冲）；文件页数 API 不返回
+  → 富解析文件 `filePages:null` → `complete:false`（显示「未完整计价」）；价格未核实。
 
 ## 7. 合规
 
@@ -182,6 +251,11 @@ mingdao app "问题" --file report.pdf  # 文件输入（自动上传 + 引用 f
   变异 `node test/mutate/batch111-app-security-protocol.mjs`（27 条）。改 `app-protocol.js` /
   `commands/app.js` / `web/routes/domains/config.js` 的相应锚点时同步 batch111（以及 batch91 的 user_data 锚点）。
 - 改协议形状（请求字段/块类型）时，`batch90` 的 `from` 锚点要同步更新，否则批次会报「变异点未找到」。
+- v0.13.0 新增：`node test/app-cost-breakdown.js`（H-03：TOOL_PRICES / breakdown / 工具次数 / 文件页 /
+  ASR duration_ms / TTS billedChars / Web+CLI 对拍 / 缓存口径 / 向后兼容，14 项）、
+  `node test/cli-app-buffer.js`（MDH-M-004：有界缓冲 / 阶段 / SIGINT 取消 / 拒答不泄漏，14 项）；
+  变异 `node test/mutate/batch115-cost-cli.mjs`（28 条）。改 `pricing.js` / `app-protocol.js` /
+  `commands/app.js` / `web/app-mode-run.js` / `cachestats.js` 的成本/缓冲锚点时同步更新该批次。
 - 已知未覆盖：ASR 的 `Bearer` 头没有独立断言（改坏不会被现有测试抓到），见 `batch90` 注释。
 - 多轮回放（v0.11.1 已修）：`applyAppEvent` 额外产出 `out.rawBlocks`——`content_block_start` 的
   **原始协议块深拷贝**（`server_tool_use` / `web_*_tool_result` / `thinking` / `text`，含

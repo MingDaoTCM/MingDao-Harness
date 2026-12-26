@@ -75,6 +75,10 @@ function buildCacheStatsLine(/** @type {any} */ entry) {
     // token 数的情况下失败/被取消）。金额按 null 记，但 todayCost 会把条数汇总成可见信号，
     // 免得"没记账"被读成"没花钱"。
     usageUnknown: entry.usageUnknown === true ? true : undefined,
+    // v0.13.0（H-03）：应用全家桶成本明细（token + 搜索/抓取/文件/ASR/TTS；缺量/缺价 = null，
+    // complete:false / total:null）。旧记录没有该字段 → 读取端按「无明细」容忍，不做 0 填充。
+    costBreakdown: entry.costBreakdown && typeof entry.costBreakdown === 'object' ? entry.costBreakdown : undefined,
+    costComplete: entry.costComplete === true ? true : undefined,
     note: entry.note ? String(entry.note).slice(0, 200) : undefined,
   });
 }
@@ -295,6 +299,13 @@ function buildUsageEntry(/** @type {any} */ modelName, /** @type {any} */ usage,
     // 覆盖内置定价 + 外部定价 + config.pricing.overrides 三条来源，不再依赖 modelPreset 单一判断。
     cost = estimateCost(modelName, prompt, completion, null, priceAt);
   }
+  // v0.13.0（H-03）：ASR/TTS 等「tokens 不适用」的调用，整笔成本 = breakdown.total（不完整 → null，
+  // 绝不写 0 假免费）。**应用对话的 token 口径不变**：仍按上面的 estimateCost 结果记账。
+  const costBreakdown = perf?.costBreakdown && typeof perf.costBreakdown === 'object' ? perf.costBreakdown : null;
+  if (costBreakdown && costBreakdown.tokens && costBreakdown.tokens.applicable === false) {
+    cost = costBreakdown.complete === true ? costBreakdown.total : null;
+    saved = null;
+  }
   return {
     model: modelName,
     prompt,
@@ -305,6 +316,9 @@ function buildUsageEntry(/** @type {any} */ modelName, /** @type {any} */ usage,
     saved,
     // v0.6.7（H-4）：显式标记"这次用量未知"，供 todayCost 汇总出可见信号
     ...(usageUnknown ? { usageUnknown: true } : {}),
+    // v0.13.0（H-03）：成本明细（旧调用方不传 → undefined，行为不变）
+    costBreakdown: costBreakdown || undefined,
+    costComplete: costBreakdown ? costBreakdown.complete === true : undefined,
     steps: perf?.steps ?? undefined,
     llmMs: perf?.llmMs ?? undefined,
     toolMs: perf?.toolMs ?? undefined,
@@ -459,6 +473,10 @@ export function costBreakdown() {
   let hit = 0;
   let miss = 0;
   let reasoning = 0;
+  // v0.13.0（H-03）：明显可见的「未完整计价」信号（只加计数，**不改**金额算法口径）。
+  // 旧记录无 costBreakdown → 不计入（不能把旧账当不完整）。
+  let incompleteCostCount = 0;
+  let todayIncompleteCostCount = 0;
   for (const e of entries) {
     totalCost += e.cost || 0;
     totalSaved += e.saved || 0;
@@ -467,6 +485,10 @@ export function costBreakdown() {
     reasoning += e.reasoning || 0;
     if (e.batch) batchCost += e.cost || 0;
     if (e.at >= start) today += e.cost || 0;
+    if (e.costBreakdown && e.costBreakdown.complete === false) {
+      incompleteCostCount += 1;
+      if (e.at >= start) todayIncompleteCostCount += 1;
+    }
     if (e.pack) {
       const pk = byPack.get(e.pack) || { prompt: 0, completion: 0, cost: 0, calls: 0 };
       pk.prompt += e.prompt || 0;
@@ -510,6 +532,9 @@ export function costBreakdown() {
     miss,
     rate: hit + miss > 0 ? hit / (hit + miss) : null,
     reasoning,
+    // v0.13.0（H-03）：成本明细含「有用量但未完整计价」的记录数（金额仍只累计已记录费用）
+    incompleteCostCount,
+    todayIncompleteCostCount,
     byModel: [...byModel.entries()].map(([model, m]) => ({ model, ...m })).sort((a, b) => b.cost - a.cost),
     byTool: [...byTool.entries()].map(([tool, t]) => ({ tool, ...t })).sort((a, b) => b.ms - a.ms),
     byDay: days,

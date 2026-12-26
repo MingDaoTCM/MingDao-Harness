@@ -985,7 +985,7 @@ export async function deleteAppFile({
 /**
  * 语音识别（ASR）：上传 WAV/Ogg Opus，返回全文。
  * @param {{baseUrl: string, apiKey?: string, audio: Uint8Array|ArrayBuffer, filename?: string, mime?: string, signal?: AbortSignal, fetchImpl?: typeof fetch, timeoutMs?: number}} p
- * @returns {Promise<{ok: boolean, error?: string, text?: string, status?: number}>}
+ * @returns {Promise<{ok: boolean, error?: string, text?: string, status?: number, durationMs?: number|null, duration_ms?: number|null}>}
  */
 export async function transcribeAudio({ baseUrl, apiKey, audio, filename = 'recording.wav', mime = 'audio/wav', signal, fetchImpl = globalThis.fetch, timeoutMs = 180000 } = /** @type {any} */ ({})) {
   const root = apiRoot(baseUrl);
@@ -1006,7 +1006,10 @@ export async function transcribeAudio({ baseUrl, apiKey, audio, filename = 'reco
     let json = null;
     try { json = JSON.parse(raw); } catch { json = null; }
     if (typeof json?.text !== 'string') return { ok: false, status: res.status, error: 'ASR 返回格式不符合预期' };
-    return { ok: true, status: res.status, text: json.text };
+    // v0.13.0（H-03）：保留官方 `duration_ms`（ASR 按音频时长计费；此前只返回 text，丢了时长）。
+    const durationRaw = Number(json?.duration_ms);
+    const durationMs = Number.isFinite(durationRaw) && durationRaw >= 0 ? durationRaw : null;
+    return { ok: true, status: res.status, text: json.text, durationMs, duration_ms: durationMs };
   } catch (err) {
     return { ok: false, error: String(/** @type {any} */ (err)?.message || err) };
   } finally {
@@ -1018,7 +1021,7 @@ export async function transcribeAudio({ baseUrl, apiKey, audio, filename = 'reco
 /**
  * 语音合成（TTS）：返回裸 PCM 字节（24kHz 单声道 16-bit 小端）。
  * @param {{baseUrl: string, apiKey?: string, text: string, voice?: 'stella'|'tide', format?: 'pcm', filterMarkdown?: boolean, signal?: AbortSignal, fetchImpl?: typeof fetch, timeoutMs?: number}} p
- * @returns {Promise<{ok: boolean, error?: string, pcm?: Uint8Array, status?: number}>}
+ * @returns {Promise<{ok: boolean, error?: string, pcm?: Uint8Array, status?: number, billedChars?: number|null}>}
  */
 export async function synthesizeSpeech({ baseUrl, apiKey, text, voice = 'stella', format = 'pcm', filterMarkdown = true, signal, fetchImpl = globalThis.fetch, timeoutMs = 180000 } = /** @type {any} */ ({})) {
   const root = apiRoot(baseUrl);
@@ -1043,7 +1046,17 @@ export async function synthesizeSpeech({ baseUrl, apiKey, text, voice = 'stella'
       return { ok: false, status: res.status, error: appErrorMessage(raw) || `HTTP ${res.status}` };
     }
     const buf = await res.arrayBuffer();
-    return { ok: true, status: res.status, pcm: new Uint8Array(buf) };
+    // v0.13.0（H-03）：返回本次 TTS 的**计费字符**（汉字 2、其它 1，按 Unicode 码点）——TTS 按字符
+    // 计费，此前只返回 PCM，账本无任何记录。动态 import app-protocol：deepseek-app ← config ←
+    // pricing ← app-protocol 有静态环，调用期再加载可避开模块求值期的 TDZ。
+    let billedChars = null;
+    try {
+      const protocol = await import('./app-protocol.js');
+      billedChars = protocol.ttsBilledChars(text);
+    } catch {
+      billedChars = null; // 计费字符算不出 → 账本标未知（null），绝不写 0
+    }
+    return { ok: true, status: res.status, pcm: new Uint8Array(buf), billedChars };
   } catch (err) {
     return { ok: false, error: String(/** @type {any} */ (err)?.message || err) };
   } finally {
