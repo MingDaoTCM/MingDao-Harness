@@ -1,0 +1,87 @@
+# 视觉门禁（v0.13.0 U5 / 报告1 §6.4 / 报告3 §7.6 / M-09 / M-17）
+#
+# 为什么单独一个 workflow，而不是塞进 ci.yml：
+#   · ci.yml 已有 5 条腿（每条 40+ 分钟，含变异全量）；视觉门禁需要 Electron 45.8.2 与 Xvfb，
+#     装法与主腿不同（主腿只 `npm ci` 根包，装不到 desktop 的 Electron）。
+#   · 独立 job 可以单独重跑/设超时，红/绿不影响主五腿的语义，也不拖慢它们。
+#
+# 它做什么：`node scripts/ui-visual-check.mjs` 用真实 Electron 渲染真实 `src/cli.js web`，
+# 跑 4 组合（1440×900 暗/亮、1000×800 暗、390×844 暗@2x 移动）× 5 屏
+# （home/settings/palette/session/sheet），断言：
+#   · 无 console error / did-fail-load；截图尺寸 = 视口 × DPR；主题确实切换
+#   · 无横向溢出（documentElement.scrollWidth ≤ innerWidth + 1）
+#   · 关键屏 DOM 锚点存在/可见
+#   · 390×844：#input 宽度 ≥ 240px、可输入（真插入文字）、发送按钮文本单行
+#   · 1000×800：有可见的"运行"入口（宽松候选，不锁死新 UI）
+# **不做像素 hash 对比**（字体/DPR/光栅化跨机器会变，sha256 基线只会假红）；只用
+# 尺寸 + DOM 计数/宽度 + 溢出等稳定量。理由与未验证边界见 docs/DEVELOPER.md「视觉门禁」。
+#
+# 本机验证（macOS，Electron 45.8.2）：4 组合实际运行；Ubuntu + Xvfb 的 CI 形态在
+# 提交时**尚未实跑**，需下一次 push/PR 的 `visual` job 验证（勿把本机绿写成 CI 绿）。
+name: Visual Gate
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+# 与 ci.yml 同一最小权限：只读仓库，不写 Release / issue。
+permissions:
+  contents: read
+
+# 同一 ref 只保留最新一次视觉门禁，避免连推占满 runner。
+concurrency:
+  group: visual-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  visual:
+    runs-on: ubuntu-latest
+    # 4 组合 × 单组合 180s 上限 + Electron 下载/npm ci 的余量。挂死不会占满平台 6h 上限。
+    timeout-minutes: 25
+    steps:
+      # 与 ci.yml 相同的 commit-SHA 钉法（v4.4.0），避免可变 tag 漂移。
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: 安装根依赖
+        run: npm ci --no-audit --no-fund
+      # Electron 45.8.2 由 desktop/package-lock.json 锁定；postinstall 会下载对应二进制。
+      # 这一步是视觉门禁能在 CI 跑起来的关键（主 ci.yml 的根 npm ci 不装它）。
+      - name: 安装桌面依赖（Electron 45.8.2 + electron-builder）
+        working-directory: desktop
+        run: npm ci --no-audit --no-fund
+      - name: 安装 Xvfb 与 Electron 运行库
+        shell: bash
+        # ubuntu-24.04 的 t64 改名（libgtk-3-0t64 等）与 22.04 的旧名都覆盖：
+        # 先试 t64 一套，不存在则回退旧名。runner 镜像已带大部分库，这一步只兜底。
+        run: |
+          set -e
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb libnss3 libgbm1 libxss1 libxtst6 libatspi2.0-0t64 libatk-bridge2.0-0t64 libgtk-3-0t64 libasound2t64 \
+            || sudo apt-get install -y -qq xvfb libnss3 libgbm1 libxss1 libxtst6 libatspi2.0-0 libatk-bridge2.0-0 libgtk-3-0 libasound2
+      - name: 视觉门禁（4 组合 × 5 屏；真实 Electron + 真实 WebUI + Xvfb）
+        shell: bash
+        # 失败时把失败项做成 ::error 注解（匿名可读，不必下载日志），再原样退出非 0。
+        # 脚本在 Linux 上自动给临时截图浏览器加 --no-sandbox（见 ui-visual-check.mjs 注释）。
+        run: |
+          set +e
+          xvfb-run -a node scripts/ui-visual-check.mjs --out "$RUNNER_TEMP/mdh-visual" > /tmp/visual.out 2>&1
+          code=$?
+          cat /tmp/visual.out
+          if [ $code -ne 0 ]; then
+            msg=$(grep -E '✗' /tmp/visual.out | head -6 | tr '\n' ' ' | tr -s ' ' | cut -c1-900)
+            [ -n "$msg" ] || msg=$(tail -c 500 /tmp/visual.out | tr '\n' ' ')
+            echo "::error title=视觉门禁失败（ubuntu-latest / Electron 45.8.2）::$msg"
+          fi
+          exit $code
+      - name: 上传截图与 report.json（每屏结论）
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ui-visual-report
+          path: ${{ runner.temp }}/mdh-visual/
+          if-no-files-found: warn
+          retention-days: 14

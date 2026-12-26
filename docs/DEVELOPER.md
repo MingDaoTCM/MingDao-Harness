@@ -228,6 +228,77 @@ console.log(res.text, res.usage, res.perf);
 node scripts/ui-shot.mjs --viewport narrow --theme light --out /tmp/mdh-shots-narrow-light
 ```
 
+### 6.1 视觉门禁（v0.13.0 U5，`scripts/ui-visual-check.mjs`）
+
+`ui-shot` 是单人自查工具；**自动视觉门禁**是 `scripts/ui-visual-check.mjs`：对同一份真实 WebUI
+跑固定的 4 个视口/主题组合，每组合 5 屏，把结论写进 `report.json`，有断言失败即 exit 1。
+
+| 组合 id | CSS 视口 | DPR | 主题 | 截图像素 | 额外断言 |
+| --- | --- | --- | --- | --- | --- |
+| `desktop-dark` | 1440×900 | 1 | dark | 1440×900 | — |
+| `desktop-light` | 1440×900 | 1 | light | 1440×900 | — |
+| `mid-dark` | 1000×800 | 1 | dark | 1000×800 | 可见"运行"入口（宽松） |
+| `mobile-dark` | 390×844 | 2 | dark | 780×1688 | `#input` ≥ 240px、可输入、发送单行 |
+
+每组合 5 屏：`home` / `settings` / `palette` / `session` / `sheet`（共 20 屏 / 20 张 PNG）。
+
+```bash
+# 本机：Electron 由 ui-shot 解析（desktop/node_modules，或 Electron 缓存 zip；也可 --electron / MDH_ELECTRON）
+node scripts/ui-visual-check.mjs --out /tmp/mdh-visual
+node scripts/ui-visual-check.mjs --only mobile-dark --out /tmp/mdh-visual    # 单组合迭代
+node test/ui-visual-check.js                                                # 纯函数回归（不启动 Electron）
+# CI（ubuntu-latest）：根 npm ci + (cd desktop && npm ci) 之后
+xvfb-run -a node scripts/ui-visual-check.mjs --out /tmp/mdh-visual
+```
+
+产物：`<out>/<combo>/{home,settings,palette,session,sheet}.png`、`probe.json`（截图时点的 DOM 测量 +
+`#input` 真输入实测 + pageErrors）、`probe-source.js`（该次用的页面探针源码）、`<out>/report.json`
+（`ok` / `summary` / `failures` / 每组合每屏的 `checks` 与 `measurements`）。断言失败会列出
+`combo / screen / check` 与实测值；CI 把它们转成 `::error` 注解并上传 artifact。
+
+**断言（跨机器稳定量，不靠像素 hash）**
+
+- 每组合 ui-shot 退出 0；`pageErrors` 为空（无 console error / did-fail-load / 渲染进程崩溃）。
+- 每屏截图存在，且尺寸 = CSS 视口 × DPR；`data-theme` 确实等于组合主题。
+- 每屏 `documentElement.scrollWidth ≤ innerWidth + 1`（无横向溢出；失败时带越界元素）。
+- 关键 DOM 锚点：home `#sessions #input #sendBtn #cfgBtn #paletteBtn`；settings `#cfgModal #cfgSave
+  .cfg-nav-btn`；palette `#paletteMask #paletteInput #paletteList`；session `#chat .msg-user .msg-ai`；
+  sheet `#sessSheet #modelSel #presetSel #permSel`。
+- 390×844：`#input` 宽度 ≥ 240px；`disabled/readOnly/aria-disabled` 均为否，并用
+  `webContents.insertText` 真插入"视觉门禁"验证 `value` 收到（失败才退回页面
+  `execCommand('insertText')`，`typeCheck.via` 记录走哪条）；`#sendBtn` 文本用
+  `Range.getClientRects()` 按行框计数，必须 1 行（中文默认 `white-space: normal`，只看 computed
+  style 抓不到折行）。
+- 1000×800：home 屏存在可见"运行"入口。**宽松候选**（不锁死新 UI）：`#runPanel`、`#runStrip`、
+  `#runChip`、`#runDrawerBtn`、`#runEntryBtn`、`#runBtn`、`#runToggle`、`#rpCollapse`、`#rsState`、
+  `[data-run-entry]`，或任一可见 button/tab 的 text / aria-label / title 恰为"运行 / 本轮运行 /
+  运行面板 / 运行状态"。当前 1000px 下 `#runPanel` 收起，靠可见的 `#runStrip` 通过。
+
+**为什么不做像素级 hash 对比**
+
+同一页面在 macOS Retina（2x、系统字体平滑）与 ubuntu-latest Xvfb（Noto/DejaVu）上的光栅化字节不同；
+sha256 基线会"换台机器就红"，逼人不断更新一个与 UI 质量无关的哈希。本门禁只钉上面这些跨机器稳定的量
+（尺寸、DOM 计数、宽度、溢出、错误）。若未来要像素级回归，需先固定字体/DPR/时间（容器镜像）后另设
+基线，不能混进本门禁。`report.json` 的 `measurements` 保留每屏实测值，供对比趋势与定位。
+
+**CI 接入**：独立 workflow [`.github/workflows/visual.yml`](../.github/workflows/visual.yml) 的
+`visual` job（ubuntu-latest / Node 22 / `timeout-minutes: 25`；push main、PR、workflow_dispatch）。
+它不并入主 `ci.yml` 的五条腿，避免 Electron 安装与 Xvfb 拖慢 40+ 分钟的主门禁。Linux 上
+`ui-visual-check` 自动给临时截图 Electron 加 `--no-sandbox`（GitHub runner 的 SUID/userns 沙箱常
+不可用；只影响加载本机 127.0.0.1 临时 WebUI 的截图浏览器，不用于分发）。artifact：
+`ui-visual-report`（截图 + report.json，保留 14 天）。
+
+**未验证 / 边界**
+
+- 截至本提交：4 组合在本机 macOS（Electron 45.8.2）实跑；**GitHub Actions 的 ubuntu + Xvfb 形态
+  尚未实跑**，需下一次 push/PR 的 `visual` job 验证。首次若红，先看 Electron 装载、Xvfb 与
+  `--no-sandbox`，不要删门禁。
+- 不含像素级 / 对比度 / 键盘 / 读屏；那些仍走人工清单（U5 的"键盘 & 读屏人工清单"另行勾选，
+  不写成自动化通过）。
+- 只覆盖 home / settings / palette / session / sheet；权限确认 / 预览抽屉 / 应用模式历史 / 搜索卡 /
+  费用明细尚未进矩阵（U2/U3 的新 UI 可先用 `ui-shot --eval` 自查，稳定后再加入本门禁）。
+- 不跑真实手机浏览器、Firefox/Safari；390 是桌面 Chromium 的移动 UA + 窄视口模拟，不等于真机。
+
 ## 七、覆盖率口径与棘轮（v0.7.0）
 
 > 背景：v0.6.31 及以前，`scripts/coverage-report.mjs` 把每个文件所有 `count>0` 的 V8 区间

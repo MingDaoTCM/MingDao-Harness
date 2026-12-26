@@ -43,7 +43,9 @@ const cfg = JSON.parse(fs.readFileSync(process.env.MDH_SHOT_CONFIG, 'utf8'));
 const shots = [];
 const pageErrors = [];
 const warnings = [];
+const probes = [];
 let sheetInfo = null;
+let typeCheck = null;
 let finished = false;
 let winRef = null;
 
@@ -57,6 +59,8 @@ function finish(ok, error) {
     pageErrors,
     warnings,
     sheetInfo,
+    probes,
+    typeCheck,
   };
   try { fs.writeFileSync(cfg.resultPath, JSON.stringify(payload, null, 2)); } catch {}
   try { if (winRef) winRef.destroy(); } catch {}
@@ -147,6 +151,17 @@ async function capture(name) {
   const bytes = fs.statSync(file).size;
   if (!bytes) throw new Error('写出的 PNG 为空：' + file);
   shots.push({ name, path: file, width: size.width, height: size.height, bytes });
+  // v0.13.0 U5：可选 DOM 探针。在每个**截图时点**执行同一段页面 JS（由 --probe-file 提供），
+  // 把测量值随结果写回。视觉门禁靠这些稳定量断言（尺寸/DOM 计数/宽度/溢出），
+  // 不做像素 hash——字体与 DPR 跨机器会变（见 docs/DEVELOPER.md「视觉门禁」）。
+  if (cfg.probeJs) {
+    try {
+      const data = await winRef.webContents.executeJavaScript(cfg.probeJs);
+      probes.push({ screen: name, ok: true, data: data === undefined ? null : data });
+    } catch (e) {
+      probes.push({ screen: name, ok: false, error: String((e && e.message) || e) });
+    }
+  }
 }
 
 async function run() {
@@ -321,6 +336,43 @@ async function run() {
   );
   await sleep(150);
 
+  // v0.13.0 U5：可输入性实测（--type-test，视觉门禁在 390×844 上使用）。
+  // 先聚焦 #input，用 webContents.insertText 输入一串文字；若隐藏窗口拿不到焦点导致没插入，
+  // 退回到页面内 execCommand('insertText')（仍走真实 input 事件），并在结果里记录 via。
+  // 只改临时页面 DOM，随后清空；不发送、不写任何会话。
+  if (cfg.typeTest) {
+    typeCheck = { ok: false, accepted: false, via: null };
+    try {
+      typeCheck.before = await wc.executeJavaScript(
+        "(()=>{const i=document.querySelector('#input'); if(!i) return {ok:false,error:'#input 不存在'}; i.focus(); i.value=''; i.dispatchEvent(new Event('input',{bubbles:true})); return {ok:true,active:document.activeElement===i};})()"
+      );
+      if (typeCheck.before && typeCheck.before.ok) {
+        wc.insertText('视觉门禁');
+        await sleep(180);
+        typeCheck.after = await wc.executeJavaScript(
+          "(()=>{const i=document.querySelector('#input'); return i?{value:String(i.value||''),active:document.activeElement===i}:null;})()"
+        );
+        typeCheck.via = 'webContents.insertText';
+        if (!(typeCheck.after && typeCheck.after.value.indexOf('视觉门禁') >= 0)) {
+          await wc.executeJavaScript(
+            "(()=>{const i=document.querySelector('#input'); if(!i) return false; i.focus(); try{document.execCommand('insertText', false, '视觉门禁');}catch(e){} return true;})()"
+          );
+          await sleep(180);
+          typeCheck.after = await wc.executeJavaScript(
+            "(()=>{const i=document.querySelector('#input'); return i?{value:String(i.value||''),active:document.activeElement===i}:null;})()"
+          );
+          typeCheck.via = 'document.execCommand(insertText)';
+        }
+        typeCheck.accepted = !!(typeCheck.after && typeCheck.after.value.indexOf('视觉门禁') >= 0);
+        await wc.executeJavaScript(
+          "(()=>{const i=document.querySelector('#input'); if(i){i.value=''; i.dispatchEvent(new Event('input',{bubbles:true}));} return true;})()"
+        );
+      }
+    } catch (e) {
+      typeCheck.error = String((e && e.message) || e);
+    }
+  }
+
   if (pageErrors.length && !cfg.allowConsoleErrors) {
     finish(false, '页面报错（' + pageErrors.length + ' 条）：' + pageErrors.join(' | '));
     return;
@@ -345,17 +397,21 @@ function usage() {
   --out <dir>              输出目录（默认 /tmp/mdh-shots）
   --open <css-selector>    截图前先点击该选择器（用于打开会话设置；传 #sessSheet 时自动点打开按钮）
   --mobile                 移动视口（默认 390×844、DPR 2、移动 UA；显式宽高优先）
+  --no-sandbox             Electron 加 --no-sandbox（Linux CI 常需；只影响临时截图浏览器）
   --scale <n>              设备像素比（默认 1；--mobile 默认 2）
   --wait <ms>               did-finish-load 后的固定等待（默认 2000）
   --electron <path>        Electron 可执行文件（也可用 MDH_ELECTRON；默认自动探测）
   --no-seed-session        不往临时 home 放演示会话（此时没有会话就不出 session.png）
   --allow-console-errors   页面 console.error 只警告、不判失败
+  --probe-file <file>      每张截图后执行其中的页面 JS（DOM 探针），成功时写 <out>/probe.json
+  --type-test              截图结束后实测 #input 可输入（写进 probe.json；视觉门禁用）
   --keep-temp              保留临时 MINGDAO_HOME / Electron app（排障用）
   --verbose                打印服务端与 Electron 的完整输出
   -h, --help               显示本帮助
 
 产物（成功时）:
   home.png · settings.png · palette.png · session.png（有会话时）· sheet.png（会话设置弹层）
+  probe.json（仅 --probe-file / --type-test 时）：截图时点的 DOM 测量 + 输入实测
 
 退出码:
   0 成功 · 1 服务/通用失败 · 2 参数错误 · 3 Electron 不可用
@@ -376,6 +432,9 @@ function parseArgs(argv) {
     electron: null,
     seedSession: true,
     allowConsoleErrors: false,
+    probeFile: null,
+    typeTest: false,
+    noSandbox: false,
     keepTemp: false,
     verbose: false,
     help: false,
@@ -391,6 +450,7 @@ function parseArgs(argv) {
     '--electron',
     '--open',
     '--eval',
+    '--probe-file',
   ]);
   for (let i = 0; i < argv.length; i += 1) {
     let arg = argv[i];
@@ -405,8 +465,10 @@ function parseArgs(argv) {
       continue;
     }
     if (arg === '--mobile') { opts.mobile = true; continue; }
+    if (arg === '--no-sandbox') { opts.noSandbox = true; continue; }
     if (arg === '--no-seed-session') { opts.seedSession = false; continue; }
     if (arg === '--allow-console-errors') { opts.allowConsoleErrors = true; continue; }
+    if (arg === '--type-test') { opts.typeTest = true; continue; }
     if (arg === '--keep-temp') { opts.keepTemp = true; continue; }
     if (arg === '--verbose') { opts.verbose = true; continue; }
     if (!takesValue.has(arg)) throw new UsageError('未知参数：' + arg);
@@ -437,6 +499,8 @@ function parseArgs(argv) {
       opts.open = val;
     } else if (arg === '--eval') {
       opts.evalJs = val;
+    } else if (arg === '--probe-file') {
+      opts.probeFile = val;
     }
   }
   if (opts.width === null) opts.width = opts.mobile ? 390 : VIEWPORTS[opts.viewport];
@@ -822,9 +886,9 @@ async function stopChild(child, name) {
   if (child.exitCode === null) process.stderr.write('[ui-shot] ⚠ ' + name + ' 未能确认退出（pid ' + pid + '）\n');
 }
 
-function runElectron({ electron, appDir, configPath, resultPath, timeoutMs, verbose }) {
+function runElectron({ electron, appDir, configPath, resultPath, timeoutMs, verbose, noSandbox }) {
   const args = [appDir, '--user-data-dir=' + path.join(appDir, 'user-data')];
-  if (process.getuid && process.getuid() === 0) args.push('--no-sandbox');
+  if (noSandbox || (process.getuid && process.getuid() === 0)) args.push('--no-sandbox');
   const child = spawn(electron.bin, args, {
     cwd: ROOT,
     env: childEnv({ MDH_SHOT_CONFIG: configPath, ELECTRON_DISABLE_SECURITY_WARNINGS: '1' }),
@@ -913,6 +977,18 @@ async function main() {
     return EXIT.OK;
   }
 
+  // --probe-file：页面探针源码（一段 JS 表达式）。在任何 Electron/WebUI 启动之前先读，
+  // 读不到就是参数错误（2），不要跑到一半才失败。
+  let probeJs = null;
+  if (opts.probeFile) {
+    try {
+      probeJs = fs.readFileSync(path.resolve(opts.probeFile), 'utf8');
+    } catch (e) {
+      console.error('[ui-shot] ✗ 读取 --probe-file 失败：' + ((e && e.message) || e));
+      return EXIT.USAGE;
+    }
+  }
+
   let electron;
   try {
     electron = await resolveElectron(opts);
@@ -928,6 +1004,7 @@ async function main() {
   for (const name of ['home', 'settings', 'palette', 'session', 'sheet']) {
     try { fs.rmSync(path.join(opts.out, name + '.png'), { force: true }); } catch {}
   }
+  try { fs.rmSync(path.join(opts.out, 'probe.json'), { force: true }); } catch {}
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mdh-ui-shot-home-'));
   const appDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mdh-ui-shot-app-'));
   const configPath = path.join(appDir, 'shot-config.json');
@@ -967,6 +1044,8 @@ async function main() {
           viewport: opts.viewport,
           open: opts.open,
           evalJs: opts.evalJs || null,
+          probeJs,
+          typeTest: opts.typeTest,
         },
         null,
         2
@@ -985,6 +1064,7 @@ async function main() {
       resultPath,
       timeoutMs: 120000,
       verbose: opts.verbose,
+      noSandbox: opts.noSandbox,
     });
     const outcome = await electronRun.result;
     if (outcome.timedOut) {
@@ -1020,6 +1100,30 @@ async function main() {
           ' · 模型=' + (si.model && si.model.value) + ' · 预设=' + (si.preset && si.preset.value || '无预设') +
           ' · 权限=' + (si.perm && si.perm.value) + ' · 生效：' + (si.effective || '—')
       );
+    }
+    if (probeJs || opts.typeTest) {
+      // 视觉门禁的稳定证据：截图尺寸 + 每屏 DOM 测量 + 输入实测 + 页面错误。
+      // 不写任何像素 hash（字体/DPR/光栅化跨机器会变）。
+      const probeOut = {
+        ok: true,
+        electron: { source: electron.source, version: electron.version },
+        run: {
+          theme: opts.theme,
+          width: opts.width,
+          height: opts.height,
+          scale: opts.scale,
+          mobile: opts.mobile,
+          viewport: opts.viewport,
+          open: opts.open || null,
+        },
+        shots: result.shots,
+        probes: result.probes || [],
+        typeCheck: result.typeCheck || null,
+        warnings: result.warnings || [],
+        pageErrors: result.pageErrors || [],
+      };
+      fs.writeFileSync(path.join(opts.out, 'probe.json'), JSON.stringify(probeOut, null, 2) + '\n');
+      console.log('[ui-shot] probe → ' + path.join(opts.out, 'probe.json'));
     }
     const missing = ['home', 'settings', 'palette', 'session', 'sheet'].filter(
       (n) => !result.shots.some((s) => s.name === n)

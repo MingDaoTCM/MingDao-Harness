@@ -185,7 +185,7 @@ E0 无 · E1 0 1px 2px rgba(0,0,0,.24)（卡片）· E2 0 8px 24px rgba(0,0,0,.3
 | 键盘 | 对话/审批/面板/设置全流程可键盘完成 | Tab 顺序 + 快捷键表（⌘/ 打开） |
 | 动效 | 尊重 `prefers-reduced-motion` | 呼吸/淡入全部包在 media query 里 |
 | 流式性能 | 1000 条消息时滚动 ≥ 50fps、单帧 DOM 变更 ≤ 1 个块 | 已完成块冻结 + 增量更新 + 虚拟化（>200 条时） |
-| 视觉回归 | 5 张关键屏截图 sha256 稳定 | `scripts/ui-shot.mjs` 进 CI 比对 |
+| 视觉回归 | 4 组合（1440×900 暗/亮、1000×800、390×844）× 5 屏：无横向溢出、关键 DOM 存在、390 输入区可用、1000 有运行入口 | `scripts/ui-visual-check.mjs` 进 CI（`.github/workflows/visual.yml`）；**不做像素 hash**（字体/DPR 跨机器会变），只用尺寸 + DOM 稳定量，见 [DEVELOPER.md](DEVELOPER.md) §6.1 |
 
 ---
 
