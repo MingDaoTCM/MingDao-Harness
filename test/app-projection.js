@@ -141,10 +141,10 @@ const RAW = [
   ok('⑩ 搜索/阅读错误：error 字段 + 显式「搜索失败/阅读失败」文案');
 
   const html = appHistoryHtml(RAW);
-  assert.ok(html.includes('🔍 搜索：深蓝、DeepSeek · 1 条'), '搜索卡展示 queries + 条数');
-  assert.ok(html.includes('来源：结果一'), '搜索卡保留来源标题摘要');
-  assert.ok(html.includes('📄 阅读：页面 B — https://example.com/b'), '阅读卡展示标题与 URL');
-  assert.ok(html.includes('参考：结果一 — https://example.com/a'), '引用汇总为「参考：…」列表');
+  assert.ok(html.includes('搜索：<b>深蓝、DeepSeek</b>') && html.includes('→ 命中 1 条'), '搜索卡展示 queries + 条数（U3-1 可展开卡）');
+  assert.ok(html.includes('app-results') && html.includes('结果一') && html.includes('example'), '搜索卡展示来源标题/站点/摘要');
+  assert.ok(html.includes('已阅读页面') && html.includes('页面 B') && html.includes('https://example.com/b'), '阅读卡展示标题与 URL');
+  assert.ok(html.includes('app-cites') && html.includes('参考：1 条') && html.includes('结果一'), '引用进编号参考列表（app-cites）');
   assert.ok(html.includes('<p>这是应用模式回答。</p>'), '正文走既有 renderMarkdown');
   ok('⑪ 历史 HTML：搜索/阅读/引用/正文卡片齐全（沿用既有 msg-sys 样式）');
 }
@@ -156,11 +156,11 @@ const RAW = [
   const p = P.projectAppContent(RAW);
   assert.equal(p.unknown.length, 1, '未知块进 unknown（不丢、不崩）');
   assert.equal(p.unknown[0].type, 'future_block_9000', '未知块保留 type');
-  assert.match(p.unknown[0].label, /无法显示/, '未知块给可读降级提示');
+  assert.match(p.unknown[0].label, /暂不支持/, '未知块给可读降级提示（U3-1：暂不支持的协议块）');
   assert.match(p.unknown[0].label, /future_block_9000/, '降级提示点名未知类型');
   assert.match(p.unknown[0].label, /不影响正文/, '降级提示说明不影响正文');
   const html = appHistoryHtml(RAW);
-  assert.ok(html.includes('无法显示的历史协议块（future_block_9000）'), 'HTML 展示未知块降级提示');
+  assert.ok(html.includes('暂不支持的协议块（future_block_9000）'), 'HTML 展示未知块降级提示');
   assert.ok(html.includes('这是应用模式回答。') && html.includes('先想一想。'), '未知块不吞掉正文与思考');
   ok('⑫ 未知块：结构化为 {type,label} + HTML 可读降级，不影响正文');
 

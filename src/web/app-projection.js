@@ -127,7 +127,7 @@ export function projectAppContent(content) {
       continue;
     }
     if (!block || typeof block !== 'object' || Array.isArray(block)) {
-      out.unknown.push({ type: 'malformed', label: '无法识别的内容块——已略过；不影响正文与其他内容。' });
+      out.unknown.push({ type: 'malformed', label: '暂不支持的协议块（无法识别的内容）——已略过；不影响正文与其他内容。' });
       continue;
     }
     const type = scalar(block.type);
@@ -166,7 +166,7 @@ export function projectAppContent(content) {
       }
       out.unknown.push({
         type,
-        label: `未识别的服务端工具调用「${name || action || '未知'}」——已略过；不影响正文与其他内容。`,
+        label: `暂不支持的协议块：未识别的服务端工具调用「${name || action || '未知'}」——已略过；不影响正文与其他内容。`,
       });
       continue;
     }
@@ -192,7 +192,7 @@ export function projectAppContent(content) {
       }
       if (!parsed && items.length && !entry.error) {
         // 结果块有内容但没有任何可显示字段：给可读降级，不静默当“0 条”。
-        out.unknown.push({ type, label: '搜索返回了无法识别的结果格式——已略过；不影响正文与其他内容。' });
+        out.unknown.push({ type, label: '暂不支持的协议块：搜索返回了无法识别的结果格式——已略过；不影响正文与其他内容。' });
       }
       continue;
     }
@@ -218,7 +218,7 @@ export function projectAppContent(content) {
     }
     out.unknown.push({
       type: type || 'unknown',
-      label: `无法显示的历史协议块（${(type || '未知类型').slice(0, 60)}）——已略过；不影响正文与其他内容。`,
+      label: `暂不支持的协议块（${(type || '未知类型').slice(0, 60)}）——已略过；不影响正文与其他内容。`,
     });
   }
 

@@ -1,7 +1,7 @@
 // v0.12.6（MDH-M-002）：appHistoryHtml（util.js 内）用 app-projection.js 的投影渲染数组 content；旧纯文本会话仍走原 renderMarkdown 路径。
 import { $, esc, highlight, renderMarkdown, appHistoryHtml, scrollBottom, expandableBody, resultText, truncText, textBody, fmtDur, fmtTok, fmtT } from './util.js';
 import { MAX_ATTACHMENTS, MAX_IMAGE_BYTES, MAX_TEXT_BYTES } from './constants.js';
-import { sideNavBreakpoint, sideNavLayout, errCardParts, runStripView, runStatusLabel, fmtRunElapsed, runCtxPercent, permissionSourceLabel, toolStepView, toolTimelineSummary, toolTimelineVisibility, traceRoundView, cacheHitView, CACHE_HIT_TITLE, runA11yAnnouncement } from './viewmodel.js';
+import { sideNavBreakpoint, sideNavLayout, errCardParts, runStripView, runStatusLabel, fmtRunElapsed, runCtxPercent, permissionSourceLabel, toolStepView, toolTimelineSummary, toolTimelineVisibility, traceRoundView, cacheHitView, CACHE_HIT_TITLE, runA11yAnnouncement, appDestView, costBreakdownView, runCostLabel, themeColorFor } from './viewmodel.js';
 import { enqueueMessage, dequeueMessage, shouldDrainQueue, queueView, QUEUE_MAX, enqueueSteer, steerView, STEER_MAX, pickExamples } from './viewmodel.js';
 // v0.6.41（§1.1 B1）：SSE 序号跳号 → 整窗重取（resync），不逐帧续接
 import { seqContinuity, resyncPlan, seqBanner } from './viewmodel.js';
@@ -410,6 +410,9 @@ const runState = {
   contextTotal: 128000,
   contextApprox: true,
   cost: '',
+  // v0.13.0 U3-4/U3-5：本轮用量是否未知 / 本轮 costBreakdown（应用模式 done 帧带回；旧回合为 null）。
+  costBreakdown: null,
+  usageUnknown: false,
   detail: '',
   permissionSource: '',
   permissionMode: '',
@@ -635,6 +638,12 @@ function pickSessionFromSideNav(s) {
   if (!sel || !s || !s.file) return;
   sel.value = s.file;
   sel.dispatchEvent(new Event('change'));
+  // v0.13.0 U2-2：900–1180 / <900 的覆盖式左栏在选完会话后收起（不挡正文）。
+  // 桩环境（smoke §158 直接 eval 本函数、不注入 document / syncSideNavToggle）下静默跳过。
+  if (typeof document !== 'undefined' && document.body && document.body.classList) {
+    document.body.classList.remove('side-mid-open', 'side-drawer-open');
+    if (typeof syncSideNavToggle === 'function') syncSideNavToggle();
+  }
 }
 /** 工作空间镜像：选项与选中值从顶栏 #wsSel 同步，切换仍交给原控件 handler。 */
 function syncSideNavWorkspace() {
@@ -667,14 +676,21 @@ function syncSideNavActive() {
 function syncSideNavToggle() {
   const btn = $('#sideNavCollapse');
   const mode = sideNavBreakpoint(window.innerWidth || 0);
-  const drawerOpen = document.body.classList.contains('side-drawer-open');
+  // v0.13.0 U2-2：900–1180 的 mid 档也能覆盖式展开（side-mid-open），不再是「只剩 💬 图标且点不开」。
+  const midOpen = document.body.classList.contains('side-mid-open');
+  const drawerOpen = mode === 'drawer' ? document.body.classList.contains('side-drawer-open') : midOpen;
   if (btn) {
-    btn.textContent = mode === 'drawer' ? (drawerOpen ? '×' : '☰') : (sideNavUserCollapsed ? '»' : '«');
-    btn.setAttribute('aria-expanded', String(mode === 'drawer' ? drawerOpen : !sideNavUserCollapsed));
-    btn.title = mode === 'drawer' ? (drawerOpen ? '关闭会话侧栏' : '打开会话侧栏') : (sideNavUserCollapsed ? '展开侧栏' : '折叠侧栏');
+    btn.textContent = mode === 'drawer' ? (drawerOpen ? '×' : '☰') : mode === 'mid' ? (midOpen ? '×' : '☰') : (sideNavUserCollapsed ? '»' : '«');
+    btn.setAttribute('aria-expanded', String(mode === 'drawer' || mode === 'mid' ? drawerOpen : !sideNavUserCollapsed));
+    btn.title = mode === 'drawer' || mode === 'mid' ? (drawerOpen ? '关闭会话侧栏' : '打开会话侧栏') : (sideNavUserCollapsed ? '展开侧栏' : '折叠侧栏');
   }
   const rail = $('#sideNavRailBtn');
-  if (rail) { rail.classList.toggle('on', drawerOpen); rail.title = drawerOpen ? '关闭会话侧栏' : '打开会话侧栏'; }
+  if (rail) {
+    rail.classList.toggle('on', drawerOpen);
+    rail.title = drawerOpen ? '关闭会话侧栏' : '打开会话侧栏';
+    rail.setAttribute('aria-expanded', String(drawerOpen));
+    rail.setAttribute('aria-controls', 'sideNav');
+  }
 }
 function applySideNavLayout(width) {
   const w = width == null ? (Number(window.innerWidth) || 0) : (Number(width) || 0);
@@ -684,6 +700,7 @@ function applySideNavLayout(width) {
     document.body.classList.toggle(c, names.includes(c));
   }
   if (layout.mode !== 'drawer') document.body.classList.remove('side-drawer-open');
+  if (layout.mode !== 'mid') document.body.classList.remove('side-mid-open');
   const nav = $('#sideNav');
   if (nav) nav.classList.toggle('collapsed', layout.collapsed);
   syncSideNavToggle();
@@ -695,7 +712,12 @@ function toggleSideNav() {
     syncSideNavToggle();
     return;
   }
-  if (mode === 'mid') return; // 900–1180：自动折叠，不提供手动展开（避免挤窄主区）
+  // v0.13.0 U2-2：900–1180 默认 48px 图标列；点 ☰ 覆盖式展开（不推开正文——mid 的 main margin 仍是 48px）。
+  if (mode === 'mid') {
+    document.body.classList.toggle('side-mid-open');
+    syncSideNavToggle();
+    return;
+  }
   sideNavUserCollapsed = !sideNavUserCollapsed;
   let storage = null;
   try { storage = window.localStorage; } catch {}
@@ -935,6 +957,23 @@ function renderBanner(ev){
   // 长错误走上图的三段式卡；普通横幅（已停止/已保存/预设提示…）保持原样，不制造"满屏都是错误"
   if(isFoldableError(text)){ renderErrCard(text, ev); return; }
   const d=document.createElement('div'); d.className='banner'+(ev.warn?' banner-warn':''); d.textContent=text;
+  // v0.13.0 U3-3：模型回落 banner 的「恢复原模型」动作。回落 banner 是既有 banner（文案由
+  // app-mode-run.js 固定为「本轮已从 X 切换」），这里从同一文案里取原模型，不新增 SSE 协议字段；
+  // 普通 banner（无回落文案 / 桩 DOM）完全不进这里，既有行为与单测形状不变。
+  const fbMatch = ev.action==='restoreModel' ? null : text.match(/已从\s+([^\s；;]+)\s+切换/);
+  const restoreModel = String(ev.restoreModel || (fbMatch && fbMatch[1]) || '');
+  if(restoreModel && typeof d.appendChild==='function'){
+    const act=document.createElement('button');
+    act.type='button'; act.className='banner-act';
+    act.textContent='恢复原模型 '+restoreModel;
+    act.onclick=()=>{
+      Promise.resolve(setModelEverywhere(restoreModel)).then(
+        ()=>renderBanner({text:'✓ 已恢复原模型 '+restoreModel+'（应用模式下次发送时仍会按能力回落）。'}),
+        ()=>renderBanner({text:'⚠ 恢复原模型失败：请到 设置 › 模型与端点 手动选择 '+restoreModel, warn:true})
+      );
+    };
+    d.appendChild(act);
+  }
   // v0.13.0 U1-5：横幅挂到 #chat 之外的 #bannerSlot —— 不再占 #chat 子节点，无 Key 的欢迎条
   // 不会再把空态（三张示例卡 + 模型/工作空间 chip，要求 chatEl.children.length===0）挡掉。
   // 无槽位的旧 DOM/桩环境退回原路径（error 卡仍留在消息流里，跟当前轮上下文绑定）。
@@ -1317,7 +1356,7 @@ async function send(){
   runState.turnStartMs=Date.now();
   runState.ttftMs=null; runState.tokensPerSec=null; runState.toolCalls=0; runState.contentChars=0;
   runState.contextApprox=true; runState.contextUsed=lastBudgetUsed; runState.contextTotal=ctxLimit;
-  runState.cost=''; runState.detail=''; runState.turnModel='';
+  runState.cost=''; runState.costBreakdown=null; runState.usageUnknown=false; runState.detail=''; runState.turnModel='';
   renderWorkStatus();
   let reason=null; let taskId=null;
   // v0.8.1｜应用模式：本轮收到的引用（appCitation），正文结束后汇总渲染（最多 5 条）。
@@ -1537,10 +1576,18 @@ async function send(){
           chatEl.appendChild(d); scroll(); }
       }
       else if(ev.type==='ask'){ runState.rawPhase='等待权限确认'; runState.phase='执行工具'; update(); renderWorkStatus(); handleAskEvent(ev); }
-      else if(ev.type==='usage'){ onActivity(); runState.cost=String(ev.cost||'');
+      else if(ev.type==='usage'){ onActivity();
+        // v0.13.0 U3-4：上游缺 usage（prompt / completion 都缺失或为 0）→ 费用「未知」，绝不显示 ≈¥0。
+        const usageObj=(ev.usage&&typeof ev.usage==='object')?ev.usage:{};
+        const usageKnown=Number(usageObj.prompt_tokens)>0||Number(usageObj.completion_tokens)>0;
+        runState.usageUnknown=!usageKnown;
+        runState.costBreakdown=null;
+        runState.cost=usageKnown?String(ev.cost||''):'未知';
         // P1-4：本**轮**实际用到的模型（服务端 usage.modelName）——不是"当前选择"的猜测。
         if(ev.modelName){ runState.turnModel=String(ev.modelName); const ce=modelsCache.find((m)=>m&&(m.id||m.name)===runState.turnModel); runState.modelLabel=ce?String(ce.label||ce.id||ce.modelName||ce.name||''):runState.modelLabel; }
-        renderWorkStatus(); const u=document.createElement('div'); u.className='usage'; u.textContent=''+ev.modelName+' · ↑'+ev.usage.prompt_tokens+' ↓'+ev.usage.completion_tokens+' tokens · '+((ev.durationMs||0)/1000).toFixed(1)+'s'+ev.cost; const uref=msg._activeContent; if(uref&&uref.parentNode===msg) msg.insertBefore(u,uref); else msg.appendChild(u); scroll(); }
+        renderWorkStatus(); const u=document.createElement('div'); u.className='usage'+(usageKnown?'':' usage-unknown');
+        u.textContent=''+ev.modelName+' · '+(usageKnown?('↑'+usageObj.prompt_tokens+' ↓'+usageObj.completion_tokens+' tokens'):'用量未知（上游未返回 usage）')+' · '+((ev.durationMs||0)/1000).toFixed(1)+'s'+(usageKnown?String(ev.cost||''):' · 费用未知');
+        const uref=msg._activeContent; if(uref&&uref.parentNode===msg) msg.insertBefore(u,uref); else msg.appendChild(u); scroll(); }
       else if(ev.type==='error'){ console.log('[MingDao] error 事件：' + ev.message); onActivity();
         // §138 Bug C：服务端已按超时把这条确认作废（pendingAsk 清空），前端若继续挂着那个弹窗，
         // 用户再点「允许」只会拿到 409 且毫无提示，弹窗还会一个个叠起来（界面"像卡住"）。
@@ -1556,6 +1603,25 @@ async function send(){
         const endStatus=ev.stalled?(ev.stallCause==='inherited'?'stalled(父回合整轮无进展)':'stalled(长时间无进展)'):ev.aborted?'aborted':(ev.truncated?'capped':'done');
         console.log('[MingDao] done 事件：session=' + ev.session + ' status=' + endStatus + ' durationMs=' + (ev.durationMs||0));
         onActivity();
+        // v0.13.0 U3-4/U3-5：done 帧带回 costBreakdown / costComplete → 本轮费用与六项明细（缺价/未知 ≠ ¥0）。
+        // 应用模式没有 usage 事件，只有 done.usage + done.costBreakdown；旧路径/Agent 路径没有 breakdown 时不动已有金额。
+        if(ev.costBreakdown&&typeof ev.costBreakdown==='object'){
+          const cb=ev.costBreakdown;
+          const complete=ev.costComplete===true||cb.complete===true;
+          const amts=(cb.amounts&&typeof cb.amounts==='object')?cb.amounts:{};
+          const anyKnown=Object.keys(amts).some((k)=>typeof amts[k]==='number'&&Number.isFinite(amts[k]));
+          runState.costBreakdown=cb;
+          runState.usageUnknown=!complete;
+          runState.cost=complete&&typeof cb.total==='number'?('≈¥'+cb.total.toFixed(4)):(anyKnown?'部分费用未知':'未知');
+        } else if(ev.usageUnknown===true||ev.costComplete===false){
+          runState.usageUnknown=true;
+          runState.cost='未知';
+        } else if(runState.cost===''&&ev.usage&&typeof ev.usage==='object'&&!(Number(ev.usage.prompt_tokens)>0||Number(ev.usage.completion_tokens)>0)){
+          // 应用模式 done 无 breakdown（旧服务端）或没有 usage 事件：缺 usage → 未知（不显示 ¥0）。
+          runState.usageUnknown=true;
+          runState.cost='未知';
+        }
+        if(ev.model) runState.turnModel=String(ev.model);
         if(ev.budget){ const b=ev.budget; lastBudgetUsed=Number(b.used)||0; runState.contextUsed=Math.max(0,Number(b.used)||0); runState.contextTotal=Number(b.total)||runState.contextTotal; runState.contextApprox=false; }
         // P0-1：结局写进状态条——stalled/aborted 必须显示「已中止」，不得回落成「空闲」冒充正常完成
         runState.aborted=Boolean(ev.stalled||ev.aborted);
@@ -1692,6 +1758,8 @@ function renderWorkStatus(){
   // ③ 已用时长 ④ 本轮费用 ⑤ 上下文百分比（精确 token 数留在 title 与右栏）
   set('#rsElapsed', fmtRunElapsed(runElapsedMs()));
   set('#rsCost', view.cost);
+  // v0.13.0 U3-4：已确认金额 → 「本轮已确认费用」；未知（未知/部分费用未知）→ 保持「本轮费用」。
+  set('#rsCostLabel', runCostLabel(runState.cost));
   const pct=runCtxPercent(runState);
   set('#rsCtxPct', pct==null ? '—' : pct+'%');
   const ctxField=el.querySelector('[data-k="ctx"]');
@@ -1722,6 +1790,31 @@ function renderWorkStatus(){
   // P1-4：右栏「本轮运行」与运行条**同源**——renderRunPanel() 内部只走 runPanelView()→runStripView()，
   // 没有第二套计算/第二个数据源。运行条每次刷新（progress/usage/done）右栏随同一帧更新。
   renderRunPanel();
+  updateRunEntry();
+}
+
+/**
+ * v0.13.0 U2-2：顶栏常驻「运行」入口的状态（运行态点 + 后台任务数）。
+ * 与运行条同源（generating / runState.aborted / bgRunning）；只写入口，不改任何运行数据。
+ */
+function updateRunEntry(){
+  const b=$('#runEntryBtn');
+  const busy=Boolean(generating)&&!stopping;
+  const aborted=Boolean(runState.aborted)&&!busy;
+  const n=Math.max(0, Number(bgRunning)||0);
+  const label=busy?'运行中':aborted?'已中止':'空闲';
+  const title='本轮运行（'+label+(n?' · '+n+' 个后台任务':'')+'）：点击'+(runPanelOpen?'收起':'展开')+'轨迹 / 子 Agent / 任务 / 仪表盘';
+  if(b){
+    b.classList.toggle('is-busy', busy);
+    b.classList.toggle('is-aborted', aborted);
+    b.setAttribute('aria-expanded', String(Boolean(runPanelOpen)));
+    b.title=title;
+    b.setAttribute('aria-label','本轮运行（'+label+(n?'，'+n+' 个后台任务':'')+'）');
+    const cnt=$('#runEntryCount');
+    if(cnt){ cnt.hidden=n<=0; cnt.textContent=n>0?'· '+n:''; }
+  }
+  const ml=$('#hdrMoreRunLabel'); if(ml) ml.textContent='运行 · '+label;
+  const mc=$('#hdrMoreRunCount'); if(mc) mc.textContent=n?'· '+n:'';
 }
 
 // ============================================================================
@@ -2024,6 +2117,11 @@ function updateThemeButton(theme, pref) {
 function setThemePreference(pref) {
   const r = applyThemePreference(pref, { root: document.documentElement, storage: window.localStorage, systemPrefersDark: themeSystemPrefersDark() });
   updateThemeButton(r.theme, r.pref);
+  // v0.13.0 U2-4：theme-color 随主题（暗 #0E0F11 / 亮 #FFFFFF，与 index.html 初始值一致）。
+  try {
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', themeColorFor(r.theme));
+  } catch { /* 桩 DOM / 老浏览器：不影响主题切换 */ }
   const sel = $('#themeSel'); if (sel) sel.value = r.pref;
   return r;
 }
@@ -2050,6 +2148,7 @@ function syncRunPanel() {
   // §3.82：四个面板都在右栏标签页内，右边缘只剩右栏一个抽屉（显隐由 syncPanelLayout 统一算）。
   syncPanelLayout();
   const col = $('#rpCollapse'); if (col) col.textContent = '收起';
+  updateRunEntry();
 }
 function setRunPanel(open) { runPanelOpen = Boolean(open); syncRunPanel(); }
 function toggleRunPanel() { setRunPanel(!runPanelOpen); }
@@ -2297,6 +2396,7 @@ function renderRunPanel() {
   set('#rpCtx', v.ctx);
   set('#rpTools', v.tools);
   set('#rpCost', v.cost);
+  set('#rpCostLabel', runCostLabel(runState.cost));
   set('#rpModel', v.modelLabel || v.model);
   set('#rpModelId', 'API id: ' + v.model);
   set('#rpModelSrc', '来源：' + v.modelSource);
@@ -2317,6 +2417,37 @@ function renderRunPanel() {
   if (compact) compact.hidden = !compactAvailable; // 没有 /api/compact 就不显示，不造后端
   const foot = $('#rpFootNote');
   if (foot) foot.textContent = compactAvailable ? '停止与压缩：与状态条同一条停止出口' : '停止：与状态条同一条停止出口（Web 端无 /compact）';
+  renderCostDetail();
+}
+
+/**
+ * v0.13.0 U3-5：本轮费用明细（costBreakdown 六行）。纯视图在 viewmodel#costBreakdownView；
+ * 缺价/用量未知 → 「未完整计价」（不显示 ¥0）；已知 0（未发生该项）才显示 ¥0.0000。
+ */
+function renderCostDetail(){
+  const box=$('#costLines'); if(!box) return;
+  const totalEl=$('#costDetailTotal'); const noteEl=$('#costNote');
+  const v=costBreakdownView(runState.costBreakdown||null);
+  box.textContent='';
+  if(!v){
+    const d=document.createElement('div'); d.className='cost-empty';
+    d.textContent=runState.usageUnknown
+      ? '本轮用量未知（上游未返回 usage）；暂无六项费用明细。'
+      : '本轮暂无费用明细：costBreakdown 仅由应用模式回合返回（Agent 路径只给 token 估算）。';
+    box.appendChild(d);
+    if(totalEl){ totalEl.textContent='—'; totalEl.classList.remove('unknown'); }
+    if(noteEl){ noteEl.textContent=''; noteEl.classList.remove('warn'); }
+    return;
+  }
+  for(const r of v.rows){
+    const row=document.createElement('div'); row.className='cost-row';
+    const k=document.createElement('span'); k.className='cost-k'; k.textContent=r.label;
+    const cnt=document.createElement('span'); cnt.className='cost-c'; cnt.textContent=r.count;
+    const val=document.createElement('span'); val.className='cost-v'+(r.unknown?' unknown':''); val.textContent=r.value;
+    row.appendChild(k); row.appendChild(cnt); row.appendChild(val); box.appendChild(row);
+  }
+  if(totalEl){ totalEl.textContent=v.total; totalEl.classList.toggle('unknown', v.unknown); }
+  if(noteEl){ noteEl.textContent=v.note; noteEl.classList.toggle('warn', !v.complete); }
 }
 $('#rpStop').onclick = () => stopTurnFromButton();
 // v2 M2 §4.4：运行条上的「■ 停止」= 与右栏同一条停止出口（stopTurnFromButton → POST /api/abort 单源）。
@@ -3158,6 +3289,8 @@ async function refreshCostBadge(){
     if(bd.rate!=null) t+=' · 命中 '+(bd.rate*100).toFixed(0)+'%';
     if(gd&&gd.limit>0&&gd.cost!=null) t+=' · 护栏 '+(gd.cost/gd.limit*100).toFixed(0)+'%';
   }
+  // v0.13.0 U3-4：今日有「未完整计价」记录时显式说明（金额仍只累计已记录费用，不把未知当 0）。
+  if((bd.todayIncompleteCostCount||0)>0) t+=' · ⚠ 未完整计价 '+bd.todayIncompleteCostCount+' 次';
   const badge=$('#rpCostBadge'); if(badge) badge.textContent=t;
   if(!$('#dashPanel').hidden) renderDashboard(j);
 }
@@ -3244,9 +3377,12 @@ function applyAppModeUI(enabled, gate){
   b.hidden=false;
   b.disabled=!cfgOn;
   b.setAttribute('aria-disabled',cfgOn?'false':'true');
+  b.setAttribute('aria-describedby','appDestBar'); // U3-2：数据去向条里说明禁用/缺 Key/回落原因
   if(!cfgOn){
     b.classList.remove('on'); b.setAttribute('aria-pressed','false'); b.textContent='🔍';
     b.title=base+' · 全局配置：关（appApi.enabled 未开启）——本轮开关已禁用；请在 config.json 设 appApi.enabled: true 后重启服务。';
+    applyAttachModeHint(false);
+    renderAppDestBar();
     return;
   }
   const onNow=b.classList.contains('on');
@@ -3254,6 +3390,50 @@ function applyAppModeUI(enabled, gate){
   const recipient=String(g.recipient||'DeepSeek 应用接口');
   const fallback=g.fellBack?'（配置的 '+String(g.configured||'')+' 不受支持，将回落）':'';
   b.title=base+' · 全局配置：开 · 本轮：'+(onNow?'开':'关')+' · 实际模型：'+model+fallback+' · 数据接收方：'+recipient;
+  applyAttachModeHint(onNow);
+  renderAppDestBar();
+}
+
+/**
+ * v0.13.0 U3-6（最小）：应用模式开启时，附件按钮的文案明确「不会上传」（Web 尚未接入 Files）。
+ * @param {boolean} on
+ */
+function applyAttachModeHint(on){
+  const at=$('#attachBtn'); if(!at) return;
+  at.title='上传图片或文本文件（图片需支持视觉的模型）'+(on?' · 应用模式下附件不会上传到 DeepSeek（Web 尚未接入 Files），请关闭应用模式后再用附件':'');
+  at.setAttribute('aria-label',on?'添加附件（应用模式下不会上传）':'添加附件');
+}
+
+/**
+ * v0.13.0 U3-2：应用模式「数据去向条」。数据来自 /api/state 的 appMode + appModeGate（appModeGateCache），
+ * 本轮开关取 #appSearchBtn 的 .on，缺 Key 取 /api/state.keyReady。纯视图在 viewmodel#appDestView。
+ */
+function renderAppDestBar(){
+  const bar=$('#appDestBar'); if(!bar) return;
+  const b=$('#appSearchBtn');
+  const g=appModeGateCache||{};
+  const v=appDestView({
+    enabled:g.enabled===true,
+    on:!!(b&&b.classList.contains('on')),
+    model:g.appModel||'deepseek-flash',
+    configured:g.configured||'',
+    fellBack:g.fellBack===true,
+    recipient:g.recipient||'DeepSeek 应用接口',
+    keyReady:modelKeyReady,
+  });
+  bar.textContent='';
+  bar.dataset.state=v.state;
+  for(let i=0;i<v.segments.length;i++){
+    const seg=v.segments[i];
+    if(i){ const sep=document.createElement('span'); sep.className='ad-sep'; sep.setAttribute('aria-hidden','true'); sep.textContent='·'; bar.appendChild(sep); }
+    const item=document.createElement('span');
+    item.className='ad-item'+(seg.kind==='warn'?' ad-warn':seg.kind==='on'?' ad-on':'');
+    item.appendChild(document.createTextNode(seg.k+' '));
+    const val=document.createElement('b'); val.textContent=seg.v; item.appendChild(val);
+    bar.appendChild(item);
+  }
+  if(v.reason){ const r=document.createElement('span'); r.className='ad-reason'; r.textContent=v.reason; bar.appendChild(r); }
+  if(v.attachHint){ const a=document.createElement('span'); a.className='ad-attach'; a.textContent='📎 '+v.attachHint; bar.appendChild(a); }
 }
 function applyReasoningUI(reasoning){
   const sel=$('#reasoningSel');
@@ -3576,6 +3756,12 @@ function renderDashboard(j){
   // v0.10.0：缓存一栏的同一句口径说明（与状态栏 #cacheSeg 的 tooltip 同源，文案在 viewmodel.js）。
   // 用户看到 85~90% 会以为"省钱是假的"——这行小字把「命中/总 prompt」与固定尾段说清楚。
   const cacheNote=$('#dashCacheNote'); if(cacheNote) cacheNote.textContent=CACHE_HIT_TITLE;
+  // v0.13.0 U3-4：日上限口径说明——只覆盖已记录费用；今日未完整计价次数显式给出（未知 ≠ 0）。
+  const costNote=$('#dashCostNote');
+  if(costNote){
+    const inc=Number(bd.todayIncompleteCostCount||0);
+    costNote.textContent='日上限只覆盖已记录费用：未完整计价或用量未知的调用不计入'+(inc>0?'；今日另有 '+inc+' 次未完整计价。':'。');
+  }
   renderRateGauge(rate);
   $('#trendChart').innerHTML=trendChart((bd.byDay||[]).slice(-14));
   $('#dashModels').innerHTML=barList((bd.byModel||[]).slice(0,5).map((/** @type {any} */ m)=>({name:m.model, val:m.cost, sub:m.turns+' 轮'})), true);
@@ -4927,6 +5113,106 @@ document.addEventListener('keydown', (e) => {
 });
 
 // @uiv2-13.2-end
+
+
+// ============================================================================
+// v0.13.0 U2 / U3 接线（窄屏菜单 / 常驻运行入口 / composer 更多 / 历史卡片定位 / 附件限制提示）
+// 全部复用既有出口（toggleRunPanel / #paletteBtn / #cfgBtn / #themeBtn / #updateBtn / openSessionSheet）。
+// ============================================================================
+function closeHeaderMore(){
+  const menu=$('#hdrMoreMenu'); if(!menu) return;
+  if(!menu.hidden) closeOverlay(menu);
+  const btn=$('#hdrMoreBtn'); if(btn) btn.setAttribute('aria-expanded','false');
+}
+function toggleHeaderMore(){
+  const menu=$('#hdrMoreMenu'); const btn=$('#hdrMoreBtn'); if(!menu||!btn) return;
+  if(menu.hidden){
+    openOverlay(menu,{modal:false,trap:false,onClose:closeHeaderMore,initialFocus:()=>menu.querySelector('.hdr-more-item')});
+    btn.setAttribute('aria-expanded','true');
+  } else closeHeaderMore();
+}
+function closeComposerMore(){
+  const menu=$('#composerMoreMenu'); if(!menu) return;
+  if(!menu.hidden) closeOverlay(menu);
+  const btn=$('#composerMoreBtn'); if(btn) btn.setAttribute('aria-expanded','false');
+}
+function toggleComposerMore(){
+  const menu=$('#composerMoreMenu'); const btn=$('#composerMoreBtn'); if(!menu||!btn) return;
+  if(menu.hidden){
+    const jc=$('#journalChk');
+    const js=$('#cmoreJournalState'); if(js) js.textContent=(jc&&jc.checked)?'开':'关';
+    openOverlay(menu,{modal:false,trap:false,onClose:closeComposerMore,initialFocus:()=>menu.querySelector('.hdr-more-item')});
+    btn.setAttribute('aria-expanded','true');
+  } else closeComposerMore();
+}
+(function initNarrowChrome(){
+  const more=$('#hdrMoreBtn'); if(more) more.onclick=()=>toggleHeaderMore();
+  document.querySelectorAll('#hdrMoreMenu [data-more-act]').forEach((btn)=>{
+    btn.onclick=()=>{
+      const act=String(btn.getAttribute('data-more-act')||'');
+      closeHeaderMore();
+      if(act==='run') toggleRunPanel();
+      else if(act==='palette'){ const p=$('#paletteBtn'); if(p) p.click(); }
+      else if(act==='settings'){ const c=$('#cfgBtn'); if(c) c.click(); }
+      else if(act==='theme'){ const t=$('#themeBtn'); if(t) t.click(); }
+      else if(act==='update'){ const u=$('#updateBtn'); if(u) u.click(); }
+    };
+  });
+  const cmore=$('#composerMoreBtn'); if(cmore) cmore.onclick=()=>toggleComposerMore();
+  document.querySelectorAll('#composerMoreMenu [data-cmore-act]').forEach((btn)=>{
+    btn.onclick=()=>{
+      const act=String(btn.getAttribute('data-cmore-act')||'');
+      if(act==='journal'){
+        const jc=$('#journalChk'); if(jc){ jc.checked=!jc.checked; }
+        const js=$('#cmoreJournalState'); if(js) js.textContent=(jc&&jc.checked)?'开':'关';
+        return; // 保持菜单打开，让用户看到「开/关」已切换
+      }
+      closeComposerMore();
+      if(act==='sess') openSessionSheet();
+      else if(act==='settings'){ const c=$('#cfgBtn'); if(c) c.click(); }
+    };
+  });
+  // 点击菜单外部关闭（菜单内部点击由各 item 自己处理；Esc 由 U1 overlay 栈统一处理）。
+  document.addEventListener('click',(e)=>{
+    const t=/** @type {any} */ (e.target);
+    if(!(t&&t.closest)) return;
+    if(!t.closest('#hdrMoreMenu')&&!t.closest('#hdrMoreBtn')) closeHeaderMore();
+    if(!t.closest('#composerMoreMenu')&&!t.closest('#composerMoreBtn')) closeComposerMore();
+  });
+  // 顶栏常驻「运行」入口：宽屏开合右栏；<1100 走同一条 toggleRunPanel → 覆盖式 drawer。
+  const runEntry=$('#runEntryBtn');
+  if(runEntry) runEntry.onclick=()=>{ toggleRunPanel(); };
+  const jc=$('#journalChk');
+  if(jc) jc.addEventListener('change',()=>{ const js=$('#cmoreJournalState'); if(js) js.textContent=jc.checked?'开':'关'; });
+  updateRunEntry();
+})();
+
+// v0.13.0 U3-6（最小）：应用模式开启时选了附件 → 立即说明「不会上传」（Web 尚未接入 Files）。
+$('#fileInput').addEventListener('change',()=>{
+  if(!$('#appSearchBtn')?.classList.contains('on')) return;
+  if(!attachments.length) return;
+  renderBanner({text:'⚠ 应用模式下附件不会上传到 DeepSeek（Web 尚未接入 Files）。请关闭应用模式后再用附件；否则本轮只发送文字。', warn:true});
+});
+
+// v0.13.0 U3-1：历史协议块的「引用 ↔ 来源」定位——点编号/定位：展开所在 details、滚到目标、短暂高亮。
+chatEl.addEventListener('click',(e)=>{
+  const a=/** @type {any} */ (e.target&&e.target.closest?e.target.closest('.app-cite-jump, .app-cite-back'):null);
+  if(!a) return;
+  const href=String(a.getAttribute('href')||'');
+  const id=String(a.getAttribute('data-jump')||a.getAttribute('data-cite')||href.replace(/^#/,'')||'');
+  if(!id) return;
+  const tgt=document.getElementById(id);
+  if(!tgt) return;
+  e.preventDefault();
+  let d=tgt;
+  while(d&&d.tagName!=='DETAILS') d=d.parentElement;
+  if(d) d.open=true;
+  const reduce=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  try{ tgt.scrollIntoView({block:'center',behavior:reduce?'auto':'smooth'}); }catch{ try{ tgt.scrollIntoView(); }catch{} }
+  try{ tgt.setAttribute('tabindex','-1'); tgt.focus({preventScroll:true}); }catch{}
+  tgt.classList.add('app-flash');
+  setTimeout(()=>{ try{ tgt.classList.remove('app-flash'); }catch{} }, 1600);
+});
 
 if('serviceWorker' in navigator){ navigator.serviceWorker.register('/sw.js').catch(()=>{}); }
 // §3.88：左栏先接线（读折叠偏好 + 渲染一次）；init() 里的 refreshSessions 会再次用最新数据刷新。

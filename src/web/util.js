@@ -244,57 +244,177 @@ export function fmtT(n) {
 }
 
 /**
- * 应用模式历史 assistant 消息的安全 HTML（v0.12.6 MDH-M-002；仅用于非字符串 content——
- * 字符串旧路径仍由 app.js 直接 `renderMarkdown`）。卡片沿用既有 `.reasoning` / `.msg-sys`
- * 样式，不新增 UI 块。
+ * 应用模式历史 assistant 消息的安全 HTML（v0.12.6 MDH-M-002；v0.13.0 U3-1 组件化）。
+ * 仅用于非字符串 content——字符串旧路径仍由 app.js 直接 `renderMarkdown`。
+ *
+ * 组件（沿用既有 .reasoning 样式 + 新 .app-card / .app-results / .app-cites 令牌）：
+ *   · thinking → 默认折叠的「思考过程」，带字数（协议无耗时字段，诚实显示字数）；
+ *   · 搜索 → 可展开卡片「搜索：关键词 → 命中 N 条」，结果含标题/站点/摘要/链接；错误态显式标红；
+ *   · 阅读 → 「已阅读页面」卡（标题 / URL；signature 永不输出）；
+ *   · 引用 → 编号参考列表，可点「↩ 定位来源」跳到对应结果卡；结果卡可回跳引用编号；
+ *   · 未知块 → app-projection 给出「暂不支持的协议块」可读降级（不丢正文、不出 [object Object]）。
  *
  * 转义边界：正文经 `renderMarkdown`（内部逐行 `esc`），其余文字全部 `esc`——未知块类型、
- * 搜索标题、URL、引用等来自外部协议/上游的字段一律当不可信文本处理。
+ * 搜索标题、URL、引用等来自外部协议/上游的字段一律当不可信文本处理；外链只允许 http(s)。
  * @param {any} content
  * @returns {string}
  */
+let appHistorySeq = 0;
+
+/** 只允许 http(s) 的链接；javascript:/data: 等退化为纯文本（XSS 防线）。 */
+function safeAppUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  try {
+    const u = new URL(s);
+    return u.protocol === 'http:' || u.protocol === 'https:' ? s : '';
+  } catch {
+    return '';
+  }
+}
+
+/** @param {string} url @param {string} label @param {string} cls */
+function appLink(url, label, cls) {
+  const safe = safeAppUrl(url);
+  const text = esc(label);
+  if (!safe) return '<span class="' + cls + '">' + text + '</span>';
+  return '<a class="' + cls + '" href="' + esc(safe) + '" target="_blank" rel="noopener noreferrer">' + text + '</a>';
+}
+
 export function appHistoryHtml(content) {
   const p = projectAppContent(content);
+  const prefix = 'apph-' + (++appHistorySeq) + '-';
   /** @type {string[]} */
   const html = [];
+  /** @type {Array<{url: string, anchor: string, title: string}>} */
+  const sources = [];
+  /** @type {Map<string, number>} */
+  const citeByUrl = new Map();
+  p.citations.forEach((c, i) => { if (c.url && !citeByUrl.has(c.url)) citeByUrl.set(c.url, i); });
+  /** @param {string} url @param {string} anchor @param {string} title */
+  const citeBack = (url, anchor, title) => {
+    if (!url || !citeByUrl.has(url)) return '';
+    const i = /** @type {number} */ (citeByUrl.get(url));
+    const citeId = prefix + 'cite-' + (i + 1);
+    return '<div class="app-result-acts"><a class="app-cite-back" href="#' + esc(citeId) + '" data-cite="' + esc(citeId) + '">↩ 引用 ' + (i + 1) + '</a></div>';
+  };
+
+  // ① 思考过程：默认折叠 + 字数（协议无耗时字段；不编造）
   const think = p.thinking.filter(Boolean);
   if (think.length) {
+    const chars = think.join('').length;
     html.push(
-      '<details class="reasoning"><summary><span class="r-chev" aria-hidden="true">▸</span><span>思考过程</span></summary>' +
+      '<details class="reasoning"><summary><span class="r-chev" aria-hidden="true">▸</span><span>思考过程</span><span class="think-meta">' + chars + ' 字</span></summary>' +
         '<div class="body">' +
         esc(think.join('\n\n')) +
         '</div></details>'
     );
   }
-  for (const s of p.searches) {
+
+  // ② 搜索卡：可展开；错误态显式可见（不是「0 条」静默）
+  for (let si = 0; si < p.searches.length; si += 1) {
+    const s = p.searches[si];
     const q = s.queries.length ? s.queries.join('、') : '（无关键词）';
     if (s.error) {
-      html.push('<div class="msg-sys">⚠ 搜索失败：' + esc(q) + '（' + esc(s.error) + '）</div>');
+      html.push(
+        '<div class="app-card app-card-err app-search" role="group" aria-label="搜索失败">' +
+          '<div class="app-card-body app-card-warn">🔍 搜索失败：' + esc(q) + '（' + esc(s.error) + '）——本次没有可用搜索结果。</div>' +
+          '</div>'
+      );
       continue;
     }
     const n = s.results.length;
-    let line = '🔍 搜索：' + q + (n ? ' · ' + n + ' 条' : '');
-    const titles = s.results.map((r) => r.title || r.url).filter(Boolean).slice(0, 5);
-    if (titles.length) line += '（来源：' + titles.join('；') + '）';
-    html.push('<div class="msg-sys">' + esc(line) + '</div>');
+    /** @type {string[]} */
+    const items = [];
+    for (let ri = 0; ri < n; ri += 1) {
+      const r = s.results[ri];
+      const anchor = prefix + 's' + si + 'r' + ri;
+      sources.push({ url: r.url, anchor, title: r.title });
+      const title = r.title || r.url || '（无标题）';
+      items.push(
+        '<li class="app-result" id="' + esc(anchor) + '">' +
+          '<div class="app-result-head">' + appLink(r.url, title, 'app-result-title') +
+            (r.site_name ? '<span class="app-site">' + esc(r.site_name) + '</span>' : '') +
+          '</div>' +
+          (r.snippet ? '<p class="app-snippet">' + esc(r.snippet) + '</p>' : '') +
+          (r.url ? '<div class="app-url">' + esc(r.url) + '</div>' : '') +
+          citeBack(r.url, anchor, title) +
+          '</li>'
+      );
+    }
+    const list = n
+      ? '<ol class="app-results">' + items.join('') + '</ol>'
+      : '<div class="app-card-body app-empty">没有命中结果（上游返回 0 条）。</div>';
+    html.push(
+      '<details class="app-card app-search">' +
+        '<summary class="app-card-head">' +
+          '<span class="app-card-ico" aria-hidden="true">🔍</span>' +
+          '<span class="app-card-title">搜索：<b>' + esc(q) + '</b></span>' +
+          '<span class="app-card-meta">→ 命中 ' + n + ' 条</span>' +
+          '<span class="app-chev" aria-hidden="true">▸</span>' +
+        '</summary>' +
+        list +
+        '</details>'
+    );
   }
-  for (const f of p.fetches) {
+
+  // ③ 阅读卡：已阅读页面（标题 / URL；signature 绝不输出）；错误态同样显式
+  for (let fi = 0; fi < p.fetches.length; fi += 1) {
+    const f = p.fetches[fi];
+    const anchor = prefix + 'f' + fi;
     if (f.error) {
-      html.push('<div class="msg-sys">⚠ 阅读失败：' + esc(f.title || f.url || '（未提供地址）') + '（' + esc(f.error) + '）</div>');
+      html.push(
+        '<div class="app-card app-card-err app-fetch" id="' + esc(anchor) + '" role="group" aria-label="阅读失败">' +
+          '<div class="app-card-head"><span aria-hidden="true">📄</span><span class="app-card-title">阅读失败：' + esc(f.title || f.url || '（未提供地址）') + '</span>' +
+            '<span class="app-card-meta">错误 ' + esc(f.error) + '</span></div>' +
+          '<div class="app-card-body app-card-warn">⚠ 阅读失败：' + esc(f.title || f.url || '（未提供地址）') + '（' + esc(f.error) + '）</div>' +
+          '</div>'
+      );
       continue;
     }
-    const label = f.title ? (f.url ? f.title + ' — ' + f.url : f.title) : (f.url || '（未提供地址）');
-    html.push('<div class="msg-sys">📄 阅读：' + esc(label) + '</div>');
-  }
-  if (p.text.trim()) html.push(renderMarkdown(p.text));
-  if (p.citations.length) {
+    sources.push({ url: f.url, anchor, title: f.title });
+    const label = f.title || f.url || '（未提供标题）';
     html.push(
-      '<div class="msg-sys">参考：' +
-        esc(p.citations.map((c) => [c.title, c.url].filter(Boolean).join(' — ')).join('；')) +
+      '<div class="app-card app-fetch" id="' + esc(anchor) + '">' +
+        '<div class="app-card-head"><span aria-hidden="true">📄</span><span class="app-card-title">已阅读页面</span>' +
+          (f.action ? '<span class="app-card-meta">' + esc(f.action) + '</span>' : '') +
+        '</div>' +
+        '<div class="app-card-body">' + appLink(f.url, label, 'app-fetch-title') +
+          (f.url ? '<div class="app-url">' + esc(f.url) + '</div>' : '') +
+          citeBack(f.url, anchor, label) +
+        '</div>' +
         '</div>'
     );
   }
-  for (const r of p.refusals) html.push('<div class="msg-sys">' + esc(r) + '</div>');
+
+  // ④ 正文：合并 text 块 → 既有 renderMarkdown（旧纯文本/安全路径不变）
+  if (p.text.trim()) html.push(renderMarkdown(p.text));
+
+  // ⑤ 引用：编号参考列表；能按 URL 对上来源的给「↩ 定位来源」，结果卡回跳引用编号
+  if (p.citations.length) {
+    const items = p.citations.map((c, i) => {
+      const num = i + 1;
+      const citeId = prefix + 'cite-' + num;
+      const label = c.title || c.url || '（未命名来源）';
+      const src = c.url ? sources.find((x) => x.url && x.url === c.url) : null;
+      const jump = src
+        ? ' <a class="app-cite-jump" href="#' + esc(src.anchor) + '" data-jump="' + esc(src.anchor) + '" aria-label="定位到引用 ' + num + ' 的来源">↩ 定位来源</a>'
+        : '';
+      const urlText = (c.title && c.url) ? ' <span class="app-url">' + esc(c.url) + '</span>' : '';
+      return '<li id="' + esc(citeId) + '">' + appLink(c.url, label, 'app-cite-link') + urlText + jump + '</li>';
+    });
+    html.push(
+      '<section class="app-cites" aria-label="参考来源">' +
+        '<div class="app-cites-head">参考：' + p.citations.length + ' 条</div>' +
+        '<ol>' + items.join('') + '</ol>' +
+        '</section>'
+    );
+  }
+
+  // ⑥ 拒答：固定撤回卡（不展示被撤正文——历史里本来就只有固定文案）
+  for (const r of p.refusals) html.push('<div class="app-card app-refusal"><div class="app-card-body">🛑 ' + esc(r) + '</div></div>');
+
+  // ⑦ 未知块：可读降级（label 由 app-projection 统一给出「暂不支持的协议块」；esc 防 XSS）
   for (const u of p.unknown) html.push('<div class="msg-sys">⚠ ' + esc(u.label) + '</div>');
   return html.join('');
 }

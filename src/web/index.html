@@ -10,7 +10,7 @@
 <script>(function(){try{var p=localStorage.getItem('mingdao-theme');var d=p==='dark'||(p!=='light'&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.setAttribute('data-theme',d?'dark':'light');}catch(e){document.documentElement.setAttribute('data-theme','dark');}})();</script>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon-192.png" type="image/png">
-<meta name="theme-color" content="#0E0F11">
+<meta name="theme-color" id="themeColorMeta" content="#0E0F11">
 <style>
 /* ============================================================================
    设计令牌 · 唯一来源 docs/DESIGN-UI-v2.md §2（v2.1，吸收 WorkBuddy 规范：§14）
@@ -1132,6 +1132,161 @@ textarea.fld{resize:vertical}
 .toast .toast-act{flex:none;margin-left:var(--sp-2);padding:1px var(--sp-2);background:none;border:1px solid var(--border);border-radius:var(--r-chip);color:var(--brand);font-size:var(--fs-caption);cursor:pointer;white-space:nowrap}
 .toast .toast-act:hover{background:var(--bg-3)}
 @keyframes toastIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+
+/* ============================================================================
+   v0.13.0 U2 / U3 追加层（只增不改旧规则；全部引用既有令牌，暗/亮自动镜像）
+   U2：<560 顶栏收敛 + composer 两行 + 常驻运行入口 + 900–1180 左栏覆盖展开 + 44px 触控
+   U3：历史协议卡（app-card / app-results / app-cites）、数据去向条、费用明细
+   ============================================================================ */
+/* —— 顶栏「运行」常驻入口（≥560 可见；<560 收进 ⋯ 菜单） —— */
+#runEntryBtn{display:inline-flex;align-items:center;gap:5px;height:30px;padding:0 var(--sp-2);border:1px solid transparent;background:transparent;border-radius:var(--r-control);color:var(--fg-2);font-size:var(--fs-caption);white-space:nowrap;flex:none}
+#runEntryBtn:hover{background:var(--bg-2);border-color:var(--border);color:var(--fg-1)}
+#runEntryBtn[aria-expanded="true"]{background:var(--bg-3);border-color:var(--border);color:var(--fg-1)}
+#runEntryBtn .hre-dot,.hdr-more-item .hre-dot{width:7px;height:7px;border-radius:50%;background:var(--fg-3);flex:none}
+#runEntryBtn.is-busy .hre-dot{background:var(--brand);animation:rs-breathe 1.8s ease-in-out infinite}
+#runEntryBtn.is-aborted .hre-dot{background:var(--err)}
+#runEntryBtn .hre-count{font-family:var(--mono);font-size:var(--fs-micro);color:var(--fg-3)}
+#hdrMoreBtn{display:none}
+#hdrMoreMenu{position:fixed;right:var(--sp-2);top:calc(var(--hdr-h,56px) + var(--sp-1));z-index:80;min-width:220px;padding:var(--sp-1);background:var(--bg-2);border:1px solid var(--border);border-radius:var(--r-card);box-shadow:var(--shadow-pop);display:flex;flex-direction:column;gap:2px}
+.hdr-more-item{display:flex;align-items:center;gap:var(--sp-2);width:100%;min-height:40px;padding:var(--sp-2) 10px;border:0;border-radius:var(--r-control);background:transparent;color:var(--fg-1);text-align:left;font-size:var(--fs-body-s);white-space:nowrap;cursor:pointer}
+.hdr-more-item:hover{background:var(--bg-3)}
+.hdr-more-item .hmi-k{color:var(--fg-3);font-family:var(--mono);font-size:var(--fs-micro);margin-left:auto}
+.hdr-more-sep{height:1px;background:var(--border);margin:var(--sp-1) 0}
+#composerMoreMenu{position:absolute;left:var(--sp-2);right:var(--sp-2);bottom:calc(100% - 4px);z-index:85;padding:var(--sp-1);background:var(--bg-2);border:1px solid var(--border);border-radius:var(--r-card);box-shadow:var(--shadow-pop);display:flex;flex-direction:column;gap:2px}
+#composerMoreBtn{display:none}
+/* 桌面端：工具条与原顺序一致（input 之后、send 之前），只是包了一层便于 <560 横滑。 */
+#composerTools{display:flex;align-items:flex-end;gap:var(--sp-2);min-width:0;flex:0 1 auto}
+footer{position:relative}
+@media (prefers-reduced-motion:reduce){#runEntryBtn.is-busy .hre-dot{animation:none}}
+
+/* —— 900–1180 左栏：默认 48px 图标列；点 ☰ 以覆盖式展开 240px（不推开正文） —— */
+body.side-mid #sideNavRailBtn{display:inline-flex}
+body.side-mid.side-mid-open #sideNavRailBtn{border-color:var(--border);color:var(--fg-2)}
+body.side-mid.side-mid-open #sideNav{width:240px;z-index:55;box-shadow:var(--shadow-pop)}
+body.side-mid.side-mid-open #sideNav .sn-title,
+body.side-mid.side-mid-open #sideNav .sn-sec-title,
+body.side-mid.side-mid-open #sideNav .sn-group,
+body.side-mid.side-mid-open #sideNav .sn-item-label,
+body.side-mid.side-mid-open #sideNav .sn-ws,
+body.side-mid.side-mid-open #sideNavNew .sn-label,
+body.side-mid.side-mid-open #sideNavCollapse{display:flex}
+body.side-mid.side-mid-open #sideNav #sideNavRecentToggle{display:flex}
+body.side-mid.side-mid-open #sideNavSessions .sn-item-label{display:block}
+body.side-mid.side-mid-open #sideNavNew .sn-label{display:inline}
+body.side-mid.side-mid-open #sideNavSessions .sn-group{display:block}
+body.side-mid.side-mid-open #sideNavWsIcon{display:none}
+body.side-mid.side-mid-open .sn-head::before{content:none}
+body.side-mid.side-mid-open #sideNavSessions .sn-item{min-height:36px}
+/* mid 展开时把「48px 图标列」的收缩尺寸还原为正常侧栏布局（否则标签虽显示但被 36px 宽截断）。 */
+body.side-mid.side-mid-open #sideNav .sn-body{align-items:stretch;padding:10px var(--sp-2)}
+body.side-mid.side-mid-open .sn-head{padding:10px var(--sp-3);justify-content:flex-start}
+body.side-mid.side-mid-open #sideNavNew{width:100%;padding:var(--sp-2) 10px;gap:var(--sp-2)}
+body.side-mid.side-mid-open #sideNavSessions .sn-item{width:100%;justify-content:flex-start;padding:6px var(--sp-2);gap:var(--sp-2)}
+body.side-mid.side-mid-open #sideNavSessions .sn-item.on{box-shadow:inset 2px 0 0 var(--brand)}
+body.side-mid.side-mid-open .sn-sec-row{justify-content:flex-start}
+body.side-mid.side-mid-open #sideNavSessions .sn-item-label{visibility:visible}
+
+/* —— 应用模式数据去向条（输入区上方 / 与 #composer 同宽） —— */
+.app-dest{max-width:860px;margin:0 auto var(--sp-2);display:flex;flex-wrap:wrap;align-items:center;gap:4px var(--sp-2);padding:var(--sp-1) 10px;border:1px solid var(--border);border-radius:var(--r-chip);background:var(--bg-1);color:var(--fg-2);font-size:var(--fs-micro);line-height:var(--lh-micro)}
+.app-dest:empty{display:none}
+.app-dest .ad-item{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.app-dest .ad-item b{color:var(--fg-1);font-weight:600}
+.app-dest .ad-sep{color:var(--fg-3)}
+.app-dest .ad-on b{color:var(--brand)}
+.app-dest .ad-warn b{color:var(--warn)}
+.app-dest .ad-reason{flex:1 1 100%;color:var(--warn);font-size:var(--fs-micro);line-height:1.6;white-space:normal}
+.app-dest .ad-attach{flex:1 1 100%;color:var(--warn);font-size:var(--fs-micro);line-height:1.6;white-space:normal}
+
+/* —— 应用模式历史协议块组件（U3-1；安全 HTML 由 util.js#appHistoryHtml 生成） —— */
+.app-card{margin:var(--sp-2) 0;border:1px solid var(--border);border-radius:var(--r-card);background:var(--bg-1);overflow:hidden}
+.app-card>summary{display:flex;align-items:center;gap:var(--sp-2);min-height:32px;padding:5px var(--sp-3);cursor:pointer;list-style:none;color:var(--fg-2);font-size:var(--fs-caption);line-height:var(--lh-caption)}
+.app-card>summary::-webkit-details-marker{display:none}
+.app-card>summary:hover{background:var(--bg-3);color:var(--fg-1)}
+.app-card .app-chev{margin-left:auto;color:var(--fg-3);font-size:var(--fs-micro);transition:transform var(--dur-3) var(--ease);flex:none}
+.app-card[open] .app-chev{transform:rotate(90deg)}
+.app-card-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg-1)}
+.app-card-title b{font-weight:600}
+.app-card-meta{margin-left:auto;color:var(--fg-2);font-family:var(--mono);font-size:var(--fs-micro);white-space:nowrap;flex:none}
+.app-card-err{border-color:var(--line-warn)}
+.app-card-err>summary{color:var(--warn)}
+.app-card-err .app-card-meta{color:var(--warn)}
+.app-card-body{padding:var(--sp-2) var(--sp-3);border-top:1px solid var(--border);font-size:var(--fs-caption);color:var(--fg-2)}
+.app-card-warn{color:var(--warn)}
+.app-results{list-style:none;margin:0;padding:var(--sp-2) var(--sp-3);border-top:1px solid var(--border);display:flex;flex-direction:column;gap:var(--sp-2)}
+.app-result{padding:var(--sp-2) 10px;border:1px solid var(--border-weak);border-radius:var(--r-chip);background:var(--bg-2)}
+.app-result-head{display:flex;gap:var(--sp-2);align-items:baseline;flex-wrap:wrap}
+.app-result-head a{color:var(--fg-1);font-size:var(--fs-caption);line-height:var(--lh-caption);text-decoration:underline;text-underline-offset:2px;word-break:break-word}
+.app-site{font-size:var(--fs-micro);color:var(--fg-2);white-space:nowrap}
+.app-snippet{margin:3px 0 0;font-size:var(--fs-micro);line-height:1.65;color:var(--fg-2);word-break:break-word}
+.app-url{font-family:var(--mono);font-size:var(--fs-micro);color:var(--fg-3);word-break:break-all;margin-top:2px}
+.app-result-acts{display:flex;gap:var(--sp-2);margin-top:3px;font-size:var(--fs-micro)}
+.app-cite-back{font-size:var(--fs-micro);color:var(--fg-2);text-decoration:none}
+.app-cites{margin:var(--sp-2) 0;border:1px solid var(--border);border-radius:var(--r-card);background:var(--bg-1);padding:var(--sp-2) var(--sp-3)}
+.app-cites-head{font-size:var(--fs-caption);font-weight:600;color:var(--fg-2);margin-bottom:var(--sp-1)}
+.app-cites ol{margin:0;padding-left:var(--sp-5);font-size:var(--fs-caption);line-height:1.7;color:var(--fg-2)}
+.app-cites a{color:var(--fg-1);text-decoration:underline;text-underline-offset:2px;word-break:break-word}
+.app-cite-jump{margin-left:var(--sp-2);font-size:var(--fs-micro);color:var(--fg-2);text-decoration:none;white-space:nowrap}
+.app-cite-jump:hover{color:var(--brand)}
+.app-fetch{padding:var(--sp-2) var(--sp-3);font-size:var(--fs-caption)}
+.app-fetch-head{display:flex;align-items:center;gap:var(--sp-2);color:var(--fg-2);font-size:var(--fs-caption);flex-wrap:wrap}
+.app-fetch-title{color:var(--fg-1);font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+.app-fetch .app-url{margin-top:3px}
+.app-fetch-acts{margin-top:2px;font-size:var(--fs-micro)}
+.app-empty{font-size:var(--fs-caption);color:var(--fg-2);padding:2px 0}
+.app-flash{outline:2px solid var(--focus-ring);outline-offset:2px;border-radius:var(--r-chip);transition:outline-color var(--dur-3) var(--ease)}
+
+/* —— 右栏本轮费用明细（U3-5；六行 + 未完整计价说明） —— */
+.cost-detail{flex:none;margin:0 var(--sp-3) var(--sp-2);border:1px solid var(--border);border-radius:var(--r-card);background:var(--bg-3);overflow:hidden}
+.cost-detail>summary{display:flex;align-items:center;gap:6px;padding:6px 8px;cursor:pointer;font-size:var(--fs-caption);color:var(--fg-2);list-style:none}
+.cost-detail>summary::-webkit-details-marker{display:none}
+.cost-detail>summary:hover{color:var(--fg-1)}
+.cost-total{margin-left:auto;font-family:var(--mono);font-size:var(--fs-micro);font-variant-numeric:tabular-nums;color:var(--fg-2)}
+.cost-total.unknown{color:var(--warn);font-family:var(--sans)}
+.cost-lines{padding:2px 8px 6px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:3px}
+.cost-row{display:grid;grid-template-columns:52px minmax(0,1fr) auto;gap:6px;align-items:baseline;font-size:var(--fs-micro);line-height:var(--lh-micro)}
+.cost-k{color:var(--fg-2)}
+.cost-c{color:var(--fg-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cost-v{font-family:var(--mono);font-variant-numeric:tabular-nums;color:var(--fg-1);white-space:nowrap}
+.cost-v.unknown{color:var(--warn);font-family:var(--sans)}
+.cost-note{padding:0 8px 6px;font-size:var(--fs-micro);line-height:1.6;color:var(--fg-2)}
+.cost-note.warn{color:var(--warn)}
+.cost-empty{font-size:var(--fs-micro);color:var(--fg-2);padding:2px 0}
+
+/* —— <560px：顶栏 ☰ / 标题 / ⋯；composer 两行；主要触控目标 ≥44px —— */
+@media (max-width:560px){
+  header{gap:6px;padding:var(--sp-2);overflow:visible;min-height:56px}
+  header .logo,#wsSel,header .hdr-vsep{display:none}
+  #crumb{flex:1 1 auto;max-width:none;min-width:0;height:44px}
+  header .hdr-right{flex:none;gap:0;overflow:visible}
+  header .hdr-right .spacer{display:none}
+  #paletteBtn,#cfgBtn,#themeBtn,#updateBtn,#runEntryBtn{display:none}
+  #hdrMoreBtn{display:inline-flex;width:44px;height:44px;align-items:center;justify-content:center;padding:0;font-size:var(--fs-title);line-height:1}
+  #sideNavRailBtn{display:inline-flex;min-width:44px;min-height:44px;align-items:center;justify-content:center;padding:0}
+  .hdr-more-item{min-height:44px}
+
+  footer{padding:10px var(--sp-2)}
+  #appDestBar{margin:0 auto var(--sp-2)}
+  #composer{display:flex;flex-wrap:wrap;gap:6px;align-items:flex-end}
+  #input{flex:1 1 100%;width:100%;order:0;min-width:240px;min-height:48px}
+  #composer #attachBtn{order:1;display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;padding:0 var(--sp-2);flex:none}
+  #composer #composerTools{order:2;flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:6px;overflow-x:auto;scrollbar-width:none}
+  #composer #composerTools::-webkit-scrollbar{display:none}
+  #composer #appSearchBtn{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;padding:0 var(--sp-2);flex:none}
+  #composer #sessSettingsBtn,#composer .jr-chk{display:none}
+  #composer #composerMoreBtn{order:2;display:inline-flex;align-items:center;justify-content:center;flex:none;min-width:44px;min-height:44px;padding:0 var(--sp-2);font-size:var(--fs-body);line-height:1}
+  #sendBtn{order:3;min-height:44px;min-width:68px;padding:0 var(--sp-3);white-space:nowrap;flex:none}
+  #sideNavSessions .sn-item{min-height:44px}
+  .cost-detail>summary{min-height:44px}
+}
+
+/* —— 1100px 以下覆盖式运行 drawer 在手机上占满宽度（4 tab + 交付物仍全在） —— */
+@media (max-width:560px){
+  body.narrow-run.run-drawer #runPanel{width:100vw;max-width:100vw;border-left:0}
+  .rp-tabs .seg{height:44px}
+}
+.usage.usage-unknown{color:var(--warn)}
+.banner-act{margin-left:var(--sp-2);padding:1px var(--sp-2);border:1px solid var(--border);border-radius:var(--r-chip);background:var(--bg-2);color:var(--fg-1);font-size:var(--fs-micro);white-space:nowrap;cursor:pointer}
+.banner-act:hover{background:var(--bg-3)}
 </style>
 </head>
 <body class="side-wide">
@@ -1152,10 +1307,16 @@ textarea.fld{resize:vertical}
   <span id="cfgMsg" class="badge" hidden></span>
   <div class="hdr-right">
     <div class="spacer"></div>
+    <!-- v0.13.0 U2-2：常驻「运行」入口（运行态点 + 后台任务数）——宽屏开合右栏，<1100 开覆盖式 drawer。
+         <560px 收进 #hdrMoreMenu（顶栏只留 ☰ / 标题 / ⋯）。 -->
+    <button id="runEntryBtn" type="button" title="展开 / 收起本轮运行（轨迹 · 子 Agent · 任务 · 仪表盘）" aria-label="本轮运行" aria-expanded="false" aria-controls="runPanel"><span class="hre-dot" aria-hidden="true"></span><span class="hre-label">运行</span><span class="hre-count" id="runEntryCount" hidden></span></button>
     <button id="paletteBtn" class="hdr-icon" title="搜索或运行命令（⌘K / Ctrl+K）" aria-haspopup="dialog" aria-label="搜索或运行命令">⌘K <span class="palette-label">搜索</span></button>
     <button id="cfgBtn" class="hdr-icon" title="设置" aria-label="设置">⚙</button>
     <button id="themeBtn" class="hdr-icon" title="切换明暗主题（跟随系统时由系统偏好决定）" aria-label="切换明暗主题">🌙</button>
     <button id="updateBtn" class="hdr-icon" title="检查更新（当前版本与升级方式）" aria-label="检查更新">⤓</button>
+    <!-- v0.13.0 U2：<560px 顶栏收敛为 ☰ / 标题 / ⋯；这个「更多」入口只在窄屏显示，
+         菜单里承接 运行 / ⌘K / 设置 / 主题 / 更新（原有 id 全部保留、点击行为复用）。 -->
+    <button id="hdrMoreBtn" class="hdr-icon" type="button" title="更多（运行 / 搜索 / 设置 / 主题 / 更新）" aria-label="更多操作" aria-haspopup="menu" aria-expanded="false" aria-controls="hdrMoreMenu">⋯</button>
     <!-- v0.6.27 §3.94：「历史会话」与左栏会话列表重复——保留 hidden 兼容节点（切换仍走 #sessions 的 change）。
          v2 M2 不动它：顶栏可见项只剩上面 7 个控件（= §12 的 6 组），这些节点不参与可见计数。 -->
     <select id="sessions" title="历史会话" hidden aria-label="历史会话"><option value="">历史会话</option></select>
@@ -1163,6 +1324,15 @@ textarea.fld{resize:vertical}
     <button id="newChat" hidden>新对话</button>
   </div>
 </header>
+<!-- v0.13.0 U2：窄屏顶栏「⋯」菜单（非模态 popover，走统一 overlay 管理器：Esc 关闭 / 关闭还焦点）。 -->
+<div id="hdrMoreMenu" role="menu" aria-label="更多操作" hidden>
+  <button type="button" role="menuitem" class="hdr-more-item" data-more-act="run"><span class="hre-dot" aria-hidden="true"></span><span id="hdrMoreRunLabel">运行</span><span class="hmi-k" id="hdrMoreRunCount"></span></button>
+  <div class="hdr-more-sep" aria-hidden="true"></div>
+  <button type="button" role="menuitem" class="hdr-more-item" data-more-act="palette">⌘K 搜索与命令<span class="hmi-k">⌘K</span></button>
+  <button type="button" role="menuitem" class="hdr-more-item" data-more-act="settings">⚙ 设置</button>
+  <button type="button" role="menuitem" class="hdr-more-item" data-more-act="theme">🌓 主题</button>
+  <button type="button" role="menuitem" class="hdr-more-item" data-more-act="update">⤓ 检查更新</button>
+</div>
 <!-- v0.6.28 §3.96：左侧空窄条已整体删除；抽屉开关移入顶栏 #sideNavRailBtn。 -->
 <!-- v0.6.27 §3.94：#legacyRailCompat 隐藏兼容节点已删除；轨迹/子Agent 由右栏四标签唯一承接。 -->
 <!-- v0.6.24 §3.88 左侧栏：设计稿三栏的会话列。只新增；顶栏既有入口一个不删。
@@ -1204,7 +1374,7 @@ textarea.fld{resize:vertical}
       <span class="rs-state" data-k="state"><span class="rs-dot" aria-hidden="true"></span><b id="rsState">空闲</b></span>
       <span class="rs-field rs-phase" data-k="phase"><span class="rs-sep" aria-hidden="true">·</span>阶段 <b id="rsPhase">等首帧</b></span>
       <span class="rs-field" data-k="elapsed"><span class="rs-sep" aria-hidden="true">·</span>已用 <b class="rs-num" id="rsElapsed">—</b></span>
-      <span class="rs-field" data-k="cost"><span class="rs-sep" aria-hidden="true">·</span>本轮费用 <b class="rs-num" id="rsCost">—</b></span>
+      <span class="rs-field" data-k="cost"><span class="rs-sep" aria-hidden="true">·</span><span id="rsCostLabel">本轮费用</span> <b class="rs-num" id="rsCost">—</b></span>
       <span class="rs-field" data-k="ctx"><span class="rs-sep" aria-hidden="true">·</span>上下文 <b class="rs-num" id="rsCtxPct">—</b><span class="rs-ctxbar" aria-hidden="true"><i id="rsCtxBar"></i></span></span>
       <span class="rs-detail" id="rsDetail"></span>
       <span class="rs-bg" id="rsBg" hidden></span>
@@ -1260,9 +1430,15 @@ textarea.fld{resize:vertical}
   <div id="steerStrip" hidden></div>
   <!-- v0.6.39 输入队列（next-turn）：生成中 Enter 排队，本轮结束后自动依次发出（不打断当前任务） -->
   <div id="queueStrip" hidden></div>
+  <!-- v0.13.0 U3-2：应用模式「数据去向条」——全局配置 / 本轮开关 / 实际模型 / 数据接收方。
+       内容由 app.js#renderAppDestBar 从 /api/state 的 appMode + appModeGate 生成；硬关时说明禁用原因。 -->
+  <div id="appDestBar" class="app-dest" role="note" aria-label="应用模式数据去向"></div>
   <div id="composer">
     <button id="attachBtn" type="button" title="上传图片或文本文件（图片需支持视觉的模型）" aria-label="添加附件">📎</button>
     <textarea id="input" rows="1" placeholder="输入任务…（Enter 发送 · Shift+Enter 换行）" aria-label="输入任务"></textarea>
+    <!-- v0.13.0 U2-1：<560px 时 #input 独占一行，第二行 = 附件 + 本工具条（可横滑）+ 发送；#composerTools 只是
+         视觉分组，桌面端仍是原来的单行顺序与 id。 -->
+    <div id="composerTools">
     <!-- v0.8.1 应用模式开关：开启后本轮由服务端执行联网搜索/深度思考/阅读链接（一轮只 1 次请求）。
          默认关闭（无 .on）：关闭时请求体与改动前完全一致；仅当 config.json 的 appApi.enabled=true
          时由 applyAppModeUI() 解除 hidden（服务端双闸门，未启用时不给用户一个"点了没反应"的按钮）。 -->
@@ -1272,7 +1448,15 @@ textarea.fld{resize:vertical}
          （send()/init() 仍按既有 id 读取），不再占输入区。 -->
     <button id="sessSettingsBtn" title="会话设置：模型 / 预设 / 权限（含生效值与来源）" aria-haspopup="dialog" aria-expanded="false"><b id="chipModel">模型</b><span class="sep">·</span><span id="chipPerm">权限</span></button>
     <label class="chk-label jr-chk" title="带上文：本轮系统提示注入最近会话日志（默认关＝全新开始）"><input type="checkbox" id="journalChk" class="chk">📌<span class="jr-chk-label">带上文</span></label>
+    </div>
+    <!-- v0.13.0 U2-1：<560px 的「更多」：会话设置（模型/权限）、带上文、打开设置（桌面端隐藏）。 -->
+    <button id="composerMoreBtn" type="button" title="更多输入选项（会话设置 / 带上文 / 打开设置）" aria-label="更多输入选项" aria-haspopup="menu" aria-expanded="false" aria-controls="composerMoreMenu">⋯</button>
     <button id="sendBtn" class="primary">发送</button>
+  </div>
+  <div id="composerMoreMenu" role="menu" aria-label="更多输入选项" hidden>
+    <button type="button" role="menuitem" class="hdr-more-item" data-cmore-act="sess">⚙ 会话设置（模型 / 权限）</button>
+    <button type="button" role="menuitem" class="hdr-more-item" data-cmore-act="journal">📌 带上文：<span id="cmoreJournalState">关</span></button>
+    <button type="button" role="menuitem" class="hdr-more-item" data-cmore-act="settings">⚙ 打开设置</button>
   </div>
 </footer>
 
@@ -1284,6 +1468,13 @@ textarea.fld{resize:vertical}
   <!-- v2 M2 §4.5：顶栏费用徽标（#costBadge）移入右栏「本轮运行」卡片；点击→仪表盘标签，
        功能保留（数据仍是既有 15s /api/cache-stats，不新增轮询）。 -->
   <button id="rpCostBadge" type="button" class="rp-cost" title="今日费用 · 缓存命中 · 护栏（点击展开省钱仪表盘）" aria-label="今日费用与缓存统计">📊 —</button>
+  <!-- v0.13.0 U3-5：本轮费用明细（costBreakdown 六行：Token / 搜索 / 抓取 / 文件 / ASR / TTS）。
+       缺价或用量未知的行显示「未完整计价」而不是 ¥0；数据来自 done.costBreakdown，不新增轮询。 -->
+  <details id="costDetail" class="cost-detail">
+    <summary id="costDetailSummary">💰 费用明细<span id="costDetailTotal" class="cost-total">—</span></summary>
+    <div id="costLines" class="cost-lines"></div>
+    <div id="costNote" class="cost-note"></div>
+  </details>
   <!-- §3.82：空结构占位（hidden）。真实的「会话配置 + 本轮数据」按 §3.90 收进下方可折叠
        「概览」区块；这里保留旧锚点，避免历史回归脚本对 rp-top 位置的断言失效。 -->
   <div class="rp-top" hidden aria-hidden="true"></div>
@@ -1322,7 +1513,7 @@ textarea.fld{resize:vertical}
           <div class="rp-metric"><span class="l">工具步数</span><span class="v" data-rk="tools" id="rpTools">0</span></div>
           <div class="rp-metric"><span class="l">本轮用时</span><span class="v" id="rpTime">—</span></div>
           <div class="rp-metric wide"><span class="l">上下文占用</span><span class="v" data-rk="ctx" id="rpCtx">—</span><div class="rp-ctxbar"><i id="rpCtxBar"></i></div></div>
-          <div class="rp-metric wide"><span class="l">本轮费用（估算）</span><span class="v" data-rk="cost" id="rpCost">—</span></div>
+          <div class="rp-metric wide"><span class="l" id="rpCostLabel">本轮费用</span><span class="v" data-rk="cost" id="rpCost">—</span></div>
         </div>
       </section>
     </div>
@@ -1379,6 +1570,8 @@ textarea.fld{resize:vertical}
           <!-- v0.10.0：缓存命中口径说明（文案由 renderDashboard 从 viewmodel.CACHE_HIT_TITLE 写入，
                与底部状态栏 #cacheSeg 的 tooltip 同源；只增不删，不改 hit/(hit+miss) 口径）。 -->
           <div id="dashCacheNote" class="dash-cache-note"></div>
+          <!-- v0.13.0 U3-4：日上限口径说明——只覆盖已记录费用；今日未完整计价次数显式给出。 -->
+          <div id="dashCostNote" class="dash-cache-note"></div>
           <div class="dash-gauge-wrap">
             <svg id="rateGauge" viewBox="0 0 120 120" width="120" height="120"></svg>
             <div class="gauge-label"><b id="rateGaugeNum">—</b><span>命中率</span></div>

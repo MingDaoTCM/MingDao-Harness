@@ -128,7 +128,11 @@ export function fmtRunTools(n) {
  * @returns {string} 无金额时返回空串
  */
 export function fmtRunCost(cost) {
-  const m = String(cost || '').match(/≈¥[0-9.]+/);
+  const s = String(cost || '');
+  // v0.13.0 U3-4：上游缺 usage / 缺价时成本是「未知」——绝不能被当成 ¥0 或「—」。
+  if (s.includes('部分费用未知')) return '部分费用未知';
+  if (s.includes('未知')) return '未知';
+  const m = s.match(/≈¥[0-9.]+/);
   return m ? m[0] : '';
 }
 
@@ -1022,4 +1026,127 @@ export function runA11yAnnouncement(prev, snap) {
     phase,
     stopping,
   };
+}
+
+// ============================================================================
+// v0.13.0 U2 / U3：窄屏入口与应用模式展示（纯函数：不读 DOM、不读时钟、不读存储）
+// ============================================================================
+
+/**
+ * `<meta name="theme-color">` 的取值：与 index.html 的初始值一致（暗色 #0E0F11）。
+ * U2-4：切换主题时由 app.js 写回 meta（system 偏好已先解析成 dark/light 再传入）。
+ * @param {unknown} theme
+ * @returns {string}
+ */
+export function themeColorFor(theme) {
+  return theme === 'light' ? '#FFFFFF' : '#0E0F11';
+}
+
+/**
+ * 本轮费用标签（U3-4）：已确认金额 → 「本轮已确认费用」；未知/无数据 → 「本轮费用」。
+ * 未知时值本身显示「未知 / 部分费用未知」（由 fmtRunCost 负责），不会显示虚假的 ¥0。
+ * @param {unknown} cost
+ * @returns {'本轮已确认费用'|'本轮费用'}
+ */
+export function runCostLabel(cost) {
+  const s = String(cost || '');
+  if (s.includes('未知')) return '本轮费用';
+  return fmtRunCost(s) ? '本轮已确认费用' : '本轮费用';
+}
+
+/**
+ * costBreakdown（src/pricing.js#buildAppCostBreakdown）→ 六行明细视图（U3-5）。
+ *
+ * - 六行固定：Token / 搜索 / 抓取 / 文件 / ASR / TTS；
+ * - 金额是 `null` / 缺失 → 「未完整计价」（**绝不**显示 ¥0）；已知 0（未发生该项）才显示 ¥0.0000；
+ * - Token 不适用（非 token 计价）→ 「不适用」；
+ * - complete=false 时 total 为「未完整计价」，note 说明哪些行缺价/未知。
+ *
+ * @param {any} bd buildAppCostBreakdown 的返回值
+ * @returns {{rows: Array<{key: string, label: string, count: string, value: string, unknown: boolean}>, complete: boolean, unknown: boolean, partial: boolean, total: string, missing: string[], note: string}|null}
+ */
+export function costBreakdownView(bd) {
+  if (!bd || typeof bd !== 'object') return null;
+  const amounts = bd.amounts && typeof bd.amounts === 'object' ? bd.amounts : {};
+  const tokens = bd.tokens && typeof bd.tokens === 'object' ? bd.tokens : null;
+  /** @param {unknown} v */
+  const yuan = (v) => (typeof v === 'number' && Number.isFinite(v) ? '¥' + v.toFixed(4) : '');
+  /** @type {Array<{key: string, label: string, count: string, value: string, unknown: boolean}>} */
+  const rows = [];
+  /** @param {string} key @param {string} label @param {string} count @param {string} value */
+  const push = (key, label, count, value) => {
+    const known = typeof value === 'string' && value !== '';
+    rows.push({ key, label, count, value: known ? value : '未完整计价', unknown: !known });
+  };
+  const tokenApplicable = !(tokens && tokens.applicable === false);
+  const tokenCount = tokenApplicable
+    ? '↑' + fmtTok(Math.max(0, Number(tokens && tokens.input) || 0)) + ' ↓' + fmtTok(Math.max(0, Number(tokens && tokens.output) || 0))
+    : '不适用';
+  push('tokens', 'Token', tokenCount, tokenApplicable ? yuan(amounts.tokens) : '不适用');
+  push('webSearch', '搜索', bd.webSearchRequests == null ? '次数未知' : Math.max(0, Number(bd.webSearchRequests) || 0) + ' 次', yuan(amounts.webSearch));
+  push('webFetch', '抓取', bd.webFetchRequests == null ? '次数未知' : Math.max(0, Number(bd.webFetchRequests) || 0) + ' 次', yuan(amounts.webFetch));
+  push('filePages', '文件', bd.filePages == null ? '页数未知' : Math.max(0, Number(bd.filePages) || 0) + ' 页', yuan(amounts.filePages));
+  push('asr', 'ASR', bd.asrSeconds == null ? '时长未知' : Math.max(0, Number(bd.asrSeconds) || 0) + ' 秒', yuan(amounts.asr));
+  push('tts', 'TTS', bd.ttsBilledChars == null ? '字符未知' : Math.max(0, Number(bd.ttsBilledChars) || 0) + ' 字符', yuan(amounts.tts));
+
+  const missing = rows.filter((r) => r.unknown).map((r) => r.key);
+  const complete = bd.complete === true;
+  const anyKnown = rows.some((r) => !r.unknown && r.value !== '不适用');
+  let note = '';
+  if (complete) {
+    note = '已按价目表完整计价' + (bd.pricedAt ? '（' + String(bd.pricedAt) + '）' : '') + '；未使用的项目按 ¥0.0000 计。';
+  } else {
+    const names = rows.filter((r) => r.unknown).map((r) => r.label).join('、') || '部分项目';
+    note = '未完整计价：' + names + ' 缺价或用量未知——这些行不会按 ¥0 计入。' + (bd.usageUnknown === true ? ' 上游未返回 usage（用量未知）。' : '');
+  }
+  return {
+    rows,
+    complete,
+    unknown: bd.usageUnknown === true || !complete,
+    partial: !complete && anyKnown,
+    total: complete ? yuan(bd.total) : '未完整计价',
+    missing,
+    note,
+  };
+}
+
+/**
+ * 应用模式「数据去向条」纯视图（U3-2）。数据来自 /api/state 的 appMode / appModeGate：
+ *   appModeGate = {enabled, appModel, configured, fellBack, recipient, code, reason, ...}
+ * 状态四态：disabled（全局硬关）/ nokey（缺 Key）/ on（本轮开）/ off（全局开、本轮关）。
+ *
+ * @param {{enabled?: unknown, on?: unknown, model?: unknown, configured?: unknown, fellBack?: unknown, recipient?: unknown, keyReady?: unknown}} [p]
+ * @returns {{state: 'disabled'|'nokey'|'on'|'off', segments: Array<{k: string, v: string, kind: 'on'|'off'|'warn'|'muted'}>, recipient: string, reason: string, attachHint: string}}
+ */
+export function appDestView(p) {
+  const x = p || {};
+  const enabled = x.enabled === true;
+  const on = enabled && x.on === true;
+  const model = String(x.model || 'deepseek-flash');
+  const configured = String(x.configured || '');
+  const fellBack = x.fellBack === true;
+  const recipientRaw = String(x.recipient || 'DeepSeek 应用接口');
+  // 官方应用接口在 UI 上就是 DeepSeek（数据接收方）；自定义端点如实显示。
+  const recipient = /deepseek/i.test(recipientRaw) ? 'DeepSeek' : recipientRaw;
+  const keyReady = x.keyReady !== false;
+  const state = !enabled ? 'disabled' : !keyReady ? 'nokey' : on ? 'on' : 'off';
+  /** @type {Array<{k: string, v: string, kind: 'on'|'off'|'warn'|'muted'}>} */
+  const segments = [
+    { k: '全局配置', v: enabled ? '开' : '关', kind: enabled ? 'on' : 'off' },
+    { k: '本轮', v: !enabled ? '不可用' : on ? '开' : '关', kind: on ? 'on' : enabled ? 'off' : 'warn' },
+    { k: '实际模型', v: enabled ? model + (fellBack ? '（已回落）' : '') : '—', kind: fellBack ? 'warn' : 'off' },
+  ];
+  let reason = '';
+  if (!enabled) {
+    segments.push({ k: '数据去向', v: '未启用（不会调用 DeepSeek 应用接口）', kind: 'muted' });
+    reason = '本轮开关已禁用：全局配置 appApi.enabled=false（硬总开关）——在 config.json 里设为 true 并重启服务后才能启用。';
+  } else if (!keyReady) {
+    segments.push({ k: '数据去向', v: '缺 API Key，暂不会发送', kind: 'warn' });
+    reason = '未配置 DeepSeek API Key：请到「设置 › 模型与端点」填入 Key；未配置时应用模式请求会以缺 Key 失败。';
+  } else {
+    segments.push({ k: '数据去向', v: '数据将发送至 ' + recipient, kind: 'muted' });
+    if (fellBack) reason = '配置的 ' + (configured || '原模型') + ' 不支持应用工具，实际模型已回落为 ' + model + '；可在回落 banner 点「恢复原模型」。';
+  }
+  const attachHint = on ? '应用模式下附件不会上传：Web 尚未接入 Files，请关闭应用模式后再用附件。' : '';
+  return { state, segments, recipient, reason, attachHint };
 }
