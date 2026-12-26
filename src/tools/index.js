@@ -10,7 +10,8 @@ import { listSkills, loadSkill } from '../skills.js';
 import { unconfiguredEgressVerdict } from '../net-guard.js';
 import { spawn } from 'node:child_process';
 
-// 只读工具集合的单一来源：permissions.js 引用此导出，新增只读工具时只需改这里。
+// 只读工具集合的单一来源：permissions.js、tools-flow.js（只读档可见集）与 agent.js（只读子代理
+// 允许集）都从这里派生，新增只读工具时只需改这里（v0.13.0 H-08 收口：不再各自维护第二份集合）。
 //
 // v0.6.30（C3，报告四 H2 / 报告三 H-12）：**`fetch` 不再属于只读工具**。
 // 「只读」承诺的是"不写本地"，而 `fetch` 读的是网络、写的是**数据出门**——把它和 read 放在

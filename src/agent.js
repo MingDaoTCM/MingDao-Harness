@@ -10,7 +10,7 @@ import { trimMessages, messageTokens, approxTokens, sanitizeReasoningContent, wi
 import { compactConversation } from './compact.js';
 // 审计 M-1 §2.1 第 4 条（Pack 反向提权）：`makeToolCtx` 把内核 ctx 剪成"工具面向的 ctx"并冻结。
 // 两个对象从此分开：内核 ctx（makeCtx() 的产物）只在循环内用；工具只拿到 makeToolCtx() 的白名单对象。
-import { buildToolSchemas, dispatch, makeToolCtx } from './tools/index.js';
+import { buildToolSchemas, dispatch, makeToolCtx, READONLY_TOOLS, NET_TOOLS } from './tools/index.js';
 import { DEFAULT_MODEL, modelPreset } from './models.js';
 import { resolveModelCaps, safeBudget, EDGE_RATIO, isLocalBaseUrl } from './model-caps.js';
 // v0.6.18 §3.74：预检已读到引擎自述 n_ctx 时，**发请求前**按 n_ctx×0.8 clamp 预算（纯函数）。
@@ -500,14 +500,10 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
   // 会话级共享：调用方传入则复用（/model 切换、子代理均共享，undo 不丢失）
   const undo = undoStore || { backups: new Map() };
   const stepLimit = maxSteps || MAX_STEPS;
-  // 只读工具集合（子代理只读模式 + 并行批次共用）。v0.3.1 起含 git/fetch（只读、审计常用）
-  // v0.6.2（代码审计 P2-11）：**不要另写一份集合**——从只读档派生，把刻意差异写清楚。
-  // 此前这里是手写的第二份副本（与模块顶部的 READONLY_TIER_SET 内容相近但不同），
-  // 两处各自演化必然漂移（本仓已多次吃过"同一逻辑多份副本"的亏）。
-  //   差异（刻意，不是遗漏）：
-  //     · 去掉 task：子代理不再派子代理，避免无限嵌套与成本失控；
-  //     · 去掉 todo：子代理的任务清单不与主线程共享（主线程 todo 由主代理维护）。
-  const READONLY_TOOLS_SET = new Set([...READONLY_TIER_SET].filter((n) => n !== 'task' && n !== 'todo'));
+  // 只读子代理 allowed 集（v0.13.0 H-08）：**从权限引擎的 READONLY_TOOLS 派生**（单一来源；
+  // READONLY_TIER_SET 只是"只读档可见集"，含 fetch/NET_TOOLS 与 task/todo，不能拿来做放行集）。
+  // 仍剔除 task/todo（不派子代理/不共享清单）与全部 NET_TOOLS（fetch 出网必须走确认）。
+  const READONLY_TOOLS_SET = new Set([...READONLY_TOOLS].filter((n) => n !== 'task' && n !== 'todo' && !NET_TOOLS.has(n)));
   // 精确 token 计数：DeepSeek 词表，其他模型回退启发式
   const count = makeTokenCounter(modelName);
   // MCP 工具集（每次取，服务器晚就绪也能在后续轮次出现）
@@ -586,6 +582,10 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
             currentTurnProgress?.onSubagentProgress?.(info);
           } catch {}
         },
+        // v0.13.0 H-08：只读子代理只发权限引擎允许的只读工具——schema 与放行集同源；与父 preset 取交集。
+        ...(readOnly
+          ? { presetTools: [...READONLY_TOOLS_SET].filter((n) => !Array.isArray(cfg.presetTools) || cfg.presetTools.includes(n)), presetName: cfg.presetName || '只读子代理' }
+          : {}),
       },
       undoStore: undo,
       maxSteps: SUBAGENT_MAX_STEPS,
@@ -597,7 +597,7 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
     const sys =
       `你是主智能体 MingDao 派出的子代理，独立完成一项子任务。` +
       `你与主线程共享同一台电脑与项目（工作目录：${workingDir}）。` +
-      (readOnly ? `本次为只读调研任务：只能使用 read/ls/glob/grep/skill 工具，不得写入或执行命令。` : '') +
+      (readOnly ? `本次为只读调研任务：只能使用 read/ls/glob/grep/skill/git 工具，不得写入、执行命令或出网。` : '') +
       `完成后用简洁中文汇报结果、关键结论与涉及的文件路径；不要向用户提问。`;
     const messages = [
       { role: 'system', content: sys },

@@ -46,15 +46,21 @@
 //   8. **纯函数**：不渲染、不审计、不写消息、不执行工具，也不读全局；同一输入永远同一输出。
 
 import { clampText } from './context.js';
+import { READONLY_TOOLS, NET_TOOLS } from './tools/index.js';
 
-// 只读档工具集（省钱 B1 的「只读阶段」）——模块级单一来源。
+// 只读档工具集（省钱 B1 的「只读阶段」）——**从权限引擎的 READONLY_TOOLS 派生**，不再手写第二份。
 // v0.4.6：此前 test/bench 各自维护一份副本，已经漂移（漏了 v0.4.4 加入的 task），
 // 导致基准测的不是真实只读档。导出后基准与实现共用同一集合。
 //
 // v0.6.11（P1-1 第三刀）：定义从 `agent.js` 移到本模块——它与 `visibleToolsFor()` 是**同一条判据**
 // （"只读阶段给哪些工具"），放在一起才能保证"改一处就够"。`agent.js` 仍原样再导出该常量，
 // bench/smoke 既有的 `from './agent.js'` 导入面不变。
-export const READONLY_TIER_SET = new Set(['read', 'ls', 'glob', 'grep', 'skill', 'todo', 'git', 'fetch', 'task']);
+//
+// v0.13.0（H-08）：只读档「可见集」与权限引擎「只读自动放行集」此前是两份字面量，已经漂移
+// （可见集含 fetch，放行集不含）。现以 READONLY_TOOLS 为单一来源，差量只显式列「可见但需确认」的
+// NET_TOOLS（fetch 出网要逐次确认）与主线程专用的 todo/task（只读子代理不用）。只读子代理的
+// 自动放行集另取 READONLY_TOOLS（见 agent.js 的 READONLY_TOOLS_SET），**不得**直接拿本集合。
+export const READONLY_TIER_SET = new Set([...READONLY_TOOLS, ...NET_TOOLS, 'todo', 'task']);
 
 /**
  * 本轮**可见**的工具 schema。
