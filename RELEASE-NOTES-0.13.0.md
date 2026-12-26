@@ -1,6 +1,6 @@
 # MingDao Harness v0.13.0 发布说明
 
-> 状态：**待发布**（tag `v0.13.0`）
+> 状态：**已发布**（tag `v0.13.0`）
 > 主题：**审计驱动的 UI/UX 收口**（可访问性 / 窄屏 / 应用模式可视化 / 费用 / 视觉门禁）+ **Electron 45 升级** + 剩余 P1
 > 性质：**minor**（含 Electron 大版本；engines Node ≥22.12）
 > 依据：`docs/PLAN-v0.13.0.md`、`docs/AUDIT-v0.12.5-TRIAGE.md`；审计材料 `v0.12.5审计/`
@@ -92,3 +92,7 @@
 - CLI：`npm i -g mingdao-harness@0.13.0`；桌面：应用内「检查更新」（旧版 31.x → 45.x 的自动更新路径**未真机验证**，必要时手动重装）。
 - v0.12.6 → v0.13.0 无配置格式破坏；旧事件无 scope 视为 main；旧 sha256 同步口令会在下次成功配对时自动升级。
 - **本版为 minor**：官方示例 Pack 引擎窗口 `>=0.4.6 <0.13` → `<0.14`（`npm run desktop:sync` 自动放宽）+ `test/smoke.js` 16 处 manifest 夹具窗口同步（v0.11.0 / v0.12.0 同一模式），无配置格式破坏。
+
+## 状态记录
+
+- 2026-12-26T13:34:20.135Z | 状态：已发布 | commit：895c3d04cc498a500565de044011bf2769d32c15 | runner：local/darwin/node24 | by：agent-60 | note：v0.13.0 版本 bump 提交 895c3d0；tag v0.13.0 随此树打
