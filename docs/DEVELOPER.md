@@ -288,11 +288,26 @@ sha256 基线会"换台机器就红"，逼人不断更新一个与 UI 质量无�
 不可用；只影响加载本机 127.0.0.1 临时 WebUI 的截图浏览器，不用于分发）。artifact：
 `ui-visual-report`（截图 + report.json，保留 14 天）。
 
+**Electron 45 的安装差异（v0.13.0 实测）**：Electron 45 的 npm 包**没有 postinstall**（package.json 无
+`scripts`，二进制由 bin `install-electron` 显式装）→ 只 `npm ci` 时 `desktop/node_modules/electron`
+只有 JS 壳。本机跑 `ui-shot` / `npm start` 前先 `node desktop/node_modules/electron/install.js`
+（`visual.yml` 已加该步）。`electron-builder` 打包自行下载 Electron（`downloadElectronArtifactZip`，
+未配 `electronDist`），不依赖 npm electron 的 `dist/` → `desktop.yml` 的 build 无需该步。
+另：ubuntu-latest 上 `electron --version` 会撞 userns/SUID sandbox 非零退出（且 Electron 45 CLI 不接受
+`--no-sandbox` 与 `--version` 同用：`bad option`）→ `ui-shot` 的 `validateElectron` 在 Linux 改用
+`ELECTRON_RUN_AS_NODE=1 electron -e "process.versions.electron"` 探针；真正的截图跑仍加 `--no-sandbox`。
+
+**已知 CI 环境 flake（2026-12-26 实测）**：visual run 51949959796 attempt 1 的**首个组合** `desktop-dark` 报
+`ui-shot exit=5 · Error: UnknownVizError`（Chromium viz/compositor 初始化；同一 run 后续 3 组合、上一 run
+4/4 均通过）→ `rerun-failed-jobs` attempt 2 通过（1m10s）。`ui-visual-check` 目前**无自动重试**：见到这个错
+先 rerun，不要删门禁；v0.13.1 计划对 `exit=5 / UnknownVizError` 加 1 次重试（或先预热一次 GPU-free 启动）。
+
 **未验证 / 边界**
 
-- 截至本提交：4 组合在本机 macOS（Electron 45.8.2）实跑；**GitHub Actions 的 ubuntu + Xvfb 形态
-  尚未实跑**，需下一次 push/PR 的 `visual` job 验证。首次若红，先看 Electron 装载、Xvfb 与
-  `--no-sandbox`，不要删门禁。
+- **CI 已实跑**：run 51947904379（ubuntu-latest + xvfb-run + Electron 45.8.2）**4 组合 / 20 屏 / 93 断言全过**
+  （约 1m24s）；run 51949959796 attempt 2 rerun 亦全过。首次实跑发现并修了两处环境问题：
+  Electron 45 无 postinstall（显式 install.js）、Linux 下 `--version` 校验的 sandbox 问题
+  （ELECTRON_RUN_AS_NODE 探针）。不要删门禁。
 - 不含像素级 / 对比度 / 键盘 / 读屏；那些仍走人工清单（U5 的"键盘 & 读屏人工清单"另行勾选，
   不写成自动化通过）。
 - 只覆盖 home / settings / palette / session / sheet；权限确认 / 预览抽屉 / 应用模式历史 / 搜索卡 /
