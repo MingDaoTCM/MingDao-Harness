@@ -1144,12 +1144,12 @@ jobs:
       # 只挂 Linux 腿：这 15 套在 Windows 上尚未实测，先不引入未知红；tag 树 Desktop test job 的
       # `node test/run-all.mjs`（Node22 ubuntu）已全量覆盖这 15 套。用循环逐个跑，任一失败以
       # `::error` 注解点名套件（含断言原文）并 exit 非 0。
-      - name: v0.12.6 审计修复批 15 套件（会话围栏 / 应用模式安全 / 桌面 IPC / 发布门禁）
+      - name: 审计修复批 25 套件（v0.12.6 的 15 + v0.13.0 的 10：可访问性 / 成本 / CLI 缓冲 / 子代理事件 / 调度权限 / 窄屏 / 视觉门禁 / 安全中危 / 只读子代理）
         if: runner.os == 'Linux'
         shell: bash
         run: |
           set +e
-          suites="session-delete-fence sync-share-lock lock-enoent-retry sync-tls-fence app-endpoint-binding app-security-lifecycle app-gate app-projection app-usage app-ui-tokens desktop-origin-ipc release-scripts dependency-audit release-state mutate-judge"
+          suites="session-delete-fence sync-share-lock lock-enoent-retry sync-tls-fence app-endpoint-binding app-security-lifecycle app-gate app-projection app-usage app-ui-tokens desktop-origin-ipc release-scripts dependency-audit release-state mutate-judge ui-a11y app-cost-breakdown cli-app-buffer subagent-event-scope schedule-permission ui-narrow app-history-ui ui-visual-check security-medium readonly-subagent-fetch"
           fail=0
           for s in $suites; do
             node "test/$s.js" > "/tmp/v0126-$s.out" 2>&1
