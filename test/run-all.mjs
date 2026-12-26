@@ -166,6 +166,12 @@ const SUITES = [
   ['dependency-audit', 'node', ['test/dependency-audit.js']],
   ['release-state', 'node', ['test/release-state.js']],
   ['mutate-judge', 'node', ['test/mutate-judge.js']],
+  // —— v0.13.0（minor：UI/UX 审计改进 + 剩余审计 P1）——
+  ['ui-a11y', 'node', ['test/ui-a11y.js']],
+  ['app-cost-breakdown', 'node', ['test/app-cost-breakdown.js']],
+  ['cli-app-buffer', 'node', ['test/cli-app-buffer.js']],
+  ['subagent-event-scope', 'node', ['test/subagent-event-scope.js']],
+  ['schedule-permission', 'node', ['test/schedule-permission.js']],
   // Windows 上 npm 需以 npm.cmd 调用（workbuddy 报告：spawn('npm') 无 shell 在 Windows 必 ENOENT）
   ['bench', process.platform === 'win32' ? 'npm.cmd' : 'npm', ['run', 'bench']],
 ];
