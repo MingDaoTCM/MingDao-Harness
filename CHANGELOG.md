@@ -11,6 +11,75 @@
 > tarball 与 tag 树的 sha256，已写入 RELEASE-CHECKLIST），并在下一个版本重新发布修正后的包。
 > 桌面版 / GitHub Release / feed / 镜像的 0.9.0 **没有**此问题。**已在 v0.9.1 修正 npm 包。**
 
+## v0.13.0（2026-12-26）— 审计驱动的 UI/UX 收口 + Electron 45 升级 + 剩余 P1（可访问性 / 窄屏 / 应用模式可视化 / 成本 / 安全中危）
+
+> **minor**。v0.12.6 之后按 `docs/PLAN-v0.13.0.md` 执行（U1–U3、U5 已做；**U4 长会话/SSE 与 H-07 / M-08 留 v0.13.1**）。
+> 依据：`v0.12.5审计/` 的 UI 章节（报告1 §6 / 报告2 §8 / 报告3 §7）、M-18、L-006、M-09、M-10、
+> 报告1 M-02/M-03/M-04/M-06/M-07、H-06/H-08、报告3 H-03、报告2 MDH-M-004 / MDH-H-002-B。
+>
+> **UI / 可访问性（U1）**
+> - **统一 overlay/focus 管理器**：8 个 overlay + prompt/confirm/alert + 右键/交付物菜单全部接入 —— `role=dialog|alertdialog`
+>   + `aria-modal` + `aria-labelledby`、打开存焦点/关闭还原、Tab 焦点循环、背景 `inert`、Esc 栈式关闭、删除确认默认「取消」。
+> - **表单 label**：设置 39/39、全站 50/50 控件有名（`viewmodel.auditFormLabels`），提示挂 `aria-describedby`。
+> - **运行条 live 区拆分**：`runStrip` 去掉 `aria-live`；`#srStatus` 只播阶段变化（同态 30 次 0 播报）；秒表/停止不在 live 区。
+> - **语义**：`#chat` `role=log`；skip-link；图标按钮 `aria-label`；复制代码块改真 `<button>`（util.js）。
+> - **空态修复**：无 Key banner 移出 `#chat`（`#bannerSlot`）→ 三张示例卡恢复；术语「模型与端点」。
+>
+> **窄屏 / 移动端（U2，报告1 §6.3 P0）**
+> - **390px 可用**：`<560` composer 两行（`#input` 374px 宽、`min-width:240`；发送键 68×44 不折行）；顶栏收敛 `☰ / 标题 / ⋯`
+>   （⋯ 含 运行 / ⌘K / 设置 / 主题 / 更新）。
+> - **窄屏右栏/左栏**：常驻「运行」入口（态点+任务数）→ `<1100` 覆盖式 drawer（4 tab + 交付物）；900–1180 左栏 48→240
+>   覆盖展开（会话标题可读）；触控 ≥44px；`theme-color` 随主题。
+>
+> **应用模式可视化 / 费用（U3，报告2 §8.2 / 报告3 §7.2–7.4）**
+> - **历史协议块组件**：thinking 折叠（字数）、搜索卡（含错误态）、阅读卡（不暴露 signature）、引用编号互跳、拒答、
+>   未知块「暂不支持的协议块」；XSS 转义；旧纯文本会话不变。
+> - **数据去向条**：全局配置 开/关 · 本轮 开/关 · 实际模型 · 发往 DeepSeek；硬关时禁用本轮开关并给原因。
+> - **模型回落 banner** + 「恢复原模型」。
+> - **费用**：`usageUnknown` → 「未知」/「部分费用未知」；六行 `costBreakdown`（token/搜索/抓取/文件/ASR/TTS）；
+>   缺价 → 「未完整计价」（绝不 ¥0）；日上限注明「只覆盖已记录费用」；应用模式附件限制提示。
+>
+> **视觉门禁（U5）**
+> - 新 `scripts/ui-visual-check.mjs`：4 组合（1440×900 暗/亮、1000×800、390×844@2x）× 5 屏真实 Electron 断言
+>   （页面错误/尺寸/主题/无横向溢出/关键 DOM/390 输入≥240+发送单行/1000 运行入口）+ `report.json`；**不做像素 hash**（跨环境不稳定，写明理由）。
+> - 新 `.github/workflows/visual.yml`（ubuntu + xvfb-run + Electron 45）；`scripts/ui-shot.mjs` 适配 Electron 45。
+>
+> **运行时 / 依赖**
+> - **MDH-H-002-B**：Electron **31 → 45.8.2**、electron-builder **26.18.1**、electron-updater 6.8.12（保持）；
+>   overrides tar 8.2.1 / minimatch 11.0.27 / semver 7.8.6；desktop `npm audit` **10 → 0**（旧例外清单清空，门禁 fail-closed 不变）。
+>   main.js 兼容：`console-message`/`will-navigate` 优先新事件字段（旧位置参数兜底）；builder 26 `mac.notarize: true`；
+>   build job Node 20 → 22（engines ≥22.12）。本机 macOS arm64 `--dir` 打包 + 启动 smoke 通过；Windows/Linux 构建未验证。
+>
+> **安全中危（报告1 M-03/M-04/M-06/M-07）**
+> - **M-03** 权限匹配器：`bash -c --`、`cmd /k|/r`、PowerShell `-e/-EncodedCommand`（base64 解码）归一；allow 路径 realpath /
+>   URL 归一化，拒 `..` / userinfo / 借主机名。
+> - **M-04** provider 运行时 SSRF：新 `providers/guarded-fetch.js` 逐跳校验、跨源剥 `Authorization`/`x-api-key`、
+>   `node:http(s)+lookup` DNS 钉扎（保留 `AbortSignal.reason`）；本地模型仅首跳/同源豁免。
+> - **M-06** Pack 信任指纹记 symlink 类型+目标；外指链接拒 trust / 判 symlink-escape。
+> - **M-07** 同步旧 sha256 口令：`verifyPassword` 返回 needsRehash → 成功配对后锁内新盐写 scrypt 并 credentialVersion+1（不吊销既有设备）。
+> - **H-08** 只读子代理：allowed 集改从 `READONLY_TOOLS` 派生（**不含 fetch/NET_TOOLS/写工具**），schema 同源；`READONLY_TIER_SET` 从权限引擎派生（单一来源）。
+>
+> **事件 / 调度 / 成本 / CLI**
+> - **H-06** 子代理事件作用域：`scope:'subagent'` + `agentId`；`replayToMessages`/`deriveTurnSummaries`/`findDangling`/event-parity 只认 main；
+>   `readEvents/readAfter` 仍可审计；旧无 scope 事件=main。
+> - **M-02（报告1）** 调度权限闸门：新 `web/permission-gate.js` `resolveExplicitPermission` chat/config/schedule 共用 →
+>   无令牌+基线非 auto 的 schedule `auto` **403**（先拦不落盘）；任务记 `permissionOrigin`；worker 复核降级。
+> - **H-03 成本 Breakdown**：`costBreakdown`（tokens 6 项 + 搜索/抓取/文件页/ASR 秒/TTS 计费字符）、`total`（未知 null）、
+>   `complete`、`missing`、`pricesVerified:false`、`pricedAt`；服务端搜索/抓取 2026-11-18 起仅 token；ASR `duration_ms`→秒（ceil）、TTS billedChars 接线；
+>   `cachestats` 白名单/透传 + `incompleteCostCount`；**缺价/缺页数 → complete:false，绝不 0**。
+> - **MDH-M-004** CLI 长生成：4 MiB 有界缓冲（丢最早 delta + `truncatedByBuffer`）、TTY 阶段（连接中/生成中/安全复审中/完成|失败|拒答|已取消）走 stderr、
+>   SIGINT abort（<1s exit 130）、拒答/取消不泄漏；`--json` 不污染。
+>
+> **工程 / 门禁**
+> - **Windows**：`sync.js readLocalBootstrapCode` 补 `lstat`+`dev/ino` → `sync-registration-hardening` Windows 基线绿 →
+>   移除 batch66 / batch101 ⑤⑦ 的 Windows skipWhen（恢复 Windows 可观测性）；`test/mutate/README.md` 判据段改 M-11 实际口径（v0.12.6 欠账）。
+> - **计数正则**：`doc-lint`/`preflight` 的变异计数原来只认 `/^\s{2}name:'/` → 漏 batch119（双引号+4 空格）等 → 改 `/^\s*name:\s*['"]/`。
+> - **CI**：审计修复批套件步 15 → **25**（Linux 腿）；新 `visual` workflow。
+> - **门禁**：run-all **99 套**（94+5：ui-narrow / app-history-ui / ui-visual-check / security-medium / readonly-subagent-fetch）；
+>   变异 **1267 条**（1205 + batch119 28 / 120 12 / 121 20）。
+> - **v0.13.1 待办**：U4 长会话虚拟化 / SSE 断线恢复；报告1 **H-07** 生成中切会话；**M-08** Web 应用模式附件；
+>   U6（app.js 拆分、Markdown 解析器合并、设置分组、四态能力矩阵）；结构拆分；真人线上/真机验收。
+
 ## v0.12.6（2026-12-20）— v0.12.5 三份第三方审计 P0/P1 修复批（安全 / 应用模式 / 发布门禁）
 
 > **patch，安全与正确性修复批次**。依据 `v0.12.5审计/`：3 份报告（877 + 709 + 572 行）+ 缺陷跟踪表 21 行 +
