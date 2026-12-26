@@ -88,8 +88,8 @@ M.mutate({
 M.mutate({
   name: '⑥ cmd 的 /c 识别改回大小写敏感（/C 漏判）',
   file: PERM,
-  from: "        if (baseLower === 'cmd') return /^\\/[A-Za-z]*c[A-Za-z]*$/i.test(t);",
-  to: "        if (baseLower === 'cmd') return /^\\/[A-Za-z]*c[A-Za-z]*$/.test(t); // 变异：/C 大小写敏感",
+  from: "          if (/^\\/[ckr]$/i.test(toks[i]) && toks[i + 1] !== undefined) {",
+  to: "          if (/^\\/[ckr]$/.test(toks[i]) && toks[i + 1] !== undefined) { // 变异：/C 大小写敏感",
   expect: ['cmd /C 大写同样必须归一'],
   run: SUITE,
 });
@@ -98,8 +98,8 @@ M.mutate({
 M.mutate({
   name: '⑦ 删掉 powershell -Command 分支',
   file: PERM,
-  from: "        if (baseLower === 'powershell' || baseLower === 'pwsh') return /^-[A-Za-z]*c[A-Za-z]*$/i.test(t);",
-  to: '        if (false) return false; // 变异：powershell -Command 不再识别',
+  from: "          if (/^-(?:c|co|com|comm|comma|comman|command)$/.test(low)) {",
+  to: '          if (false) { // 变异：powershell -Command 不再识别',
   expect: ['powershell -Command（大小写不敏感）必须归一'],
   run: SUITE,
 });
@@ -128,8 +128,8 @@ M.mutate({
 M.mutate({
   name: '⑩ 无令牌权限闸门被短路（请求体 auto 恒放行）',
   file: SERVER,
-  from: '  const mode = PERMISSION_MODES.has(String(explicit)) ? String(explicit) : null;',
-  to: '  const mode = PERMISSION_MODES.has(String(explicit)) ? String(explicit) : null;\n  return null; // 变异：H-10 闸门失效，请求体 auto 直接放行',
+  from: '  if (resolveExplicitPermission({ explicit, authEnabled, baselineMode }).allowed) return null;',
+  to: '  return null; // 变异：H-10 闸门失效，请求体 auto 直接放行',
   expect: ['无令牌 + 请求体 auto 必须拒绝并说明原因'],
   run: SUITE,
 });
