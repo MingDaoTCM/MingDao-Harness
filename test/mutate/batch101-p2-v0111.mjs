@@ -21,10 +21,11 @@ import { probeSymlinkSupport } from '../_link-support.js';
 
 const M = makeMutator();
 const SYMLINK_OK = probeSymlinkSupport();
-// v0.12.6（M-11 基线判定）：⑤⑦ 的对照套件 test/sync-registration-hardening.js 在 CI **只挂 Linux 腿**
-// （v0.6.30 起；Windows 未验证），Windows 腿实测**未变异基线 exit=1** → 新判定会记为 baseline-red。
-// 该套件在 Windows 上没有可信基线，⑤⑦ 显式 skipWhen（记 skipped，不算抓到）；Linux ×3 + macOS 仍必须抓到。
-const SYNCREG_BASELINE_OK = process.platform !== 'win32';
+// v0.13.0（Windows 基线绿）：⑤⑦ 的对照套件 test/sync-registration-hardening.js 在 Windows 上的未变异
+// 基线红已修——根因是 src/sync.js#readLocalBootstrapCode 只靠 O_NOFOLLOW（Windows 无此常量），
+// 管理员可建链时 F1-13 的读取侧符号链接断言会红。补 lstat + open 后 dev/ino 复核后基线绿，因此
+// 删除 v0.12.6 的 SYNCREG_BASELINE_OK（仅 Linux）限制：⑤⑦ 与其他变异一样只在「本机不支持符号链接」
+// 时 skipWhen（GitHub windows-latest 管理员能建链 → 会真跑并被捕获；普通 Windows 开发机无能力则如实跳过）。
 const READPATH = () => M.suite('test/session-read-path.js');
 const REPAIR = () => M.suite('test/session-repair.js');
 const SYNCREG = () => M.suite('test/sync-registration-hardening.js');
@@ -111,7 +112,7 @@ M.mutate({
 // ⑤ sync-server 引导码写盘退回旧形态：existsSync → unlink（失败只 warn）→ writeFileSync。
 M.mutate({
   name: '⑤ 引导码写盘退回 writeFileSync（跟随符号链接 / unlink EPERM 后继续写穿）',
-  skipWhen: () => !SYMLINK_OK || !SYNCREG_BASELINE_OK,
+  skipWhen: () => !SYMLINK_OK,
   file: 'src/sync-server.js',
   from: [
     '  const claimed = claimBootstrapPath(file);',
@@ -170,13 +171,39 @@ mutateUnlessPosixPerm({
   run: SYNCREG,
 });
 
-// ⑦ 读取侧不 O_NOFOLLOW：预置符号链接（目标为形状合法的假码）会被跟随读取。
+// ⑦ 读取侧不拒绝符号链接：预置符号链接（目标为形状合法的假码）会被跟随读取。
+// v0.13.0（Windows 基线）：读取侧现在有**两道**保护——O_NOFOLLOW（POSIX）与 lstat+dev/ino（全平台）。
+// 变异必须把两道一起关掉（只关 O_NOFOLLOW 时 Linux 仍被 lstat 挡住 → 变异会逃逸；只关 lstat 时
+// WordPress 的 O_NOFOLLOW 仍在 → 也逃逸）。这与原来的「只关 O_NOFOLLOW」在 Windows 上没有观测面不同：
+// 现在 Windows 管理员能建链时，lstat 守卫被关后就会跟随读取 → 断言红 → 抓到。
 M.mutate({
-  name: '⑦ 引导码读取侧不拒绝符号链接（O_NOFOLLOW 失效）',
-  skipWhen: () => !SYMLINK_OK || !SYNCREG_BASELINE_OK,
+  name: '⑦ 引导码读取侧不拒绝符号链接（O_NOFOLLOW 与 lstat/dev-ino 复核同时失效）',
+  skipWhen: () => !SYMLINK_OK,
   file: 'src/sync.js',
-  from: '    const noFollow = Number(fs.constants && fs.constants.O_NOFOLLOW) || 0;',
-  to: '    const noFollow = 0; // 变异：不拒绝符号链接（跟随读取）',
+  from: [
+    "    const noFollow = Number(fs.constants && fs.constants.O_NOFOLLOW) || 0;",
+    '    let fd = -1;',
+    '    try {',
+    '      // v0.13.0（Windows 基线绿）：Windows 没有 O_NOFOLLOW（fs.constants.O_NOFOLLOW 为 undefined → 0），',
+    '      // 只靠 `O_NOFOLLOW` 打开会在 Windows 跟随符号链接（GitHub Actions windows-latest 的管理员能建链 →',
+    '      // F1-13 的「读取侧必须拒绝符号链接」在未变异基线上就红）。先 lstat 拒绝符号链接/非普通文件，',
+    '      // open 后再用 dev/ino 复核打开的确实是同一个文件（防 lstat→open 之间被换成符号链接的 TOCTOU）。',
+    '      const before = fs.lstatSync(file);',
+    "      if (before.isSymbolicLink() || !before.isFile()) return '';",
+    '      fd = fs.openSync(file, fs.constants.O_RDONLY | noFollow);',
+    '      const st = fs.fstatSync(fd);',
+    "      if (!st.isFile()) return '';",
+    '      // ino 在 NTFS/POSIX 都可比；某些文件系统报 0 时跳过这层（仍受上面的 lstat 与 O_NOFOLLOW 保护）。',
+    "      if (before.ino && st.ino && (st.dev !== before.dev || st.ino !== before.ino)) return '';",
+  ].join('\n'),
+  to: [
+    '    const noFollow = 0; // 变异：不拒绝符号链接（跟随读取）',
+    '    let fd = -1;',
+    '    try {',
+    '      fd = fs.openSync(file, fs.constants.O_RDONLY | noFollow);',
+    '      const st = fs.fstatSync(fd);',
+    "      if (!st.isFile()) return '';",
+  ].join('\n'),
   expect: ['读取侧必须拒绝符号链接'],
   run: SYNCREG,
 });

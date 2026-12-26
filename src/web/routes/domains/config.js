@@ -14,6 +14,8 @@ import { enableAutostart, disableAutostart, autostartStatus } from '../../../aut
 import { PRICE_DATA_AS_OF } from '../../../pricing.js';
 import { listSessions, relativeTime, sessionPreview } from '../../../session.js';
 import { currentWorkspace } from '../../../workspace.js';
+// v0.13.0（M-02 报告1）：请求体提权到 auto 的判定与 /api/chat、/api/schedule 共用同一份纯函数。
+import { resolveExplicitPermission } from '../../permission-gate.js';
 
 /**
  * 取 origin（协议 + 主机 + 端口）。非法或空地址返回空串。
@@ -240,7 +242,10 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
       // 无令牌＝本机信任模式：同机任意进程（或共享 CI 上的其它用户）都能 POST /api/chat 并自行
       // 应答权限确认——auto 等于把"确认"这道门整个移除。只允许收紧到 ask/readonly；
       // 配置令牌（web.token / --auth-token / MINGDAO_WEB_TOKEN）后不再受限。
-      if (perm === 'auto' && !tokenAuthEnabled) {
+      // v0.13.0（M-02 报告1）：判定统一走 resolveExplicitPermission（chat / schedule 同一份）。
+      // 配置是**改持久设置**：无令牌时基线一律按非 auto 处理（即使磁盘上已是 auto 也不通过 API 重复
+      // 授予——只允许用户直接编辑 config.json）；有令牌则放行。
+      if (!resolveExplicitPermission({ explicit: perm, authEnabled: tokenAuthEnabled, baselineMode: 'ask' }).allowed) {
         return json(res, 403, {
           error:
             '未配置访问令牌：本机信任模式下权限只能选「询问 / 只读」，不能改为 auto（同机任意进程可 POST /api/chat 并自答权限确认）。' +

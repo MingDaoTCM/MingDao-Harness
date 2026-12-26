@@ -5,10 +5,11 @@
 import { makeMutator } from './lib.mjs';
 
 const M = makeMutator();
-// v0.12.6（M-11）：对照套件 sync-registration-hardening 在 CI 只挂 Linux 腿、Windows 未验证（实测未变异基线 exit=1）→ Windows 显式 skipWhen，记 skipped 不计抓到；Linux/macOS 仍全抓。
-const baseMutate = M.mutate;
-M.mutate = (m) => baseMutate({ ...m, skipWhen: () => process.platform === 'win32' });
-// v0.12.6：本文件保持 6650 字节 —— shard.mjs 按批次文件体积 LPT 分桶；体积不变 → shard3 批次集合与已验证的 run 50613320021 一致（24 批实测通过 + 本批 13 条 Windows skip）。改体积会重排分片，务必重跑五腿。                      
+// v0.13.0（M-02/sync 基线）：Windows 基线红已修——根因是 src/sync.js#readLocalBootstrapCode 只靠
+// `O_NOFOLLOW` 拒绝符号链接，而 Windows 没有该常量（GitHub Actions windows-latest 管理员可建链），
+// F1-13 的读取侧符号链接断言在未变异基线上就红。补 lstat + open 后 dev/ino 复核后基线绿，
+// 因此本批 13 条**恢复 Windows 可观测**（删除 v0.12.6 的整批 skipWhen）；Linux/macOS 照旧。
+// 注意：本文件体积变化会重排 shard.mjs 的 LPT 分片——已按 `--print-shard 3/4` 重算并核对。
 const SUITE = () => M.suite('test/sync-registration-hardening.js');
 
 // F1（N-10）：默认 closed 不得从请求推断「本机来源」
@@ -131,7 +132,9 @@ M.mutate({
 M.mutate({
   name: '⑫ F4 无令牌也允许 permission=auto（移除服务端门）',
   file: 'src/web/routes/domains/config.js',
-  from: `      if (perm === 'auto' && !tokenAuthEnabled) {`,
+  // v0.13.0（M-02）：config 的自动闸门改走 chat/schedule 共用的 resolveExplicitPermission；
+  // 变异恢复成「无条件放行」旧形态。
+  from: `      if (!resolveExplicitPermission({ explicit: perm, authEnabled: tokenAuthEnabled, baselineMode: 'ask' }).allowed) {`,
   to: `      if (false) { // mutated：无令牌也可改 auto`,
   expect: ['无令牌时 auto 必须被拒'],
   run: SUITE,

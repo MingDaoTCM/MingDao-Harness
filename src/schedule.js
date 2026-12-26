@@ -147,9 +147,9 @@ export function writeSchedule(/** @type {any} */ home, /** @type {any} */ job) {
 
 /** 组装校验一个调度任务（不落盘、不取锁）；同步/异步入口共用，避免两套校验语义漂移。
  * @param {any} home @param {any} question
- * @param {{at?: any, every?: any, after?: any, permission?: any, model?: any, cwd?: any, anchor?: any, offpeak?: any}} opts
+ * @param {{at?: any, every?: any, after?: any, permission?: any, permissionOrigin?: any, permissionGrant?: any, model?: any, cwd?: any, anchor?: any, offpeak?: any}} opts
  * @returns {any} */
-function prepareSchedule(/** @type {any} */ home, /** @type {any} */ question, /** @type {any} */ { at, every, after, permission, model, cwd, anchor, offpeak, immediate = false }) {
+function prepareSchedule(/** @type {any} */ home, /** @type {any} */ question, /** @type {any} */ { at, every, after, permission, permissionOrigin, permissionGrant, model, cwd, anchor, offpeak, immediate = false }) {
   // 审计 BUG-061（实测复现）：原实现用 `Date.now() + Math.random().slice(2,5)` ——
   // ① `Math.random()` 不是密码学安全的；② 3 位 base36 只有约 4.7 万空间，同一毫秒内可碰撞；
   // 而 `writeSchedule` 直接写 `<id>.json`，碰撞即**静默覆盖**前一个任务（实测固定 Date.now 与
@@ -165,6 +165,11 @@ function prepareSchedule(/** @type {any} */ home, /** @type {any} */ question, /
     // 极端情况（RNG 被替换 / 退化）：**也绝不覆盖已有任务**——加序号后缀保证唯一。
     // 只靠"随机不会撞"是不行的：本用例就是把 randomness 冻住来验证这一点。
     id = `${cand}${attempt}`;
+  }
+  // v0.13.0（M-02 报告1）：权限枚举在模型层也校验一遍（Web 路由已先 400；CLI/直接 API 调用同样兜住）。
+  const permissionMode = permission && typeof permission === 'object' ? String(/** @type {any} */ (permission).mode ?? '') : String(permission ?? '');
+  if (permission != null && permission !== '' && !['ask', 'auto', 'readonly'].includes(permissionMode)) {
+    return { error: '权限模式必须是 ask / auto / readonly' };
   }
   const interval = every != null ? parseInterval(every) : null;
   const afterList = Array.isArray(after) ? after.filter(Boolean).map(String) : after ? String(after).split(',').map((x) => x.trim()).filter(Boolean) : [];
@@ -202,6 +207,13 @@ function prepareSchedule(/** @type {any} */ home, /** @type {any} */ question, /
     anchor: anchor || null,
     after: afterList,
     permission: permission || null,
+    // v0.13.0（M-02 报告1）：权限的**来源/授权依据**，供 worker 端复核（tasks/worker.js#recheckWorkerPermission）。
+    //   permissionOrigin: 'webui'（POST /api/schedule）| 'cli'（CLI / 直接 addSchedule 调用）；
+    //                     旧版本落盘的任务没有此字段 → worker 按不可信的 'legacy' 处理。
+    //   permissionGrant:  'token'（web 已启用访问令牌）| 'config-baseline'（config.json 基线 auto）；
+    //                     仅显式 auto 才有。请求体 auto 在路由层已按 resolveExplicitPermission 闸门拦截。
+    permissionOrigin: permission ? String(permissionOrigin || 'cli') : null,
+    permissionGrant: permissionMode === 'auto' ? String(permissionGrant || '') || null : null,
     model: model || null,
     cwd: cwd || process.cwd(),
     nextRunAt,
@@ -758,6 +770,9 @@ export async function runSleeper(/** @type {any} */ home, /** @type {any} */ id,
     const prevFails = Number(readSchedule(home, id)?.consecutiveFailures) || 0;
     const task = startTask(home, job.question, {
       permission: job.permission || undefined,
+      // v0.13.0（M-02 报告1）：把来源/授权依据原样传给 worker 端复核；旧任务（无字段）按 'legacy'（不可信）。
+      permissionOrigin: job.permissionOrigin || 'legacy',
+      permissionGrant: job.permissionGrant || undefined,
       model: job.model || undefined,
       cwd: job.cwd || process.cwd(),
       quietNotify: prevFails >= 1,

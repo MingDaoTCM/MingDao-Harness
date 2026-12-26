@@ -86,6 +86,8 @@ import { presetList, buildPreset } from '../mcp-presets.js';
 // v0.6.12：resolveTurnPermission() 需要预设反提权判定——改为静态导入（该模块本就无副作用，
 // 域路由 /api/presets 也在用它；动态导入留在别处只是为了少加载，这里必须能同步取到）。
 import { presetPermissionOverride } from '../presets.js';
+// v0.13.0（M-02 报告1）：显式权限「不得靠请求体提升到 auto」的单一判定——chat / config / schedule 共用。
+import { PERMISSION_MODES, permissionModeOf, resolveExplicitPermission } from './permission-gate.js';
 import { syncStatus, syncLogin, syncLogout, syncPush, syncPull, syncRemoteList, maybeAutoSync, syncChangePassword, syncShareCreate, syncShareList, syncShareAccept, syncShareRevoke, listSyncConflicts, resolveSyncConflict } from '../sync.js';
 
 const INDEX_HTML = path.join(path.dirname(fileURLToPath(import.meta.url)), 'index.html');
@@ -93,8 +95,7 @@ const INDEX_HTML = path.join(path.dirname(fileURLToPath(import.meta.url)), 'inde
 // v0.6.23（§3.87）：Web 落盘**不再自建 stamp**——ts 的唯一补齐点是 `src/session.js` 的
 // `appendMessages()`（CLI / REPL / 调度 / Web 共用）；下面两处 chat 落盘都只调它，不引入第二套时间来源。
 
-/** 合法权限模式（与 /api/config 的校验同一口径：非法值一律忽略，绝不 fail-open）。 */
-const PERMISSION_MODES = new Set(['ask', 'auto', 'readonly']);
+/** 合法权限模式与提权判定统一由 ./permission-gate.js 提供（chat / config / schedule 同一口径）。 */
 /** 各档位的"会发生什么"人话说明（可见说明与前端提示共用同一份文案）。 */
 const PERM_HINT = /** @type {Record<string, string>} */ ({
   ask: '写文件 / 执行命令前逐次确认',
@@ -228,10 +229,9 @@ export function resolveTurnPermission({ preset = null, explicit = null, configPe
  * @returns {string|null} 拒绝原因（null = 允许请求体中的显式权限）
  */
 export function chatPermissionBodyRejection({ explicit = null, authEnabled = false, baselineMode = '' } = {}) {
-  const mode = PERMISSION_MODES.has(String(explicit)) ? String(explicit) : null;
-  if (mode !== 'auto') return null; // 只拦"提升到 auto"；ask/readonly 都是收紧，任何情况都允许
-  if (authEnabled === true) return null; // 有令牌：请求方已通过鉴权
-  if (String(baselineMode) === 'auto') return null; // config/预设本来授权 auto（文件设置，不是请求体提权）
+  // v0.13.0（M-02）：判定一律走 resolveExplicitPermission（与 /api/schedule、/api/config 同一份）；
+  // 本函数只负责 chat 的措辞——它拒绝的方式是"降级 + banner 说明"而不是 403。
+  if (resolveExplicitPermission({ explicit, authEnabled, baselineMode }).allowed) return null;
   return (
     '未配置访问令牌：本机信任模式下不能通过 /api/chat 请求体把权限提升为 auto' +
     '（同机任意进程都可 POST /api/chat 并自行应答权限确认，等于把确认这道门整个移除）。' +
@@ -239,6 +239,9 @@ export function chatPermissionBodyRejection({ explicit = null, authEnabled = fal
     '或在 config.json 里显式写 permission=auto 后重试。'
   );
 }
+
+// 供测试/其它模块从 server.js 取用同一份纯函数（实际实现在 ./permission-gate.js）。
+export { resolveExplicitPermission, permissionModeOf };
 
 /** @param {any} res @param {any} code @param {any} obj */
 function json(res, code, obj) {

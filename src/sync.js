@@ -151,6 +151,8 @@ export function syncStatus() {
  * 路径可预测，同机他人可预置**符号链接**把读取引到自己的文件（喂假码 → 注册恒 403 的 DoS），
  * 且不校验属主/权限。现在：
  *   · 用 `O_NOFOLLOW` 打开（POSIX）：路径被换成符号链接时直接 ELOOP，不跟随；
+ *   · Windows 没有 O_NOFOLLOW（v0.13.0 补）：先 `lstat` 拒绝符号链接/非普通文件，open 后再用
+ *     dev/ino 复核打开的是同一个文件（防 lstat→open 的 TOCTOU）；否则管理员可建链时会被跟随；
  *   · `fstat` 必须是普通文件、属主是自己、权限不含 group/other 位，大小 ≤ 64B；
  *   · 任何一项无法确认 → 返回 ''（fail-closed，宁可不带码发注册）；内容必须恰好是 32 位 hex。
  * 路径与服务端写侧同口径（`sync-server.js#bootstrapCodePath`）；两侧一致性由
@@ -168,9 +170,17 @@ export function readLocalBootstrapCode(base) {
     const noFollow = Number(fs.constants && fs.constants.O_NOFOLLOW) || 0;
     let fd = -1;
     try {
+      // v0.13.0（Windows 基线绿）：Windows 没有 O_NOFOLLOW（fs.constants.O_NOFOLLOW 为 undefined → 0），
+      // 只靠 `O_NOFOLLOW` 打开会在 Windows 跟随符号链接（GitHub Actions windows-latest 的管理员能建链 →
+      // F1-13 的「读取侧必须拒绝符号链接」在未变异基线上就红）。先 lstat 拒绝符号链接/非普通文件，
+      // open 后再用 dev/ino 复核打开的确实是同一个文件（防 lstat→open 之间被换成符号链接的 TOCTOU）。
+      const before = fs.lstatSync(file);
+      if (before.isSymbolicLink() || !before.isFile()) return '';
       fd = fs.openSync(file, fs.constants.O_RDONLY | noFollow);
       const st = fs.fstatSync(fd);
       if (!st.isFile()) return '';
+      // ino 在 NTFS/POSIX 都可比；某些文件系统报 0 时跳过这层（仍受上面的 lstat 与 O_NOFOLLOW 保护）。
+      if (before.ino && st.ino && (st.dev !== before.dev || st.ino !== before.ino)) return '';
       if (st.size > 64) return '';
       if (typeof process.getuid === 'function') {
         if (st.uid !== process.getuid()) return ''; // 属主不是自己：拒绝

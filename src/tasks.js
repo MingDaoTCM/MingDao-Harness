@@ -96,8 +96,12 @@ export function isValidTaskId(/** @type {any} */ id) {
   return typeof id === 'string' && /^[a-z0-9]+$/.test(id) && id.length >= 4 && id.length <= 40;
 }
 
-export function startTask(/** @type {any} */ home, /** @type {any} */ question, { permission, model, cwd, offpeak, quietNotify } = /** @type {any} */ ({})) {
+export function startTask(/** @type {any} */ home, /** @type {any} */ question, { permission, permissionOrigin, permissionGrant, model, cwd, offpeak, quietNotify } = /** @type {any} */ ({})) {
   const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6) + process.pid.toString(36);
+  // v0.13.0（M-02 报告1）：权限的**来源/授权依据**要能传到 worker 端复核——任务记录留档 + 传参。
+  // permissionOrigin 缺省 'cli'（只有 CLI 的 `mingdao run` 会不经此参数直接 startTask）；
+  // schedule 任务总是显式传 job.permissionOrigin（旧任务为 'legacy'，不可信）。
+  const pOrigin = permission ? String(permissionOrigin || 'cli') : null;
   const task = {
     id,
     status: 'running',
@@ -110,10 +114,16 @@ export function startTask(/** @type {any} */ home, /** @type {any} */ question, 
     durationMs: null,
     error: '',
     note: offpeak ? '避峰：高峰时段顺延到最近闲时（12:00 / 18:00）执行（省 50%）' : '',
+    permissionOrigin: pOrigin,
+    permissionGrant: permissionGrant ? String(permissionGrant) : null,
   };
   writeTask(home, task);
   const args = [CLI_PATH, 'run-worker', id, '--question', String(question)];
-  if (permission) args.push('--permission', permission);
+  if (permission) {
+    args.push('--permission', permission);
+    args.push('--permission-origin', pOrigin || 'cli');
+    if (permissionGrant) args.push('--permission-grant', String(permissionGrant));
+  }
   if (model) args.push('--model', model);
   if (offpeak) args.push('--offpeak');
   const child = spawn(process.execPath, args, {

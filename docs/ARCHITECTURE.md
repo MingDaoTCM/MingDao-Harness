@@ -1,6 +1,6 @@
 # MingDao-Harness 架构设计
 
-> 版本口径：v0.12.5（v0.12.6 patch 只改发布链/文档/测试，未增删模块）。本文档覆盖 `src/` 全部 **104** 个模块（`find src -name '*.js' | wc -l` = 104），
+> 版本口径：v0.13.0（新增 `web/permission-gate.js`，模块数 +1）。本文档覆盖 `src/` 全部 **105** 个模块（`find src -name '*.js' | wc -l` = 105），
 > 按层给出每个模块的职责与它守住的那条不变量；判定以文件头注释与实际实现为准，不做推断性描述。
 >
 > 阅读顺序建议：§2 模块索引（查「某件事归谁管」）→ §3 数据流（看一次回合怎么走）→ §4 已知边界（看它**保证不了**什么）。
@@ -126,6 +126,7 @@ MingDao 是一个「模型循环 + 工具 + 权限」内核，纯 Node.js ≥ 18
 
 - `web/server.js` —— WebUI 服务器：零依赖 `node:http` + SSE，复用 `createAgent` + `createPermission` + `createWebIO` —— 非回环绑定强制访问令牌（参数/配置/本次随机生成，`timingSafeEqual` 比对）；Host 白名单防 DNS rebinding；同一会话并发回合由进程级 `busySessions` 串行化；SSE 每帧带**按 task 从 1 起**的单调 `streamSeq` 与 `id:` 行（心跳 progress 同样带），供客户端跳号检测/断线续订；**双游标**：`streamSeq`（每 task，漏帧检测）与事件日志 seq（每会话跨轮，`lastEventSeq` / `/api/events?after=`）互不推导；帧上既有的 `seq` 是工具卡片配对号（toolStart↔tool 同号），不属于这两套游标。
 - `web/auth.js`（v0.7.0 §1.5）—— WebUI 访问控制的**纯函数层**（从 `server.js` 逐字切出）：`resolveWebToken`（参数 > 配置 > 非回环随机生成）、`extractRequestToken`（`?token=` > `X-MingDao-Token` > `Authorization: Bearer`）、`resolveAuthDecision`（放行/拒绝 + `via` 通道）、`tokenEquals`（`timingSafeEqual`，长度不等直接 false）、`isTrustedHost`（Host 白名单防 DNS rebinding）、`authStartupNotice`（启动文案）—— **不读全局、不写 `res`**；401/403 仍由 `routes/api.js` 唯一写入。
+- `web/permission-gate.js`（v0.13.0，审计 M-02 报告1）—— 显式权限「请求体不得提权到 auto」的**单一判定**（纯函数、零依赖）：`PERMISSION_MODES` / `permissionModeOf`（字符串或 `{mode}` 对象 → 枚举）/ `resolveExplicitPermission`（无令牌 + config 基线非 auto 时拒绝显式 auto；有令牌或基线 auto 放行；ask/readonly 永远允许）。`/api/chat` 用它决定降级 + banner、`/api/schedule` 用它决定 403、`/api/config` 用它决定 403（配置是改持久设置，基线固定按非 auto，比默认更严）；worker 端另有 `recheckWorkerPermission` 按来源/当前基线复核。
 - `web/provider-cache.js`（v0.7.0 §1.5）—— Provider 缓存 / 预检运行时（从 `server.js` 逐字切出，依赖注入工厂）：`createProviderCache(deps)` 提供 `providerFingerprint`（代际号 + baseUrl + apiKey 的 sha256 摘要 + timeout 配置）、`getProviderFor`、`ensureProbe`（单次 15s 上限 / TTL 备忘 / 失败只降级）、`invalidateProviderCache`（实例与探测备忘**一起清**）与 `start`（缺 Key 告警 + 本地端点观察者 + 初始 provider）—— 缓存键含出网指纹，配置一变新任务绝不拿旧实例（H-04）。
 - `web/routes/api.js` —— API 编排器：访问控制（token / Host / CSRF）→ 静态壳资源 → 按域分发 —— 跨站浏览器请求按 `Sec-Fetch-Site` 一律 403。
 - `web/routes/domains/config.js` —— 配置域：`/api/state` `/api/config` `/api/models-config`，服务商 Key 管理、自定义模型增删改、API 地址覆盖、系统状态快照 —— `endpointChangeGuard` 防「改地址把 Key 送到别处」。
@@ -187,8 +188,8 @@ MingDao 是一个「模型循环 + 工具 + 权限」内核，纯 Node.js ≥ 18
 - `help.js` —— 帮助文本的唯一来源：CLI 与 REPL 各用 `variant` 声明自己多出来的那几行 —— 两个入口的差异必须是显式的，不允许各存一份正文。
 - `index.js` —— 库公共 API：导出 `@stable`（minor 内向后兼容）与 `@experimental` 两组能力，契约与示例见 DEVELOPER.md。
 
-模块计数核对：以 `find src -name '*.js' | wc -l` 实测 **104** 个为准（v0.12.6 新增 `web/app-projection.js`）；其中 §2.7 的
-`web/util.js` / `web/app.js` 一条覆盖 2 个文件、`web/viewmodel.js` / `web/preview.js` / `web/capability-matrix.js` / `web/app-projection.js` 单列，故条目覆盖 **104** 个 `src/**/*.js`（每版本以 `find` 实测为准）。
+模块计数核对：以 `find src -name '*.js' | wc -l` 实测 **105** 个为准（v0.13.0 新增 `web/permission-gate.js`）；其中 §2.7 的
+`web/util.js` / `web/app.js` 一条覆盖 2 个文件、`web/viewmodel.js` / `web/preview.js` / `web/capability-matrix.js` / `web/app-projection.js` / `web/permission-gate.js` 单列，故条目覆盖 **105** 个 `src/**/*.js`（每版本以 `find` 实测为准）。
 
 ## 3. 数据流：一次 `runTurn` 的关键路径
 

@@ -181,15 +181,19 @@ async function main() {
 
   // 质检 A9：run/run-worker 共用同一参数解析（此前两份重复且语义微妙不同）
   const parseRunArgs = (/** @type {any} */ argv, { questionFlag = false } = {}) => {
-    const out = { question: '', permission: null, model: null, offpeak: false };
+    // v0.13.0（M-02 报告1）：--permission-origin / --permission-grant 是 startTask 传给 worker 的
+    // 权限来源/授权依据（worker 端据此复核 auto）；CLI 直接 `mingdao run` 不传 → 默认 'cli' 可信。
+    const out = { question: '', permission: null, permissionOrigin: null, permissionGrant: null, model: null, offpeak: false };
     for (let i = 0; i < argv.length; i++) {
       const a = argv[i];
       if (a === '--permission') out.permission = argv[++i];
+      else if (a === '--permission-origin') out.permissionOrigin = argv[++i];
+      else if (a === '--permission-grant') out.permissionGrant = argv[++i];
       else if (a === '--model') out.model = argv[++i];
       else if (a === '--offpeak') out.offpeak = true;
       else if (a === '--question') {
         const parts = [];
-        while (i + 1 < argv.length && !['--permission', '--model', '--offpeak'].includes(argv[i + 1])) {
+        while (i + 1 < argv.length && !['--permission', '--permission-origin', '--permission-grant', '--model', '--offpeak'].includes(argv[i + 1])) {
           parts.push(argv[++i]);
         }
         out.question = parts.join(' ');
@@ -201,9 +205,9 @@ async function main() {
   // 后台任务 worker（内部入口，由 mingdao run 启动；逻辑在 tasks/worker.js，Phase C C2）
   if (opts.prompt[0] === 'run-worker') {
     const id = opts.prompt[1];
-    const { question, permission, model, offpeak } = parseRunArgs(opts.prompt.slice(2));
+    const { question, permission, model, offpeak, permissionOrigin, permissionGrant } = parseRunArgs(opts.prompt.slice(2));
     const { runWorkerTask } = await import('./tasks/worker.js');
-    await runWorkerTask(id, question, { permission, model, offpeak });
+    await runWorkerTask(id, question, { permission, model, offpeak, permissionOrigin, permissionGrant });
     return;
   }
 

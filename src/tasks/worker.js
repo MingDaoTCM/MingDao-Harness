@@ -20,12 +20,60 @@ import { createIO } from '../ui.js';
 import { generateTitle, renameSessionFile, titleModel } from '../titles.js';
 
 /**
+ * v0.13.0（M-02 报告1）：worker 端的权限复核（纯函数，便于单测/变异）。
+ *
+ * 为什么 worker 还要再判一次：路由层的闸门只管**创建**任务那一刻；任务落盘后（或旧版本落盘的
+ * 任务、或有人直接编辑了 schedule/<id>.json）worker 仍会照着 `permission: "auto"` 跑。这里按
+ * **当前 config** 复核 auto 的来源：
+ *   · permissionOrigin === 'cli'：CLI `mingdao run --permission auto` / CLI 创建的任务（用户在本机
+ *     终端显式指定）→ 放行；
+ *   · permissionGrant === 'token'：Web 创建时已启用访问令牌并通过 resolveExplicitPermission 闸门
+ *     → 放行（job 文件 0600 归当前用户；同用户可改 config.json 本身，不在威胁模型内）；
+ *   · 当前 config 基线本身就是 auto → 放行（用户写进文件的设置）；
+ *   · 其余（webui/legacy 的 auto，无令牌、基线非 auto）→ **降级 readonly** 并给出可见 note。
+ * ask 照旧降级 readonly（后台无交互）；readonly/非法值不改权限（非法值回落 config）。
+ * @param {{permission?: any, configPermission?: any, permissionOrigin?: any, permissionGrant?: any}} [input]
+ * @returns {{permission: any, mode: 'auto'|'readonly', note: string, downgraded: boolean, autoAllowed: boolean|null}}
+ */
+export function recheckWorkerPermission({ permission = null, configPermission = 'ask', permissionOrigin = 'cli', permissionGrant = '' } = {}) {
+  const modeOf = (/** @type {any} */ v) => {
+    const m = v && typeof v === 'object' ? String(v.mode ?? '') : String(v ?? '');
+    return m === 'ask' || m === 'auto' || m === 'readonly' ? m : null;
+  };
+  const cfgMode = modeOf(configPermission) ?? 'ask';
+  const hasExplicit = permission !== null && permission !== undefined && permission !== '';
+  const perm = hasExplicit ? permission : configPermission;
+  // 对象形态配置（{mode:'ask'}）的兼容锚点（smoke §128 的结构守卫要这行原文）：统一按 mode 归一，
+  // 对象形态的 ask 不得漏判（v0.6.7 的既有修复，见下方纯函数说明）。
+  const permMode = typeof perm === 'object' && perm ? String(perm.mode ?? '') : String(perm ?? '');
+  const chosenMode = permMode === 'ask' || permMode === 'auto' || permMode === 'readonly' ? permMode : cfgMode;
+  // 缺省来源按 cli：直接 `mingdao run-worker --permission auto`（CLI 终端显式指定）必须仍有效；
+  // schedule 的旧任务由调用方显式传 'legacy'（不可信），不会被这里放行。
+  const origin = String(permissionOrigin || 'cli');
+  if (chosenMode === 'auto') {
+    const autoAllowed = origin === 'cli' || String(permissionGrant || '') === 'token' || cfgMode === 'auto';
+    if (autoAllowed) return { permission: perm, mode: 'auto', note: '', downgraded: false, autoAllowed: true };
+    return {
+      permission: 'readonly',
+      mode: 'readonly',
+      note: `排程任务的 auto 权限未通过 worker 复核（来源 ${origin}；当前 config 基线 ${cfgMode}；无令牌授权）→ 后台任务按只读执行`,
+      downgraded: true,
+      autoAllowed: false,
+    };
+  }
+  if (chosenMode === 'ask') {
+    return { permission: 'readonly', mode: 'readonly', note: 'ask 权限下后台任务按只读执行', downgraded: false, autoAllowed: null };
+  }
+  return { permission: perm, mode: 'readonly', note: '', downgraded: false, autoAllowed: null };
+}
+
+/**
  * 执行一轮后台任务：加载配置 → 建 agent → 跑回合 → 回写状态文件。
  * @param {string} id 任务 id
  * @param {string} question 任务内容
- * @param {{permission?: any, model?: any, offpeak?: any}} opts
+ * @param {{permission?: any, model?: any, offpeak?: any, permissionOrigin?: any, permissionGrant?: any}} opts
  */
-export async function runWorkerTask(id, question, { permission, model, offpeak }) {
+export async function runWorkerTask(id, question, { permission, model, offpeak, permissionOrigin = 'cli', permissionGrant = '' }) {
   const home = ensureHome();
   // v0.4.7（P3 T20）：终态写与「普通补丁」区分——终态写不得复活用户已 kill 的任务
   const finish = (/** @type {any} */ patch, /** @type {any} */ opts = undefined) => patchTask(home, id, patch, opts);
@@ -38,17 +86,14 @@ export async function runWorkerTask(id, question, { permission, model, offpeak }
     const pc = resolveProviderConfig(cfg, modelName);
     if (!pc.apiKey) throw new Error(`模型 ${modelName} 没有可用 API Key`);
     const workingDir = process.cwd();
-    // 后台无交互：ask 权限降级为 readonly 并注明（需要写权限请 mingdao run --permission auto）
-    let perm = permission || cfg.permission || 'ask';
-    let note = '';
-    // v0.6.7（报告二 P3-4）：配置允许**对象形态** `{ mode: 'ask' }`，而这里此前只做字符串严格比较
-    // ——对象形态的 ask 漏判 → 后台任务不退化 readonly，随后 quiet IO 的 ask 在非 TTY 下走 EOF
-    // 按拒绝处理，于是后台任务逐写操作被逐个拒绝（嘈杂失败），而不是干净地声明"按只读执行"。
-    const permMode = perm && typeof perm === 'object' ? String(perm.mode || '') : String(perm);
-    if (permMode === 'ask') {
-      perm = 'readonly';
-      note = 'ask 权限下后台任务按只读执行';
-    }
+    // 后台无交互：ask 权限降级为 readonly 并注明（需要写权限请 mingdao run --permission auto）。
+    // v0.13.0（M-02 报告1）：auto 也不能无条件信——按来源/当前 config 复核（见 recheckWorkerPermission）；
+    // 无令牌 Web 创建 / 旧任务 / config 基线已不是 auto 的 auto 一律降级只读并写明原因。
+    // v0.6.7（报告二 P3-4）：配置允许**对象形态** `{ mode: 'ask' }`，纯函数里按 mode 归一（对象形态的 ask
+    // 此前会漏判 → 后台任务不退化 readonly，quiet IO 在非 TTY 下走 EOF 逐写拒绝）。
+    const permDecision = recheckWorkerPermission({ permission, configPermission: cfg.permission ?? 'ask', permissionOrigin, permissionGrant });
+    let perm = permDecision.permission;
+    let note = permDecision.note;
     // v0.6.24 §3.89：把权限来源写进账本。此前 worker 路径恒写 null，后台任务/调度会话的
     // `permission` 是 auto 还是 readonly 单看生效值无法区分「任务规格显式定的」与「配置来的」。
     //   · 任务规格/CLI 显式给了 permission → `job`（**不复用 explicit**：那个值表示
