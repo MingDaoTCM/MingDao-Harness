@@ -546,12 +546,23 @@ function runSync(cmd, args, options = {}) {
   });
 }
 
+let lastElectronProbeError = '';
+
 function validateElectron(bin) {
+  lastElectronProbeError = '';
   return new Promise((resolve) => {
     let child;
+    // v0.13.0（ubuntu-latest 首次实跑 visual）：Electron 45 的 `--version` 在受 userns/SUID
+    // sandbox 限制的 Ubuntu 上会直接非零退出（且 `--no-sandbox` 不能与 `--version` 同用：bad option）。
+    // Linux 改用 ELECTRON_RUN_AS_NODE 探针读 `process.versions.electron`（不初始化 Chromium）；
+    // 真正的截图运行仍由 ui-visual-check 传 `--no-sandbox`（只 Linux 传）。
+    const useNodeProbe = process.platform === 'linux';
+    const probeArgs = useNodeProbe
+      ? ['-e', 'process.stdout.write(String(process.versions.electron || ""))']
+      : ['--version'];
     try {
-      child = spawn(bin, ['--version'], {
-        env: childEnv(),
+      child = spawn(bin, probeArgs, {
+        env: useNodeProbe ? { ...childEnv(), ELECTRON_RUN_AS_NODE: '1' } : childEnv(),
         stdio: ['ignore', 'pipe', 'pipe'],
       });
     } catch {
@@ -582,7 +593,10 @@ function validateElectron(bin) {
       const text = (out + '\n' + err).trim();
       const v = text.match(/v?(\d+\.\d+\.\d+[^\s]*)/);
       if (code === 0 && v) resolve(v[1]);
-      else resolve(null);
+      else {
+        lastElectronProbeError = String(err || out).replace(/\s+/g, ' ').trim().slice(-300);
+        resolve(null);
+      }
     });
   });
 }
@@ -709,7 +723,7 @@ async function resolveElectron(opts) {
     }
     const version = await validateElectron(c.bin);
     if (version) return { bin: c.bin, source: c.source, version };
-    tried.push(`${c.source}: 启动失败/挂起（${c.bin}）`);
+    tried.push(`${c.source}: 启动失败/挂起（${c.bin}）${lastElectronProbeError ? `；stderr: ${lastElectronProbeError}` : ''}`);
   }
 
   // 4) 项目 Electron 缓存 zip 兜底（desktop/node_modules/electron 安装不完整时常见）。
