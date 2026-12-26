@@ -11,7 +11,7 @@ const M = makeMutator();
 // 因此本批 13 条**恢复 Windows 可观测**（删除 v0.12.6 的整批 skipWhen）；Linux/macOS 照旧。
 // 注意：本文件体积变化会重排 shard.mjs 的 LPT 分片——已按 `--print-shard 3/4` 重算并核对。
 
-// v0.13.0（Windows 基线 / LPT 分片，改体积前务必读完）：本文件刻意从 6840 字节扩到 8000 字节，多出的
+// v0.13.0（Windows 基线 / LPT 分片，改体积前务必读完）：本文件刻意从 6840 字节扩到 8365 字节，多出的
 // 是这段注释——让 shard.mjs 的「按文件体积 LPT」把本批重新分到 **Windows shard3**（实测）：
 //   · 106 批 / 4 片：本批 6650~6840B 时落 shard1（Linux，Windows 腿根本不跑它，13 条去皮 skipWhen 也白搭）；
 //     8000~8700B 或 12300~12400B 时落 shard3，与 batch101 / batch118 同片（Windows 腿真跑它们）。
