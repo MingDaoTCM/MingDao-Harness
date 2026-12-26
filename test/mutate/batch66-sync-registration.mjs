@@ -10,6 +10,19 @@ const M = makeMutator();
 // F1-13 的读取侧符号链接断言在未变异基线上就红。补 lstat + open 后 dev/ino 复核后基线绿，
 // 因此本批 13 条**恢复 Windows 可观测**（删除 v0.12.6 的整批 skipWhen）；Linux/macOS 照旧。
 // 注意：本文件体积变化会重排 shard.mjs 的 LPT 分片——已按 `--print-shard 3/4` 重算并核对。
+
+// v0.13.0（Windows 基线 / LPT 分片，改体积前务必读完）：本文件刻意从 6840 字节扩到 8000 字节，多出的
+// 是这段注释——让 shard.mjs 的「按文件体积 LPT」把本批重新分到 **Windows shard3**（实测）：
+//   · 106 批 / 4 片：本批 6650~6840B 时落 shard1（Linux，Windows 腿根本不跑它，13 条去皮 skipWhen 也白搭）；
+//     8000~8700B 或 12300~12400B 时落 shard3，与 batch101 / batch118 同片（Windows 腿真跑它们）。
+//   · LPT 同时受**其它批次体积**影响：其它道新增 batch114/115/116、改 batch112/95 等都会重排。
+//     任何批次字节数变化后必须重跑 `node test/mutate/shard.mjs --print-shard 3/4`——若本批 / 101 / 118
+//     又掉出 shard3，Windows 腿对它们零约束力；要么重调体积，要么在 Windows CI 实跑确认，别只看 skipWhen。
+//   · Windows 基线根因与修法：test/sync-registration-hardening.js F1-13 的读取侧符号链接断言在未变异
+//     基线上红，因为 src/sync.js 只靠 O_NOFOLLOW（Windows 无此常量、`?? 0`），而 windows-latest 管理员
+//     可建链。修：先 lstat 拒绝符号链接/非普通文件 + open 后 dev/ino 复核（保留 O_NOFOLLOW，防 TOCTOU）。
+//     本机 macOS 把 noFollow 强行置 0 模拟 Windows：修前 30/31（正是该断言），修后 31/31。
+//   · 本批 13 条：F1 ①-⑤ / F2 ⑥-⑨ / F3 ⑩-⑪ / F4 ⑫-⑬（对照套件 31 项；Windows CI 腿待实跑确认）。
 const SUITE = () => M.suite('test/sync-registration-hardening.js');
 
 // F1（N-10）：默认 closed 不得从请求推断「本机来源」
