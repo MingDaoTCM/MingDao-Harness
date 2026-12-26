@@ -7,6 +7,9 @@
   "description": "MingDao Harness 桌面版（Electron 薄壳，内置 WebUI）",
   "author": "MingDao-Harness Contributors",
   "license": "MIT",
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "scripts": {
     "start": "electron .",
     "sync-version": "node ../scripts/sync-versions.mjs",
@@ -20,16 +23,16 @@
     "dist:mac": "electron-builder --mac dmg"
   },
   "devDependencies": {
-    "electron": "^31.0.0",
-    "electron-builder": "^24.13.3"
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.1"
   },
   "dependencies": {
     "electron-updater": "^6.8.12"
   },
   "homepage": "https://harness.mingdao.ai",
   "overrides": {
-    "electron-updater": {
-      "semver": "7.8.6"
-    }
+    "minimatch@>=9.0.0 <11.0.1": "11.0.27",
+    "semver@>=7.0.0 <7.8.6": "7.8.6",
+    "tar@>=7.5.7 <8.0.2": "8.2.1"
   }
 }

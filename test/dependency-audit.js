@@ -1,7 +1,8 @@
-// 桌面依赖审计门禁的自测（v0.12.6，审计 H-01 / MDH-H-002-A）。
+// 桌面依赖审计门禁的自测（v0.13.0，审计 H-01 / MDH-H-002-B）。
 //
 // 纯函数测试（不联网）：用合成的 npm audit JSON 钉住 fail-closed 规则；
-// 再用真实的 desktop/dependency-exceptions.json 校验登记完整性与到期日。
+// 再用真实的 desktop/dependency-exceptions.json 校验登记完整性、到期日，以及
+// 「v0.13.0 升级后 audit 0 条 → 例外清空、旧例外全删、空清单仍 fail-closed」。
 // 真实 `npm audit` 由 CI 的 dependency-audit workflow 跑（node scripts/dependency-audit.mjs）。
 //
 // 用法：node test/dependency-audit.js
@@ -159,47 +160,66 @@ function makeExceptions(items) {
   ok('例外缺字段 / 非法到期日 / 缺公告 URL → 失败');
 }
 
-// ⑦ 真实例外清单：结构合法、URL 与公告 id 对应、均在有效期内、只覆盖 dev（production 必须保持 0）。
+// ⑦ 真实例外清单（v0.13.0 / MDH-H-002-B）：升级后 audit 0 条 → 例外为空；空清单不得变成自动放行。
 {
   const doc = readJson('desktop/dependency-exceptions.json');
   const problems = validateExceptions(doc);
   assert.deepEqual(problems, [], `真实例外清单必须合法：${problems.join('；')}`);
-  assert.ok(doc.exceptions.length >= 1, '真实例外清单不能为空');
-  for (const ex of doc.exceptions) {
-    assert.equal(ex.scope, 'dev', `${ex.id}：当前 production 公告为 0，例外只应覆盖 dev/build 链`);
-    assert.equal(isExpired(ex.expires, NOW), false, `${ex.id} 的到期日 ${ex.expires} 已过（当前口径 2026-12-20）`);
-    for (const a of ex.advisories) assert.equal(ex.urls[a], `https://github.com/advisories/${a}`, `${ex.id} 的公告 ${a} URL 必须一一对应`);
+  assert.deepEqual(doc.exceptions, [], 'v0.13.0 升级后全量 audit 为 0：旧 6 条例外必须全部删除（不得留作历史）');
+  const none = { vulnerabilities: {} };
+  const pass = evaluateAudit({ productionAudit: none, fullAudit: none, exceptionsDoc: doc, now: NOW });
+  assert.equal(pass.ok, true, '0 公告 + 空例外清单必须通过');
+  // 空例外清单不是自动放行：旧 electron / tar 公告若回流，或任意新公告，必须 unlisted → 失败。
+  for (const [pkg, advisory] of [['electron', GHSA_B], ['tar', GHSA_A], ['brand-new-pkg', GHSA_C]]) {
+    const r = evaluateAudit({ productionAudit: none, fullAudit: makeAudit([[pkg, advisory, 'high']]), exceptionsDoc: doc, now: NOW });
+    assert.equal(r.ok, false, `${pkg} 出现未登记公告（例外为空）时必须失败`);
+    assert.equal(r.violations[0].kind, 'unlisted', '失败类型必须是 unlisted');
+    assert.equal(r.violations[0].scope, 'dev');
   }
-  // 用真实例外清单 + 由它合成的 audit：必须通过；删掉任一公告 → 必须失败。
-  const findings = [];
-  for (const ex of doc.exceptions) for (const a of ex.advisories) findings.push([ex.package, a, ex.severity]);
-  const fullAudit = makeAudit(findings);
-  const pass = evaluateAudit({ productionAudit: { vulnerabilities: {} }, fullAudit, exceptionsDoc: doc, now: NOW });
-  assert.equal(pass.ok, true, `真实例外清单应覆盖当前全部 dev 公告；失败：${pass.violations.map((v) => v.detail).join('；')}`);
-  const removed = makeAudit(findings.slice(1));
-  const fail = evaluateAudit({ productionAudit: { vulnerabilities: {} }, fullAudit: removed, exceptionsDoc: doc, now: NOW });
-  assert.equal(fail.ok, true, '例外清单允许比当前公告多（已修复的公告可以留作历史）');
-  const extra = makeAudit([...findings, ['brand-new-pkg', GHSA_C, 'high']]);
-  const fail2 = evaluateAudit({ productionAudit: { vulnerabilities: {} }, fullAudit: extra, exceptionsDoc: doc, now: NOW });
-  assert.equal(fail2.ok, false, '新增未登记公告必须立即让门禁失败');
-  assert.equal(fail2.violations[0].kind, 'unlisted');
-  ok(`真实例外清单：${doc.exceptions.length} 条例外 / ${findings.length} 条公告合法，新增公告立即失败`);
+  ok('真实例外清单：v0.13.0 清空（0 条例外 / 0 公告）；空清单仍 fail-closed，新公告立即 unlisted');
 }
 
-// ⑧ H-01 兼容修复的边界：不做 Electron 大版本升级；可兼容项确实修了。
+// ⑧ MDH-H-002-B 升级边界：Electron 45 / electron-builder 26 / electron-updater 6.8.12 + 版本限定 overrides。
 {
   const desktopPkg = readJson('desktop/package.json');
   const lock = readJson('desktop/package-lock.json');
   const locked = (name) => lock.packages?.[`node_modules/${name}`]?.version || '';
-  assert.match(String(desktopPkg.devDependencies?.electron || ''), /^\^?31\./, '本版不做 Electron 31→45 大版本升级（MDH-H-002-B，v0.13.0）');
-  assert.match(locked('electron'), /^31\./, 'lock 里 Electron 仍应是 31.x');
+  // lockfile v3 的 packages 条目多数不带 name：从 key 的最后一个 node_modules/ 之后取包名。
+  const nameOf = (key) => key.slice(key.lastIndexOf('node_modules/') + 'node_modules/'.length);
+  const all = Object.entries(lock.packages || {})
+    .filter(([k, p]) => k && p && p.version)
+    .map(([k, p]) => ({ name: nameOf(k), version: p.version }));
+  const versionsOf = (name) => [...new Set(all.filter((p) => p.name === name).map((p) => p.version))].sort();
+
+  assert.match(String(desktopPkg.devDependencies?.electron || ''), /^\^?45\./, 'Electron 应升到受支持的 45.x 主线');
+  assert.equal(locked('electron'), '45.8.2', 'lock 里 Electron 应为 45.8.2（升级时 45.x 最新稳定版）');
+  assert.match(String(desktopPkg.devDependencies?.['electron-builder'] || ''), /^\^?26\.18\./, 'electron-builder 应升到 26.18.x');
+  assert.equal(locked('electron-builder'), '26.18.1', 'lock 里 electron-builder 应为 26.18.1（v26 dist-tag 最新 patch）');
   assert.ok(locked('electron-updater') >= '6.8.12', `electron-updater 应升级到 >=6.8.12（实际 ${locked('electron-updater')}）`);
   assert.ok(!desktopPkg.dependencies?.['electron-updater']?.includes('6.8.9'), 'electron-updater 的 range 不应再钉在 6.8.9');
-  const semverOverride = desktopPkg.overrides?.['electron-updater']?.semver || '';
-  assert.equal(semverOverride, '7.8.6', 'electron-updater 内的 semver 必须用 override 升到 7.8.6（修 GHSA-rfgr-cjwv-66j6）');
-  const nested = lock.packages?.['node_modules/electron-updater/node_modules/semver']?.version || '';
-  assert.equal(nested, '7.8.6', `lock 里 electron-updater 的 semver 应为 7.8.6（实际 ${nested || '已去重'}）`);
-  ok('H-01 边界：electron 仍 31.x（未做大版本升级）；electron-updater 6.8.12 + semver override 7.8.6');
+  assert.equal(locked('builder-util-runtime'), '9.7.1', 'builder-util-runtime 应统一到 9.7.1（electron-builder 26 链内）');
+  assert.equal(locked('electron-updater'), '6.8.12', 'electron-updater 保持当前修复版 6.8.12（v26 dist-tag）');
+
+  // Electron 45 / tar 8 要求 Node >=22.12；desktop 包声明 engines，CI build job 用 Node 22。
+  assert.match(String(desktopPkg.engines?.node || ''), />=22\.12\.0/, 'desktop engines.node 应声明 >=22.12.0（Electron 45 的要求）');
+
+  // 受控 overrides：版本限定（只替换 vulnerable 的 9/10.x minimatch 与 7.x semver 与 tar 7.x）。
+  assert.equal(desktopPkg.overrides?.['minimatch@>=9.0.0 <11.0.1'], '11.0.27', 'minimatch 9/10 应被 override 到 11.0.27');
+  assert.equal(desktopPkg.overrides?.['semver@>=7.0.0 <7.8.6'], '7.8.6', 'semver 7.x 应被 override 到 7.8.6（含 electron-updater 链）');
+  assert.equal(desktopPkg.overrides?.['tar@>=7.5.7 <8.0.2'], '8.2.1', 'tar 7.x 应被 override 到 8.2.1');
+  assert.equal(desktopPkg.overrides?.['electron-updater']?.semver, undefined, '旧写法（仅 electron-updater 下嵌套 semver）应已被版本限定 override 取代');
+
+  // 锁文件实际落到了修复版本；旧 vulnerable 副本（electron 31 / tar 7 / minimatch 9|10 / semver 7.7.x）不在树内。
+  assert.deepEqual(versionsOf('tar'), ['8.2.1'], 'lock 里所有 tar 都应是 8.2.1（>=8.0.2）');
+  assert.deepEqual(versionsOf('minimatch'), ['11.0.27', '3.1.5', '5.1.9'].sort(), '只替换 9/10.x；老调用方的 minimatch 3.1.5 / 5.1.9 应保留');
+  assert.deepEqual(versionsOf('semver'), ['5.7.3', '6.3.2', '7.8.6'].sort(), '只替换 7.x；5.7.3 / 6.3.2 应保留');
+  assert.deepEqual(versionsOf('electron'), ['45.8.2'], '旧 Electron 31 不应仍在 lock');
+  assert.equal(lock.packages?.['node_modules/extract-zip'], undefined, '旧 extract-zip 应随 Electron 45 移除');
+  for (const [name, version] of all.map((p) => [p.name, p.version])) {
+    if (name === 'semver' && /^7\./.test(version)) assert.equal(version, '7.8.6', `semver 7.x 必须全部是 7.8.6（实际 ${version}）`);
+    if (name === 'minimatch') assert.ok(!/^(9|10)\./.test(version), `minimatch 9/10 不应残留（实际 ${version}）`);
+  }
+  ok('MDH-H-002-B：electron 45.8.2 + builder 26.18.1 + updater 6.8.12；版本限定 override（tar 8.2.1 / minimatch 11.0.27 / semver 7.8.6）');
 }
 
 // ⑨ SBOM：从 lock 生成、绑定 commit 与 lockfile sha256、组件排序且不写入仓库。

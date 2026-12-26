@@ -1,4 +1,4 @@
-# 桌面依赖审计门禁（v0.12.6，审计 H-01 / MDH-H-002-A）
+# 桌面依赖审计门禁（v0.13.0，审计 H-01 / MDH-H-002-B）
 #
 # 为什么单独一个 workflow：`desktop/package.json` 的依赖树与根包分开（desktop/package-lock.json），
 # 主 ci.yml 的 root `npm ci` 不装 Electron/electron-builder。这里在官方 registry + `npm ci`（锁文件固定）
@@ -6,6 +6,8 @@
 #   ① production：`npm audit --omit=dev` → 必须 0 条（当前已验证为 0）；
 #   ② dev/build：全量 audit 去掉 production → 每条公告都必须登记在
 #      `desktop/dependency-exceptions.json`（公告 URL / 可达性 / 负责人 / 到期日），到期即红。
+# v0.13.0（MDH-H-002-B）升级 Electron 45.8.2 + electron-builder 26.18.1（+ 版本限定 overrides）后，
+# 全量 audit 已为 0 条（exceptions 为空）；门禁保留——任何新公告/回流公告仍必须逐条登记，否则 unlisted 即红。
 # 同时生成 SBOM（绑定 git commit 与 lockfile sha256）并作为 artifact 上传（不入库）。
 # 每周一额外跑一次：即使无人改依赖，也能在例外到期后第一时间发现。
 name: Dependency Audit

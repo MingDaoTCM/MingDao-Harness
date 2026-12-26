@@ -506,6 +506,10 @@ try {
     assert.match(mainCode, /win\.webContents\.on\('will-redirect', guardNavigation\)/, 'will-redirect 必须挂同一个 guardNavigation（服务端 3xx 也要拦）');
     assert.match(mainCode, /if \(isAllowedAppOrigin\(url, allowedOrigin\)\) return;/, '导航守卫必须先判 isAllowedAppOrigin（精确 origin）');
     assert.match(mainCode, /e\.preventDefault\(\);\s*\n\s*appLog\('\[nav\] 拒绝窗口内导航到非受信来源/, '非受信导航必须先 preventDefault');
+    // v0.13.0（MDH-H-002-B，Electron 45）：导航 URL 优先读事件对象 `e.url`（新签名），旧位置参数兜底；
+    // console-message 同理优先读 `details.message`。防止未来 Electron 移除旧参数时守卫静默失效。
+    assert.match(mainCode, /const url = e && typeof e\.url === 'string' \? e\.url : legacyUrl;/, '导航守卫应优先读事件对象 e.url（旧 url 参数只作兜底）');
+    assert.match(mainCode, /typeof details\?\.message === 'string' \? details\.message : legacyMessage/, 'console-message 应优先读事件对象 details.message（旧 message 参数只作兜底）');
     assert.match(mainCode, /appLog\('\[nav\] 拒绝窗口内导航[\s\S]{0,160}openExternalSafe\(url\);/, '拒绝后交给系统浏览器（openExternalSafe 仍限 http(s)）');
     // did-fail-load 的 reload 守卫也换成精确 origin（不再 startsWith('http://127.0.0.1:')）。
     assert.doesNotMatch(mainCode, /startsWith\('http:\/\/127\.0\.0\.1:'\)/, 'did-fail-load 不得再放行任意 127.0.0.1 端口');

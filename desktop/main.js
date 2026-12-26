@@ -346,8 +346,11 @@ async function createWindow() {
   appLog('窗口加载 ' + `http://127.0.0.1:${info.port}/?token=***`);
   win.loadURL(`http://127.0.0.1:${info.port}/?token=${info.token}`);
   // 渲染层控制台捕获（排查「第二问无反应」等前端状态问题）
-  win.webContents.on('console-message', (e, _level, message) => {
-    const m = typeof message === 'string' ? message : e && e.message;
+  // v0.13.0（MDH-H-002-B，Electron 45）：从 35 起 console-message 的详情挂在事件对象上
+  // （details.message；旧位置参数 level/message 已废弃，Electron 47 移除）。优先读 details.message，
+  // 同时保留旧参数兜底——Electron 45 仍传两者，跨版本/测试桩都不炸。
+  win.webContents.on('console-message', (details, _level, legacyMessage) => {
+    const m = typeof details?.message === 'string' ? details.message : legacyMessage;
     if (m) appLog('[renderer] ' + m);
   });
   win.webContents.on('did-finish-load', () => appLog('页面加载完成'));
@@ -423,7 +426,11 @@ async function createWindow() {
   // 导航守卫（v0.12.6 H-01）：will-navigate（点链接 / JS 改 location / 把链接或文件拖进窗口都是
   // 顶层导航，Electron 都会发 will-navigate）与 will-redirect（服务端 3xx）走同一精确 origin 判据。
   // 非本 origin（或解析失败）→ preventDefault + 系统浏览器；日志只记事实，不记 URL（可能带 token）。
-  const guardNavigation = (/** @type {any} */ e, /** @type {any} */ url) => {
+  // Electron 45：will-navigate / will-redirect 的详情在事件对象上（details.url；旧位置参数 url 已
+  // 标记 deprecated 但仍传入）。优先 details.url，旧参数兜底——否则未来移除旧参数时会把本机导航
+  // 也全部误拒（fail-closed 但功能坏掉）。
+  const guardNavigation = (/** @type {any} */ e, /** @type {any} */ legacyUrl) => {
+    const url = e && typeof e.url === 'string' ? e.url : legacyUrl;
     if (isAllowedAppOrigin(url, allowedOrigin)) return;
     e.preventDefault();
     appLog('[nav] 拒绝窗口内导航到非受信来源（已 preventDefault）');

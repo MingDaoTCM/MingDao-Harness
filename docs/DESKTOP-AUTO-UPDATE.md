@@ -699,6 +699,44 @@ GitHub 的 `releases/tags/<tag>` 端点会被 CDN 缓存住：Release 刚由工�
    （update-verify.js:12-16）；也**未做密钥吊销 / 多密钥并存**——换密钥 = 所有旧签名失效、旧客户端拒绝新包
    （[CODE-SIGNING.md](CODE-SIGNING.md) §5.4/§5.5）。
 
+### 8.1 运行时升级（v0.13.0 / MDH-H-002-B，Electron 31 → 45）
+
+> 依赖逐条公告/例外/选型理由的完整账本：[DEPENDENCY-EXCEPTIONS.md](DEPENDENCY-EXCEPTIONS.md)。
+> 本条只记与自动更新/桌面壳直接相关的结论。
+
+- **版本**（lock 实测，2026-12-26 官方 registry）：`electron` **45.8.2**（`^45.8.2`）、
+  `electron-builder` **26.18.1**（`^26.18.1`）、`electron-updater` **6.8.12**（保持；运行时 production audit 0）。
+  `electron-updater` 的 `semver` 仍由版本限定 override 钉在 7.8.6（6.8.12 自身声明 `~7.7.3`，该范围仍中
+  GHSA-rfgr-cjwv-66j6）。electron-builder 26 链的 `tar@7.5.24` / `minimatch@9|10` / `semver@7.7.4`
+  用版本限定 overrides 替换为 `tar@8.2.1` / `minimatch@11.0.27` / `semver@7.8.6`（详见该文档）。
+- **Node 要求**：Electron 45 engines `>=22.12.0`（tar 8 / minimatch 11 也要求 Node >=22）→
+  `desktop/package.json` 增 `engines.node`、`.github/workflows/desktop.yml` build job 的
+  `node-version: 20 → 22`（test/mutate/dependency-audit 原就是 22）。
+- **Electron 42+ 不再 postinstall 下载**：`npm ci` 不再在 Electron 的 postinstall 拉二进制；
+  electron-builder 26.18.1 打包时自行下载 45.8.2（本机日志：`downloaded label=electron progress=100%`、
+  `packaging platform=darwin arch=arm64 electron=45.8.2`）。开发态首次 `npx electron --version` 按需下载。
+  依赖安装不再需要（也不应）配置第三方 Electron 镜像——与 §"不走 npmmirror" 的供应链口径一致。
+- **builder 26 配置迁移**：`mac.notarize` 从 `{ teamId }` 对象改为 boolean `true`；
+  notarytool 凭据改由环境变量 `APPLE_ID` / `APPLE_APP_SPECIFIC_PASSWORD` / `APPLE_TEAM_ID` 提供
+  （`desktop.yml` 已传入；未配置 Secrets 时 builder 警告并跳过，回退未签名）。`electron-builder.yml` 已改。
+- **main.js 兼容改动**（两处读法切换、判据不变）：`console-message` 优先读事件对象 `details.message`
+  （Electron 35+ 新签名，旧位置参数 47 移除）；`will-navigate` / `will-redirect` 的 `guardNavigation`
+  优先读 `details.url` 再 `details.preventDefault()`（旧位置 `url` 已 deprecated 但仍传）。均保留旧参数兜底，
+  避免将来移除旧参数时把本机导航全部误拒。`preload.cjs`（仅 `contextBridge`/`ipcRenderer`，无 `Buffer`/
+  `setImmediate`/Node 模块 shim）、`update-verify.js`、`deb-update.js` 经逐项核对**无需改动**；
+  Electron 32 移除 `File.path` 也不影响（渲染层只用 `FileReader`）。
+- **平台要求变化**：Electron 45 要求 **macOS 13+**（44 移除 macOS 12、38 移除 11）；不再支持 Windows ia32 /
+  Linux armv7l（本仓只出 x64/arm64）。Linux GNOME 自 Electron 36 默认 GTK4——**未在真实桌面验证**；
+  如遇 GTK 混合符号崩溃，可按 Electron 文档追加 `--gtk-version=3`（本轮未默认加，避免未验证的行为变更）。
+- **验证边界（如实）**：本机 macOS arm64 `npx electron-builder --dir --mac` 通过（见
+  [DEPENDENCY-EXCEPTIONS.md](DEPENDENCY-EXCEPTIONS.md) 的实测记录）；打包产物 `MINGDAO_DESKTOP_SMOKE=1` 输出
+  `MINGDAO_DESKTOP_SMOKE_OK`、exit 0；以 Electron 应用模式真实启动后日志有「窗口加载 → 页面加载完成 →
+  updater 已是最新 0.12.6」（本机 shell 的 `ELECTRON_RUN_AS_NODE=1` 需 `env -u` 去掉，否则按 Node 模式退出）。
+  **Windows NSIS / Linux AppImage+deb 构建、签名/公证、真实 feed 上的「发现→下载→验签→安装→重启」、
+  Windows/Linux 真机启动均未在本机验证**，待
+  `desktop.yml` 三平台 CI / 发布前真机清单补齐。依赖升级不新增 mutation batch；
+  `test/dependency-audit.js` 已把新版本、override、空例外与 fail-closed 钉成断言。
+
 ---
 
 ## 附：本文证据的可复现命令

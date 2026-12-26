@@ -114,8 +114,11 @@ mac:
   gatekeeperAssess: false
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
-  notarize:
-    teamId: 3VZLHJCG48 # notarytool 需要显式 teamId（electron-builder 24.x 不读 APPLE_TEAM_ID 环境变量）
+  # v0.13.0（MDH-H-002-B）：electron-builder 26 起 `mac.notarize` 只接受 boolean（旧的对象形态
+  # `{teamId}` 已移除，builder 会报 unknown property）。凭据改由环境变量提供：
+  # APPLE_ID / APPLE_APP_SPECIFIC_PASSWORD / APPLE_TEAM_ID（desktop.yml 已传入；teamId=3VZLHJCG48）。
+  # 未配置 Secrets 时 getNotarizeOptions 返回 null → 警告并跳过公证（与旧版「未配置回退未签名」一致）。
+  notarize: true
 
 linux:
   executableName: mingdao

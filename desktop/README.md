@@ -19,12 +19,20 @@ npm run desktop
 
 ```bash
 cd desktop
-npm install               # 国内网络：ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ npm install
+node -v                   # 需 >= 22.12.0（Electron 45 / tar 8 / minimatch 11 的要求）
+npm ci                    # 官方 registry + 锁文件；Electron 42+ 不再在 postinstall 下载二进制
 npm run dist:dir          # 未压缩可运行目录 dist/linux-unpacked/
 npm run dist:linux        # AppImage + deb
 npm run dist:win          # NSIS 安装包（Windows 上运行）
 npm run dist:mac          # dmg（macOS 上运行）
 ```
+
+> v0.13.0（MDH-H-002-B）：Electron 45.8.2 + electron-builder 26.18.1。electron-builder 会在打包时自行从
+> Electron 官方 GitHub Releases 下载运行时（首次约 100MB；日志 `downloaded label=electron`）；
+> 开发态首次 `npx electron --version` 同样按需下载。**不再建议**用 `ELECTRON_MIRROR` 指第三方镜像
+> （运行时 + 校验和同源的供应链风险，口径见 [electron-builder.yml](electron-builder.yml) 与
+> [docs/DEPENDENCY-EXCEPTIONS.md](../docs/DEPENDENCY-EXCEPTIONS.md)）。
+> 平台要求：macOS 13+、Windows x64、Linux x64（不再支持 ia32 / armv7l）。
 
 产物在 `desktop/dist/`。CI（`.github/workflows/desktop.yml`）在打 tag 时自动构建三平台安装包
 并上传为 Actions 工件；安装包发布到官网后，打包版应用会自动检测更新。
