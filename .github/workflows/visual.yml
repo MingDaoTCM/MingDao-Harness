@@ -53,6 +53,13 @@ jobs:
       - name: 安装桌面依赖（Electron 45.8.2 + electron-builder）
         working-directory: desktop
         run: npm ci --no-audit --no-fund
+      # v0.13.0（首次 visual run 实测）：Electron 45 的 npm 包**不再带 postinstall 下载**
+      # （package.json 无 scripts，二进制改由 bin `install-electron` 显式装）→ 只 `npm ci` 时
+      # node_modules/electron 只有 JS 壳、没有 dist/ → ui-shot 报「找不到可用的 Electron」exit 3。
+      # 这里显式下载官方 Electron 45.8.2 二进制（@electron/get，官方 GitHub 源，与 npm ci 同源）。
+      - name: 安装 Electron 45.8.2 二进制（npm 包无 postinstall，需显式装）
+        working-directory: desktop
+        run: node node_modules/electron/install.js
       - name: 安装 Xvfb 与 Electron 运行库
         shell: bash
         # ubuntu-24.04 的 t64 改名（libgtk-3-0t64 等）与 22.04 的旧名都覆盖：
