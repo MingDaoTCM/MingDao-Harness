@@ -57,7 +57,8 @@
 - `run-all` **100 套**（99 + `desktop-update-guard`）；
 - 变异 **1288 条**（1267 + `batch107` 8→9 + `batch122-desktop-hotfix` 19 + `batch119` 28→29）；
 - `test/deb-update.js` 24 项；`test/desktop-update-guard.js` 9 项；`ui-visual-check` 16 项；`ui-narrow` 7 组；typecheck / strict / preflight / doc-lint / smoke 全绿；
-- 发布流水实测数字见发布后记录（状态记录）。
+- **CI 实测**：五腿（Node 18/20/22 + Windows + macOS）全绿 **38m56s**（run 52043236289，attempt 1）；dependency-audit ✓；`visual` **4 组合 / 20 屏 / 108 断言** ✓（run 52043236315，attempt 1，1m15s，未触发重试）；26 套件步在 3 条 Linux 腿通过；Windows shard3（含 batch107 重写）全过 — 本版无 Windows-red。
+- **coverage**：**75.8%**（CI ubuntu20 实测 26686/35211 code-lines；基线 74.8%，+1.0pp）· all-lines 53% · functions 82.5%。
 
 ## 5. 未验证 / 边界
 
