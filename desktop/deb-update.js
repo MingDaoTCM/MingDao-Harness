@@ -189,8 +189,8 @@ export function verifySha512Base64(bytes, expectedBase64) {
  * v0.9.2（用户实测：精简发行版没有 pkexec 时"卡在 spawn 错误里"）：`pkexecAvailable` 允许
  * 调用方**先探测**（`which pkexec`）再决定——没有 pkexec 时返回 `manual: true`，main.js
  * 直接弹"手动安装"对话框（路径 + `sudo dpkg -i` + 官网链接），不再 spawn 一个必然 ENOENT 的命令。
- * @param {{filePath?: string, pkexecAvailable?: boolean}} input
- * @returns {{cmd: 'pkexec', args: string[], fallbackHint: string, manual: boolean}}
+ * @param {{filePath?: string, pkexecAvailable?: boolean, pkexecPath?: string, dpkgAvailable?: boolean, dpkgPath?: string, dpkgRealPath?: string, immutable?: boolean, systemInstaller?: string}} input
+ * @returns {{cmd: string, args: string[], fallbackHint: string, manual: boolean, reason: string, kind: string}}
  */
 export function installPlan({
   filePath,
@@ -217,17 +217,31 @@ export function installPlan({
   // v0.12.4（UOS 真机：统信 UOS 25 是**不可变系统**）：
   //   `/usr/bin/dpkg` 其实是符号链接 → `/usr/libexec/deepin-immutable-ctl/immutable-adapter.sh`，
   //   未开「开发者模式」时 adapter 直接失败（表现为 pkexec 退出 127）；且普通账号没有 root。
-  //   这种系统**正确入口是发行版自带的 deb 安装器**（deepin-deb-installer / uos-deb-installer），
-  //   它自己会走系统授权的安装流程。所以：
-  //     ① 探到系统安装器 → 优先用它（`pkexec <installer> <deb>`；有些版本安装器自己提权）；
-  //     ② 不可变系统且没有安装器 → manual(reason='immutable')，明确让用户开开发者模式/用安装器；
-  //     ③ 其余保持 v0.12.2 语义（绝对路径优先 / no-dpkg / no-pkexec）。
+  //   这种系统**正确入口是发行版自带的 deb 安装器**（deepin-deb-installer / uos-deb-installer）。
+  // v0.13.0（UOS Desktop 20 真机：**非不可变**系统被 v0.12.4 的"探到系统安装器 → 优先"改走
+  //   `pkexec deepin-deb-installer <deb>` → 安装进程退出码 1）：
+  //   `pkexec` 会清掉 DISPLAY / XAUTHORITY / WAYLAND_DISPLAY / DBUS_SESSION_BUS_ADDRESS 等 GUI 环境
+  //   （polkit 默认不保留；GUI 程序会 "cannot open display"），安装器 GUI 起不来 → 退出码 1。
+  //   用户随后补充真机证据：同一台 UOS 20 上「官网下载 .deb → 手动安装（普通用户运行
+  //   `deepin-deb-installer <file>`）」成功。UOS 官方用法也是普通用户直接跑安装器（安装器自己走
+  //   polkit 授权），不是套 pkexec。
+  // 因此 v0.13.1 的规则（**只要探到系统安装器 → 就用它，但绝不套 pkexec**；无论是否 immutable）：
+  //     ① 探到系统安装器 → `cmd=installer`、`args=[installer, deb]`（以当前用户身份直接运行）。
+  //     ② 没有安装器 → 才回退 `pkexec <dpkg 绝对路径> -i <deb>`（绝对路径优先）；
+  //        不可变且没有安装器 → manual(reason='immutable')；
+  //        缺 pkexec/缺 dpkg → manual(no-pkexec/no-dpkg) 原语义。
+  //   fallbackHint：system-installer → `<installer> <deb>`（不带 pkexec）；pkexec → `sudo <dpkg> -i <deb>`。
   const installer = String(systemInstaller || '').trim();
   const realDpkg = String(dpkgRealPath || '').trim();
   const adapter = immutable || /immutable-adapter|deepin-immutable-ctl/i.test(realDpkg);
+  const dpkgArg = hasDpkg ? (dp || 'dpkg') : 'dpkg';
+
+  // ① 探到系统安装器 → 一律以当前用户身份直接运行，**绝不套 pkexec**（v0.13.0 UOS 20 真机：
+  //    pkexec 清 GUI 环境 → deepin-deb-installer 退出码 1；用户手动以普通用户运行同一安装器则成功）。
+  //    无论系统是否 immutable 都优先它（v0.13.1 用户补充真机证据后定稿）。
   if (installer) {
     return {
-      cmd: pk || 'pkexec',
+      cmd: installer,
       args: [installer, p],
       fallbackHint: installer + ' ' + p,
       manual: false,
@@ -235,6 +249,7 @@ export function installPlan({
       kind: 'system-installer',
     };
   }
+  // ② 不可变且没有安装器 → manual(immutable)，绝不 spawn 一个必然失败的 adapter。
   if (adapter) {
     return {
       cmd: pk || 'pkexec',
@@ -245,8 +260,8 @@ export function installPlan({
       kind: 'immutable',
     };
   }
+  // ③ 没有安装器：回退 pkexec dpkg -i（绝对路径优先；缺 pkexec/缺 dpkg → manual 原语义）。
   const reason = !hasPkexec ? 'no-pkexec' : (!hasDpkg ? 'no-dpkg' : '');
-  const dpkgArg = hasDpkg ? (dp || 'dpkg') : 'dpkg';
   const manual = reason !== '';
   return {
     cmd: pk || 'pkexec',
@@ -281,16 +296,19 @@ export function explainInstallExit(code, kind = 'pkexec') {
   if (n === 0) {
     // 系统安装器是一个 GUI：它接受文件后可能立刻退出 0，**不代表装完了**。
     if (kind === 'system-installer') {
-      return { ok: true, handedOff: true, title: '已交给系统安装器', message: '已用系统 deb 安装器打开更新包，请在安装器里完成安装', hint: '' };
+      return { ok: true, handedOff: true, title: '已交给系统安装器', message: '已用系统 deb 安装器打开更新包，请在系统安装器里按提示完成安装', hint: '' };
     }
     return { ok: true, title: '安装完成', message: '安装完成，重启后生效', hint: '' };
   }
   if (kind === 'system-installer') {
     return {
       ok: false,
-      title: '系统安装器未能启动',
+      title: '系统安装器未能完成安装',
       message: `系统 deb 安装器返回退出码 ${n}`,
-      hint: '请在文件管理器里双击该 .deb，选择「软件包安装器」完成安装；或开启开发者模式后手动安装。',
+      hint:
+        '系统安装器已按当前用户身份直接运行（不套 pkexec，授权由安装器自己弹出）。' +
+        '请在安装器里按提示完成安装；若没有弹出，可复制下面的命令在终端直接运行安装器，' +
+        '或双击该 .deb 选择「软件包安装器」完成安装。',
     };
   }
   if (kind === 'immutable') {

@@ -18,6 +18,9 @@ import { collectUpdateSignature, evaluateUpdate, keyIdOf, resolveUpdateSignature
 // v0.8.3：deb 安装形态（无 $APPIMAGE）的独立更新通道——feed 解析 / 版本比较 / sha512 / 安装计划
 // 都在这个纯函数模块里（可单测）；本文件只负责 https 下载、对话框与 spawn 安装。
 import { DEB_FEED_FILE, explainInstallExit, installPlan, isDebianFamily, isImmutableDpkg, isNewer, parseDebFeed, parseOsRelease, parseSigFile, sigUrlCandidates, verifySha512Base64 } from './deb-update.js';
+// v0.13.1（真机：本地 --dir 构建报 ENOENT app-update.yml）：自动更新配置存在性判定（纯函数，可单测）。
+// 缺 app-update.yml = 本地 --dir 开发构建（只有正式安装包才带）→ 跳过/清晰提示，不让 electron-updater 抛 raw ENOENT。
+import { updaterConfigPresent } from './updater-config.js';
 // v0.9.2：更新线路选择（香港 / 深圳）。纯函数 + 注入式探测在 desktop/endpoint.js（可单测），
 // 本文件只做「真实 TTFB 探测 / endpoint.json 读写 / 把选中的 base 应用到每条通道」。
 import {
@@ -1281,35 +1284,23 @@ async function runDebUpdateFlow({ fromMenu = false } = {}) {
     }
     updLog(`stage=verify 双校验通过（sha512=ok，sig=${sigSource}，keyId=${sigResult.keyId ?? '?'}）`);
 
-    // ⑥ 校验通过后再谈安装
-    stage = 'install';
-    const go = await showBox({
-      type: 'info',
-      title: '更新已校验通过',
-      message: '已校验通过。安装需要管理员授权（会弹出系统密码框）',
-      detail: `版本 v${feed.version}\n安装包：${filePath}\n\n点「立即安装」后由系统弹出密码框；取消则不会安装。`,
-      buttons: ['立即安装', '取消'],
-      defaultId: 0,
-      cancelId: 1,
-      noLink: true,
-    });
-    if (go.response !== 0) {
-      updLog('stage=install 用户取消安装（安装包保留：' + filePath + '）');
-      return { ok: true, cancelled: true };
-    }
-
-    // ⑦ 安装：**先探测 pkexec**（精简发行版可能没装 polkit）——没有就直接给手动安装指引，
-    //    不再 spawn 一个必然 ENOENT 的命令、也不会卡在 spawn 错误里。
-    //    有 pkexec 时：`pkexec dpkg -i` 本地文件，不联网，等退出码。
+    // ⑥ 安装计划：先探测工具链（pkexec / dpkg / 系统安装器）——确认框文案与后续安装共用同一份 plan。
+    //    确认框必须在 plan 之后：v0.13.1 用它区分「系统安装器 as user（不套 pkexec）」与「pkexec dpkg -i」。
     // v0.12.2（用户真机：下载/校验全过后 `pkexec dpkg -i` 退出码 127）：
     // 127 = pkexec 找不到要执行的程序。旧实现只探测 pkexec、把裸名 `dpkg` 交给 pkexec 的 PATH 查找；
     // 系统里没有 dpkg（非 Debian 系）或者 dpkg 不在 pkexec 的 PATH 里，都表现为 127。
     // 现在**两个都探测**，有绝对路径就用绝对路径；dpkg 缺失直接给"换 AppImage"的明确指引。
-    const pkexecPath = await whichTool('pkexec');
-    const dpkgPath = await whichTool('dpkg');
     // v0.12.4（UOS 真机）：`/usr/bin/dpkg` 可能是**不可变系统的 adapter 软链**
     // （UOS 25：→ /usr/libexec/deepin-immutable-ctl/immutable-adapter.sh），未开开发者模式时装不了。
     // 这类系统正确入口是发行版自带的 deb 安装器（deepin-deb-installer / uos-deb-installer）。
+    // v0.13.1（UOS Desktop 20 真机：v0.12.4 的「探到安装器 → pkexec 安装器」→ 退出码 1）：
+    //   pkexec 会清掉 DISPLAY / XAUTHORITY / WAYLAND_DISPLAY / DBUS_SESSION_BUS_ADDRESS 等 GUI 环境，
+    //   GUI 安装器起不来；用户手动以**普通用户**运行 `deepin-deb-installer <deb>` 是成功的。
+    //   所以：**探到系统安装器 → 直接以当前用户运行它（不套 pkexec，安装器自己走 polkit 授权）；
+    //   没有安装器 → 才回退 `pkexec <dpkg 绝对路径> -i <deb>`**。探测仍两项都做（安装器 / dpkg）。
+    stage = 'install';
+    const pkexecPath = await whichTool('pkexec');
+    const dpkgPath = await whichTool('dpkg');
     let dpkgRealPath = '';
     if (dpkgPath) { try { dpkgRealPath = fs.realpathSync(dpkgPath); } catch { dpkgRealPath = dpkgPath; } }
     let systemInstaller = '';
@@ -1337,6 +1328,29 @@ async function runDebUpdateFlow({ fromMenu = false } = {}) {
       immutable,
       systemInstaller,
     });
+    updLog(`stage=install 安装计划 kind=${plan.kind} cmd=${plan.cmd} manual=${plan.manual}${plan.reason ? ' reason=' + plan.reason : ''}`);
+
+    // ⑦ 校验通过后再谈安装 / 确认
+    const go = await showBox({
+      type: 'info',
+      title: '更新已校验通过',
+      message: plan.kind === 'system-installer'
+        ? '已校验通过。将由系统 deb 安装器完成安装（安装器会自己请求授权）'
+        : '已校验通过。安装需要管理员授权（会弹出系统密码框）',
+      detail: `版本 v${feed.version}\n安装包：${filePath}\n\n` +
+        (plan.kind === 'system-installer'
+          ? '点「立即安装」后将直接以当前用户身份打开系统 deb 安装器（不套 pkexec；安装器自己走 polkit 授权）；取消则不会安装。'
+          : '点「立即安装」后由系统弹出密码框；取消则不会安装。'),
+      buttons: ['立即安装', '取消'],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true,
+    });
+    if (go.response !== 0) {
+      updLog('stage=install 用户取消安装（安装包保留：' + filePath + '）');
+      return { ok: true, cancelled: true };
+    }
+
     if (plan.manual) {
       const noDpkg = plan.reason === 'no-dpkg';
       const isImmutable = plan.reason === 'immutable';
@@ -1440,8 +1454,8 @@ async function runDebUpdateFlow({ fromMenu = false } = {}) {
         await showBox({
           type: 'info',
           title: '已交给系统安装器',
-          message: '已在系统 deb 安装器里打开更新包，请按提示完成安装',
-          detail: '安装完成后重启应用即可生效。\n\n如果安装器没有弹出，请在文件管理器里双击该 .deb 选择「软件包安装器」。',
+          message: '已在系统安装器里打开更新包，请在系统安装器里按提示完成安装',
+          detail: '安装器以当前用户身份直接运行（不套 pkexec），授权由安装器自己弹出。\n\n安装完成后重启应用即可生效。\n\n如果安装器没有弹出，请在终端直接运行系统安装器，或在文件管理器里双击该 .deb 选择「软件包安装器」。',
           buttons: ['知道了'],
           noLink: true,
         });
@@ -1477,6 +1491,13 @@ async function runDebUpdateFlow({ fromMenu = false } = {}) {
       message: explain.message,
       detail:
         explain.hint + '\n\n' +
+        // v0.13.1（UOS 20 真机）：只要探到系统安装器，失败时额外给一条**不套 pkexec** 的可复制命令
+        // （官方用法：普通用户直接跑安装器，安装器自己走 polkit 授权），并提示可双击 .deb。
+        (systemInstaller
+          ? '或直接运行系统 deb 安装器（以当前用户身份，不套 pkexec；安装器自己会请求授权）：\n' +
+            `${systemInstaller} ${filePath}\n` +
+            '或双击 .deb 用软件包安装器。\n\n'
+          : '') +
         '可复制下面的命令在终端手动安装：\n' +
         `${plan.fallbackHint}\n\n` +
         `安装包位置：${filePath}\n` +
@@ -1524,8 +1545,23 @@ async function checkUpdatesFromMenu() {
   const LINUX_NO_APPIMAGE = process.platform === 'linux' && !process.env.APPIMAGE; // deb 安装形态
   if (LINUX_NO_APPIMAGE) {
     // v0.8.3：deb 安装形态不再"只引导去官网"——走独立 deb 更新通道
-    // （feed → 版本比较 → 下载 → sha512 + 来源签名双校验 → pkexec dpkg -i）。
+    // （feed → 版本比较 → 下载 → sha512 + 来源签名双校验 → 系统安装器 as user / pkexec dpkg -i）。
     await runDebUpdateFlow({ fromMenu: true });
+    return;
+  }
+  // v0.13.1（真机：本地 `--dir` 构建报 ENOENT app-update.yml）：只有正式安装包/发布产物才有
+  // `resources/app-update.yml`。守卫必须放在 deb 分支**之后**（deb 通道不依赖它），且在
+  // electron-updater / ensureUpdateEndpoint 之前——缺配置时给人话对话框，绝不让 electron-updater 抛 raw ENOENT。
+  if (!updaterConfigPresent()) {
+    updLog('stage=confirm 此构建不支持自动更新（缺少 app-update.yml；本地 --dir 开发构建）');
+    runShow(() => showBox({
+      type: 'info',
+      title: '此构建不支持自动更新',
+      message: '当前是本地开发构建（缺少 app-update.yml），不能自动更新；请使用正式安装包，或到官网下载最新安装包',
+      detail: `当前版本：v${ver}\n官网下载：${updateDownloadPage()}\n日志：${desktopLogFile()}`,
+      buttons: ['知道了'],
+      noLink: true,
+    }));
     return;
   }
   try {
@@ -1639,6 +1675,13 @@ async function verifyDownloadedUpdate(info) {
 // 自动更新（仅打包版；官网 generic feed 发布产物时生效）
 function setupAutoUpdate() {
   if (!app.isPackaged || process.env.MINGDAO_NO_AUTOUPDATE === '1') return;
+  // v0.13.1（真机：本地 `--dir` 构建报 ENOENT app-update.yml）：`electron-builder --dir` 不生成
+  // `resources/app-update.yml`（正式安装包/发布产物才有），electron-updater 一初始化读它就会抛 raw ENOENT。
+  // 在 import('electron-updater') 之前先问 updaterConfigPresent()：缺配置 → 记日志并跳过。
+  if (!updaterConfigPresent()) {
+    updLog('本构建缺少 app-update.yml（本地 --dir 开发构建），跳过自动更新；正式安装包才支持自动更新');
+    return;
+  }
   if (updateSignaturePolicy.warning) updLog('签名策略：' + updateSignaturePolicy.warning);
   import('electron-updater')
     .then(async (updMod) => {

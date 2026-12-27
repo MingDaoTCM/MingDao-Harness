@@ -3,14 +3,15 @@
 // 背景：Linux 上的 deb 安装（`/opt/MingDao Harness/`，无 `$APPIMAGE`）此前**不支持**自更新，
 // 只弹"请到官网下载"。v0.8.3 给它接了一条独立通道：
 //   feed（latest-linux-deb.yml）→ 语义化版本比较 → 下载 → sha512 **且** ed25519 来源签名
-//   → `pkexec dpkg -i` → 重启。
+//   → 系统安装器 as user（没有安装器时回退 `pkexec dpkg -i`）→ 重启。
+//   v0.13.1（UOS 20 真机）：安装器**绝不套 pkexec**（pkexec 清 GUI 环境 → 退出码 1）；没有安装器才回退 pkexec dpkg。
 //
 // 本套件固定住的是**纯函数边界 + 源码接线**（零网络、零 electron、零 root）：
 //   ① feed URL / 极简 YAML 解析（正常 / 缺字段 / 脏行 / 非法版本）；
 //   ② 语义化版本比较（升级 / 相同 / 回退 / 预发布小于同号正式版 / 非法串）；
 //   ③ sha512（正确 / 篡改 / 空期望值）；
 //   ④ `.sig` 文本两种格式（`ed25519:` 前缀 / 纯 base64）与坏输入；
-//   ⑤ 安装计划形状（pkexec dpkg -i，不用 apt）；
+//   ⑤ 安装计划形状（系统安装器 as user / 无安装器回退 pkexec dpkg -i，不用 apt；见 ⑪f）；
 //   ⑥ main.js 接线绊线：deb 分支必须引用新清单、密钥环验签、pkexec、双校验失败删除；
 //      同时 AppImage 的 electron-updater 路径必须原样还在（"只改 deb 分支"的证据）。
 //
@@ -256,7 +257,7 @@ const FEED_OK = [
   ok('⑪e parseOsRelease / isDebianFamily：诊断与"换 AppImage"建议的依据');
 }
 
-// ---------- ⑪f UOS 不可变系统（v0.12.4 真机：/usr/bin/dpkg 是指向 immutable-adapter 的软链） ----------
+// ---------- ⑪f 系统安装器 / 不可变系统（v0.12.4 真机 + v0.13.1 UOS 20 真机修正） ----------
 {
   // 真机原样：UOS 25 Professional
   const uosReal = '/usr/libexec/deepin-immutable-ctl/immutable-adapter.sh';
@@ -264,15 +265,29 @@ const FEED_OK = [
   assert.equal(D.isImmutableDpkg('/usr/bin/dpkg'), false, '普通 dpkg 不能被误判');
   assert.equal(D.isImmutableDpkg(''), false, '空值不抛且不误判');
 
-  // 有系统安装器 → 优先用它（deepin-deb-installer 自带授权流程）
+  // v0.13.1（UOS Desktop 20 真机）：**只要探到系统安装器 → 就用它，且以当前用户直接运行、绝不套 pkexec**
+  // ——无论是否 immutable。pkexec 会清 DISPLAY/XAUTHORITY/… 等 GUI 环境 → deepin-deb-installer 退出码 1；
+  // 同一台机器上普通用户手动运行 `deepin-deb-installer <deb>` 是成功的。
+  const uos20 = D.installPlan({
+    filePath: '/tmp/x.deb', pkexecPath: '/usr/bin/pkexec', dpkgPath: '/usr/bin/dpkg',
+    dpkgRealPath: '/usr/bin/dpkg', immutable: false, systemInstaller: '/usr/bin/deepin-deb-installer',
+  });
+  assert.equal(uos20.kind, 'system-installer', 'UOS 20（非不可变）探到系统安装器时必须走 system-installer');
+  assert.equal(uos20.cmd, '/usr/bin/deepin-deb-installer', '系统安装器必须以当前用户直接运行（不套 pkexec）——pkexec 清 GUI 环境（UOS 20 退出码 1）');
+  assert.deepEqual(uos20.args, ['/usr/bin/deepin-deb-installer', '/tmp/x.deb'], '安装器参数必须是安装器绝对路径 + 包路径（不套 pkexec）');
+  assert.equal(uos20.fallbackHint, '/usr/bin/deepin-deb-installer /tmp/x.deb', 'system-installer 的 fallbackHint 必须是 <installer> <deb>（不带 pkexec）');
+  assert.equal(uos20.manual, false, '有安装器就不该让用户手动');
+
+  // 不可变系统 + 安装器：同样 as user（不是 pkexec）。
   const ins = D.installPlan({
     filePath: '/tmp/x.deb', pkexecPath: '/usr/bin/pkexec', dpkgPath: '/usr/bin/dpkg',
     dpkgRealPath: uosReal, immutable: true, systemInstaller: '/usr/bin/deepin-deb-installer',
   });
-  assert.equal(ins.kind, 'system-installer', '有系统安装器时必须走 system-installer');
+  assert.equal(ins.kind, 'system-installer', '不可变系统有安装器时必须走 system-installer');
+  assert.equal(ins.cmd, '/usr/bin/deepin-deb-installer', '系统安装器必须以当前用户直接运行（不套 pkexec）');
   assert.deepEqual(ins.args, ['/usr/bin/deepin-deb-installer', '/tmp/x.deb'], '安装器参数必须是绝对路径 + 包路径');
   assert.equal(ins.manual, false, '有安装器就不该让用户手动');
-  assert.equal(ins.fallbackHint, '/usr/bin/deepin-deb-installer /tmp/x.deb');
+  assert.equal(ins.fallbackHint, '/usr/bin/deepin-deb-installer /tmp/x.deb', 'system-installer 的 fallbackHint 必须是 <installer> <deb>（不带 pkexec）');
 
   // 不可变且没有安装器 → manual(immutable)，绝不 spawn 一个必然失败的 adapter
   const im = D.installPlan({
@@ -283,15 +298,18 @@ const FEED_OK = [
   assert.equal(im.reason, 'immutable', '原因必须可区分（据此提示开发者模式）');
   assert.equal(im.kind, 'immutable');
 
-  // 普通 Debian 不受影响
+  // 没有安装器 → 才回退 pkexec dpkg（普通 Debian 不受影响）
   const deb = D.installPlan({ filePath: '/tmp/x.deb', pkexecPath: '/usr/bin/pkexec', dpkgPath: '/usr/bin/dpkg', dpkgRealPath: '/usr/bin/dpkg.real' });
-  assert.equal(deb.kind, 'pkexec');
+  assert.equal(deb.kind, 'pkexec', '没有系统安装器时才回退 pkexec dpkg');
+  assert.equal(deb.cmd, '/usr/bin/pkexec');
+  assert.deepEqual(deb.args, ['/usr/bin/dpkg', '-i', '/tmp/x.deb']);
   assert.equal(deb.manual, false);
 
   // 系统安装器退出 0 = 已交付（GUI 可能还没装完），不能当"安装完成"
   const handed = D.explainInstallExit(0, 'system-installer');
   assert.equal(handed.ok, true);
   assert.equal(handed.handedOff, true, '安装器退出 0 必须标记 handedOff（不能提示"安装完成，立即重启"）');
+  assert.match(handed.message, /请在系统安装器里按提示完成安装/, 'handedOff 文案要引导用户在系统安装器里完成安装');
   assert.equal(D.explainInstallExit(0).handedOff, undefined, '普通 pkexec 成功才是真正安装完成');
 
   // 不可变的失败文案必须给"开发者模式"路径
@@ -300,7 +318,8 @@ const FEED_OK = [
   assert.match(exIm.hint, /开发者模式/, '必须给开发者模式路径（UOS 真机唯一解法之一）');
   const exIns = D.explainInstallExit(126, 'system-installer');
   assert.match(exIns.title + exIns.hint, /安装器/, '系统安装器失败要给"双击 deb 用安装器"的替代路径');
-  ok('⑪f UOS 不可变系统：adapter 识别 / 系统安装器优先 / manual(immutable) / handedOff / 文案');
+  assert.match(exIns.hint, /不套 pkexec/, '系统安装器失败文案要写明以当前用户直接运行（不套 pkexec）');
+  ok('⑪f 安装器优先（as user，不套 pkexec）/ 不可变无安装器 manual(immutable) / 无安装器回退 pkexec dpkg / handedOff / 文案');
 }
 
 // ---------- ⑪c `.sig` 候选 URL（v0.9.2：跟随选中线路） ----------
@@ -384,6 +403,13 @@ const FEED_OK = [
   assert.ok(mainSrc.includes('isImmutableDpkg('), 'v0.12.4：必须识别不可变系统 adapter（UOS）');
   assert.ok(/for \(const name of \['deepin-deb-installer', 'uos-deb-installer', 'kylin-deb-installer'\]\)/.test(mainSrc), 'v0.12.4：必须真的**遍历探测**发行版 deb 安装器（不是只在注释里提到）');
   assert.ok(mainSrc.includes('handedOff'), 'v0.12.4：系统安装器退出 0 只能算“已交给安装器”，不得弹“安装完成”');
+  // v0.13.1（UOS 20 真机）：系统安装器**一律以当前用户直接运行（不套 pkexec）**；没有安装器才回退 pkexec dpkg。
+  assert.ok(/cmd:\s*installer/.test(debSrc), 'installPlan 必须以 installer 本身作为 cmd（as user，不套 pkexec）');
+  assert.ok(!/cmd:\s*pk \|\| 'pkexec',\s*\n\s*args: \[installer, p\]/.test(debSrc), '不得再把系统安装器套在 pkexec 下（pkexec 清 GUI 环境 → UOS 20 退出码 1）');
+  assert.ok(debSrc.indexOf('if (installer) {') > 0 && debSrc.indexOf('if (installer) {') < debSrc.indexOf('const reason = !hasPkexec'), '没有安装器时才回退 pkexec dpkg（installer 分支必须在 pkexec 回退之前）');
+  assert.ok(mainSrc.includes('${systemInstaller} ${filePath}'), '失败对话框必须给出可复制的 <installer> <path> 命令（不套 pkexec）');
+  assert.ok(mainSrc.includes('或双击 .deb 用软件包安装器'), '失败对话框必须提示可双击 .deb 用软件包安装器');
+  assert.ok(mainSrc.includes('不套 pkexec'), 'main.js 文案/注释要写明系统安装器不套 pkexec（UOS 20 教训）');
   assert.doesNotMatch(mainSrc, /deb 安装不支持自动更新/, 'v0.8.3 起 main.js 不得再宣称"deb 安装不支持自动更新"');
   assert.ok(mainSrc.includes('app.relaunch()'), '安装成功后必须能立即重启（app.relaunch + app.exit）');
   assert.match(mainSrc, /退出码/, '安装退出码必须落日志（便于售后定位 126/127）');

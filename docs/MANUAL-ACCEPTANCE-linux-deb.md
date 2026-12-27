@@ -36,6 +36,9 @@ which pkexec                                       # 有则记录路径；没有
 
 ## 2. 授权安装
 
+> 注（v0.13.1）：UOS/Deepin 等**有系统安装器**的机器走「系统安装器 as user（不套 pkexec）」——
+> 由安装器自己弹授权，退出 0 只算「已交给系统安装器」（handedOff）；不适用下面的「pkexec 密码框」步骤。
+
 1. 确认后应弹 **polkit 密码框**；
 2. 输入密码 → 安装完成 → 弹「安装完成，重启后生效」；
 3. 点「立即重启」。
@@ -124,9 +127,10 @@ sudo mv /usr/bin/dpkg.bak /usr/bin/dpkg
 
 **验收项**：
 
-1. **有系统安装器**（UOS/Deepin 通常自带 `deepin-deb-installer`）：点更新后应弹出系统 deb 安装器
-   （或 pkexec 授权后打开它），日志出现 `系统安装器 → /usr/bin/deepin-deb-installer` 与
-   `dpkg（realpath=…immutable-adapter.sh，不可变系统 adapter）`；
+1. **有系统安装器**（UOS/Deepin 通常自带 `deepin-deb-installer`）：点更新后应**以当前用户身份直接**
+   打开系统 deb 安装器（`cmd=安装器`、`args=[安装器, deb]`，**不套 pkexec**——v0.13.1 已更正；旧版
+   "或 pkexec 授权后打开它"会让 UOS 20 退出码 1），日志出现 `系统安装器 → /usr/bin/deepin-deb-installer`、
+   `dpkg（realpath=…immutable-adapter.sh，不可变系统 adapter）` 与 `安装计划 kind=system-installer cmd=…`；
    安装器退出 0 时**不得**弹"安装完成，立即重启"，而应提示"已交给系统安装器，请按提示完成"。
 2. **没有系统安装器**：应直接弹「系统处于不可变模式」，提示「控制中心 → 通用 → 开发者模式」，
    不再 spawn 一个必然失败的 adapter。
@@ -138,4 +142,48 @@ sudo mv /usr/bin/dpkg.bak /usr/bin/dpkg
 ```bash
 readlink -f /usr/bin/dpkg          # 指向 immutable-adapter → 不可变系统
 command -v deepin-deb-installer uos-deb-installer kylin-deb-installer
+```
+
+---
+
+## v0.13.1 新增：UOS Desktop 20（非不可变）deb 更新安装失败（真机）
+
+> 2026-12-27 真机：UOS Desktop 20 Professional，v0.12.6 → 0.13.0。`/usr/bin/dpkg` 正常（非 adapter），
+> 但 v0.12.4 的「探到系统安装器就优先」让更新走 `pkexec /usr/bin/deepin-deb-installer <deb>`：
+> pkexec 会清掉 DISPLAY / XAUTHORITY / WAYLAND_DISPLAY / DBUS_SESSION_BUS_ADDRESS 等 GUI 环境，
+> 安装器 GUI 起不来 → 退出码 1。用户从官网下载 .deb 后以普通用户手动运行 `deepin-deb-installer <deb>`
+> （双击/软件包安装器）可正常安装 → 规则改为「**系统安装器一律 as user，不套 pkexec**」。
+
+**v0.13.1 最终规则**（`desktop/deb-update.js` 的 `installPlan`）：
+
+1. **探到系统安装器 → 一律用它，且不套 pkexec**（无论是否不可变）：`cmd = <installer>`、
+   `args = [<installer>, <deb>]`，以当前用户身份直接运行，授权由安装器自己走 polkit 弹窗。
+   `fallbackHint = "<installer> <deb>"`（不带 pkexec）。
+2. **没有安装器**才回退 `pkexec <dpkg 绝对路径> -i <deb>`（pkexec + dpkg 都在、非不可变系统）。
+3. 不可变且没有安装器 → 仍 `manual(reason='immutable')`，提示开发者模式/手动安装；缺 pkexec / 缺 dpkg →
+   仍 `manual(no-pkexec / no-dpkg)`。
+4. 安装器退出 0 仍只算 **handedOff**（「已交给系统安装器」，不弹「安装完成」）；非零退出时失败弹窗
+   额外给出可复制的 `<installer> <path>` 与「或双击 .deb 用软件包安装器」。
+
+**验收项（UOS Desktop 20 / 非不可变）**：
+
+| 项 | 期望 | 实测 | 结论 |
+| --- | --- | --- | --- |
+| 更新日志 | `stage=install 安装计划 kind=system-installer cmd=/usr/bin/deepin-deb-installer manual=false` | | |
+| 进程 | 系统安装器由当前用户直接启动（**不是** `pkexec deepin-deb-installer`）；安装器里按提示授权 | | |
+| 结果 | 退出 0 → 弹「已交给系统安装器」，提示「请在系统安装器里按提示完成安装」；安装完成重启后版本更新 | | |
+| 失败（如安装器异常退出） | 弹窗带 `<installer> <path>` 与「或双击 .deb 用软件包安装器」；`explainInstallExit` 标题「系统安装器未能完成安装」 | | |
+
+**其它机器对照**：
+
+- **无系统安装器的 Debian/Ubuntu**：仍走 `pkexec /usr/bin/dpkg -i <deb>`（行为不变，见 v0.12.2 验收）；
+- **不可变系统（UOS 25 等，`readlink -f /usr/bin/dpkg` → immutable-adapter）**：有安装器 → 同 as-user
+  安装器（不套 pkexec）；无安装器 → 「系统处于不可变模式」manual。
+
+**怎么确认走的是哪条**：
+
+```bash
+grep -E 'stage=install 安装计划|探测工具链' ~/.mingdao/logs/desktop.log | tail -5
+# kind=system-installer + cmd=/usr/bin/deepin-deb-installer → as user 安装器（不套 pkexec）
+# kind=pkexec + cmd=/usr/bin/pkexec           → 无安装器，回退 pkexec dpkg -i
 ```

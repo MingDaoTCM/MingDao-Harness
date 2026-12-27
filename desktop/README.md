@@ -2,7 +2,7 @@
 
 内置 WebUI 的桌面应用：主进程直接运行 MingDao 服务（127.0.0.1 随机端口 + 一次性访问令牌），
 窗口只加载本机地址；系统托盘常驻（关闭窗口最小化到托盘）、窗口大小/位置记忆、单实例锁、
-摄像头/通知等权限一律拒绝、外链走系统浏览器；打包版自动检查 GitHub Releases 更新。
+摄像头/通知等权限一律拒绝、外链走系统浏览器；打包版自动检查官网自托管 feed 更新（见下）。
 
 ## 开发运行
 
@@ -33,6 +33,12 @@ npm run dist:mac          # dmg（macOS 上运行）
 > （运行时 + 校验和同源的供应链风险，口径见 [electron-builder.yml](electron-builder.yml) 与
 > [docs/DEPENDENCY-EXCEPTIONS.md](../docs/DEPENDENCY-EXCEPTIONS.md)）。
 > 平台要求：macOS 13+、Windows x64、Linux x64（不再支持 ia32 / armv7l）。
+
+> v0.13.1（真机：本地 `--dir` 构建「更新失败 ENOENT app-update.yml」）：`npm run dist:dir` /
+> `electron-builder --dir` 产出的是**本地开发构建**，不生成 `resources/app-update.yml` →
+> **不支持自动更新**：启动时跳过（日志 `本构建缺少 app-update.yml（本地 --dir 开发构建），跳过自动更新`），
+> 菜单「检查更新」会提示「此构建不支持自动更新」。只有正式安装包（dmg/zip、NSIS、AppImage、deb）才带
+> app-update.yml、才能自动更新；验证自动更新请用正式包。
 
 产物在 `desktop/dist/`。CI（`.github/workflows/desktop.yml`）在打 tag 时自动构建三平台安装包
 并上传为 Actions 工件；安装包发布到官网后，打包版应用会自动检测更新。
