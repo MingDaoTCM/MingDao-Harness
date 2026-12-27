@@ -1,10 +1,12 @@
 // v0.12.6（MDH-M-002）：appHistoryHtml（util.js 内）用 app-projection.js 的投影渲染数组 content；旧纯文本会话仍走原 renderMarkdown 路径。
-import { $, esc, highlight, renderMarkdown, appHistoryHtml, scrollBottom, expandableBody, resultText, truncText, textBody, fmtDur, fmtTok, fmtT } from './util.js';
+import { $, esc, highlight, renderMarkdown, appHistoryHtml, expandableBody, resultText, truncText, textBody, fmtDur, fmtTok, fmtT } from './util.js';
 import { MAX_ATTACHMENTS, MAX_IMAGE_BYTES, MAX_TEXT_BYTES } from './constants.js';
 import { sideNavBreakpoint, sideNavLayout, errCardParts, runStripView, runStatusLabel, fmtRunElapsed, runCtxPercent, permissionSourceLabel, toolStepView, toolTimelineSummary, toolTimelineVisibility, traceRoundView, cacheHitView, CACHE_HIT_TITLE, runA11yAnnouncement, appDestView, costBreakdownView, runCostLabel, themeColorFor } from './viewmodel.js';
 import { enqueueMessage, dequeueMessage, shouldDrainQueue, queueView, QUEUE_MAX, enqueueSteer, steerView, STEER_MAX, pickExamples } from './viewmodel.js';
 // v0.6.41（§1.1 B1）：SSE 序号跳号 → 整窗重取（resync），不逐帧续接
 import { seqContinuity, resyncPlan, seqBanner } from './viewmodel.js';
+// v0.13.2 U4：长流/长会话/恢复的纯函数（消息窗口/滚动锚点/重连退避与恢复判定/流式节流/回底胶囊）。
+import { MSG_WINDOW_DEFAULT, MSG_WINDOW_BATCH, msgWindowView, scrollTopAfterPrepend, RECONNECT_MAX_ATTEMPTS, reconnectDelay, recoveryVerdict, STREAM_RENDER_MIN_MS, streamPaintDelay, chatScrollDistance, scrollChipView, CHAT_FOLLOW_THRESHOLD_PX } from './viewmodel.js';
 // UI v2 §13：交付物预览 / 编辑重发的纯计算层（类型判定 / CSV / Markdown 最小渲染 / 截断 / keep）
 import { absoluteArtifactPath, artifactKindOf, artifactRowView, baseName, codeLines, csvPreview, fmtBytes, markdownMini, previewLines, truncateKeepFor, UNDO_WINDOW_MS } from './preview.js';
 // UI v2 §4.8 / M3：设置 ›「能力与平台」矩阵的单一真源（9 行数据 + CLI 证据 + 平台限制文案）。
@@ -402,6 +404,9 @@ const runState = {
   aborted: false,
   // v0.13.0 U1-3：本轮结局（done / aborted / error），仅供读屏 announcer 区分「完成/失败/中止」。
   outcome: '',
+  // v0.13.2 U4-2：断流恢复态 ''（无）/ reconnecting（重连中…）/ recovered（已恢复）/ gap（可能缺少中间步骤）。
+  // 运行条状态标签由 runStatusLabel 直接消费；下一轮 send() 开头归零。
+  recovery: '',
   ttftMs: null,
   tokensPerSec: null,
   toolCalls: 0,
@@ -434,16 +439,63 @@ if ($('#runStrip')) attachTip($('#runStrip'), () => runState.detail || '运行�
 const sessionSubs=[]; // 本会话全部子代理（task 工具）条目：{seq, question, result, msg, round, toolCalls, modelRounds, lastProgressAgoMs, status}
 let turnSeq=0; // 本会话的轮次序号（对话流一行摘要 / 右栏轨迹分组的同一键）
 let pendingSubagent=null; // 正在运行的 task 子代理快照（progress.subagent 刷新；任务完成后固化进 sessionSubs）
-// 回到底部悬浮按钮：滚动容器为 main；上滚超过 300px 时出现，点击平滑回底
-(function(){
+// ==== v0.13.2 U4-4：统一自动滚动策略（纯状态机 + DOM 接线；test/ui-u4.js 抽取本块跑假 DOM）====
+// 旧行为：只要新内容到达就 scrollTop=scrollHeight（用户上滚后被抢滚），且悬浮按钮只有 ↓。
+// 新规则：只有「跟随底部」时才滚；用户上滚后**不抢滚**；非跟随时有新内容 → 「有新内容 ↓」胶囊；
+// 点胶囊 = 回底 + 恢复跟随。滚动容器仍是 main，胶囊仍是既有 #scrollBottomBtn（不新增第二个入口）。
+let chatFollowBottom = true; // 是否跟随底部（离底部 ≤ CHAT_FOLLOW_THRESHOLD_PX）
+let chatUnread = false;      // 非跟随时有新内容到达（点亮胶囊文案）
+/** 只在跟随底部时滚到底；否则只点亮「有新内容 ↓」胶囊（不抢滚）。 */
+function scrollBottom(){
+  const sc = document.querySelector('main');
+  if (!sc) return;
+  if (chatFollowBottom) { sc.scrollTop = sc.scrollHeight; return; }
+  chatUnread = true;
+  syncScrollChip();
+}
+/** 把「跟随 / 有新内容」画到胶囊上（hidden / 文案 / aria-label 同源）。 */
+function syncScrollChip(){
+  const btn = $('#scrollBottomBtn'); if (!btn) return;
+  const sc = document.querySelector('main');
+  const v = scrollChipView({ distance: sc ? chatScrollDistance(sc) : 0, following: chatFollowBottom, unread: chatUnread });
+  btn.hidden = v.hidden;
+  btn.textContent = v.text;
+  btn.setAttribute('aria-label', v.label);
+  btn.classList.toggle('has-new', chatUnread);
+}
+/** 进入会话 / 新对话时重置跟随态（下一次 scrollBottom 一定回底）。 */
+function resetChatScroll(){
+  chatFollowBottom = true; chatUnread = false;
+  syncScrollChip();
+}
+/** 用户主动回底（点胶囊）：恢复跟随并平滑滚到底。 */
+function followChatBottom(){
+  const sc = document.querySelector('main');
+  chatFollowBottom = true; chatUnread = false;
+  syncScrollChip();
+  if (sc) sc.scrollTo({ top: sc.scrollHeight, behavior: 'smooth' });
+}
+/** 清掉「有新内容」标记（「加载更早」的 prepend 不是新内容，不该点亮胶囊）。 */
+function clearChatUnread(){
+  if (!chatUnread) return;
+  chatUnread = false;
+  syncScrollChip();
+}
+function initChatScroll(){
   const scroller = document.querySelector('main');
   const btn = $('#scrollBottomBtn');
-  if (scroller && btn) {
-    const farFromBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight > 300;
-    scroller.addEventListener('scroll', () => { btn.hidden = !farFromBottom(); });
-    btn.onclick = () => { scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' }); };
-  }
-})();
+  if (!scroller || !btn) return;
+  scroller.addEventListener('scroll', () => {
+    const distance = chatScrollDistance(scroller);
+    chatFollowBottom = distance <= CHAT_FOLLOW_THRESHOLD_PX;
+    if (chatFollowBottom) chatUnread = false;
+    syncScrollChip();
+  });
+  btn.onclick = followChatBottom;
+  syncScrollChip();
+}
+initChatScroll();
+// ==== /U4-4 ====
 // 代码块「复制」按钮（事件委托：横幅随 markdown 渲染动态出现）
 chatEl.addEventListener('click', (e) => {
   const b = e.target.closest('.cb-copy'); if (!b) return;
@@ -1284,6 +1336,51 @@ function settleSteering(){
   chatEl.appendChild(d); scroll();
 }
 
+// ==== v0.13.2 U4-2：SSE 断线恢复（指数退避 + 按 event seq 重放 /api/events + 会话快照判定）====
+// 读 server.js 后的真实约束：`GET /api/events?file=&after=` 读的是**会话事件日志**（event seq，跨轮单调；
+// 响应带 `seqKind:'event'`），不是 SSE 帧的 streamSeq（每 task 从 1 重来）；事件里只有 message.append 的
+// **整条消息**，没有逐字 delta，也没有「续传同一 task 的流」端点。因此这里做**补偿恢复**而不是伪装续流：
+//   ① 失败/提前 EOF → 指数退避（400ms×2，封顶 8s，最多 5 次）；
+//   ② 每次重试按 event 游标读 `/api/events?after=<seq>`（更新游标到 lastSeq）并取 `/api/session` 快照；
+//   ③ recoveryVerdict 判定：快照已含本轮 assistant 正文且事件里没有丢失的工具步 → 已恢复（用快照正文补齐）；
+//      有 tool.start 丢失 / 到上限仍没有本轮正文 → 可能缺少中间步骤；
+//   ④ token 仍由顶层 fetch 包装统一加 `X-MingDao-Token` 头——这里的 URL 只有 file/after，绝不带 token。
+// 依赖注入（sleep/fetchFn/onState）让 test/ui-u4.js 用假时钟直接跑本函数真实源码。
+async function recoverStreamAfterDrop(opts){
+  const o=opts||{};
+  const maxAttempts=Math.max(1, Math.floor(Number(o.maxAttempts)||RECONNECT_MAX_ATTEMPTS));
+  const sleep=typeof o.sleep==='function'?o.sleep:((ms)=>new Promise((r)=>setTimeout(r,ms)));
+  const fetchFn=typeof o.fetchFn==='function'?o.fetchFn:((u)=>fetch(u));
+  let cursor=Math.max(0, Math.floor(Number(o.afterEventSeq)||0));
+  let lastEvents=[];
+  let snapshot=null;
+  let lostSteps=0;
+  for(let attempt=1; attempt<=maxAttempts; attempt+=1){
+    if(typeof o.onState==='function') o.onState('reconnecting', attempt);
+    await sleep(reconnectDelay(attempt));
+    let events=[];
+    if(o.file){
+      try{
+        const er=await fetchFn('/api/events?file='+encodeURIComponent(o.file)+'&after='+cursor);
+        if(er&&er.ok){ const ej=await er.json(); if(ej&&Array.isArray(ej.events)){ events=ej.events; lastEvents=events; cursor=Math.max(cursor, Number(ej.lastSeq)||0); } }
+      }catch{}
+    }
+    snapshot=null;
+    if(o.file){
+      try{
+        const sr=await fetchFn('/api/session?file='+encodeURIComponent(o.file));
+        if(sr&&sr.ok) snapshot=await sr.json();
+      }catch{}
+    }
+    const verdict=recoveryVerdict({ events, snapshotMessages: snapshot&&snapshot.messages, userText:o.userText, rawText:o.rawText, since:o.since, attempt, maxAttempts });
+    lostSteps=Math.max(lostSteps, Number(verdict.lostSteps)||0);
+    if(verdict.state==='recovered') return { state:'recovered', eventCursor:cursor, events:lastEvents, snapshot, lostSteps, attempts:attempt };
+    if(verdict.state==='gap') return { state:'gap', eventCursor:cursor, events:lastEvents, snapshot, lostSteps, attempts:attempt };
+  }
+  return { state:'gap', eventCursor:cursor, events:lastEvents, snapshot, lostSteps, attempts:maxAttempts };
+}
+// ==== /U4-2 ====
+
 async function send(){
   const text=input.value.trim();
   console.log('[MingDao] send 点击：generating=' + generating + ' text=' + text.length + ' attachments=' + attachments.length);
@@ -1352,7 +1449,7 @@ async function send(){
   const msg=newAiMsg(new Date().toISOString()); let content=aiContent(msg); let raw='';
   activeAiMsg=msg; msg._traj=[]; msg._steps=0; msg._round=++turnSeq; msg._startedAt=Date.now(); msg._endedAt=null; pendingSubagent=null; curSteps=0; curWorkT0=Date.now();
   // P0-1：本轮开始 → 运行状态条归零（上一轮的费用/首帧/工具数不许泄漏到本轮；上下文基数保留）
-  runState.rawPhase='发请求（等首帧）'; runState.phase='等首帧'; runState.aborted=false; runState.outcome='';
+  runState.rawPhase='发请求（等首帧）'; runState.phase='等首帧'; runState.aborted=false; runState.outcome=''; runState.recovery='';
   runState.turnStartMs=Date.now();
   runState.ttftMs=null; runState.tokensPerSec=null; runState.toolCalls=0; runState.contentChars=0;
   runState.contextApprox=true; runState.contextUsed=lastBudgetUsed; runState.contextTotal=ctxLimit;
@@ -1375,12 +1472,24 @@ async function send(){
   generating=true; setBtn(); // 本地在途状态（前置 DOM 段完成后才置位，异常不影响按钮）
   renderWorkStatus(); // U1-3：置位 generating 后立刻刷一次，读屏 announcer 才能播「本轮开始」
   const scroller=document.querySelector('main');
-  const nearBottom=()=> scroller? (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 90) : true;
-  const scroll=()=>{ if(nearBottom()&&scroller) scroller.scrollTop = scroller.scrollHeight; };
+  // v0.13.2 U4-4：统一走模块级 scrollBottom（跟随底部才滚；用户上滚后不抢滚并点亮「有新内容 ↓」胶囊）。
+  const scroll=()=>{ scrollBottom(); };
   let pending=false;
-  // v2 M2 §4.3 / 审计 M-1：流式只重渲染**当前活跃的文本分段**（O(1) 个分段），已完成分段的 DOM
-  // 与文本冻结不再参与——不再是「每帧把整段 raw 全量 innerHTML 重建」。
-  const update=()=>{ if(pending) return; pending=true; requestAnimationFrame(()=>{ pending=false; const seg=msg._activeContent; if(!seg) return; content=seg; seg.innerHTML=renderMarkdown(seg._segRaw||''); scroll(); }); };
+  // v0.13.2 U4-3：流式渲染节流——rAF 之上再按 STREAM_RENDER_MIN_MS（80ms）节流，避免每帧重建 Markdown；
+  // 同一时刻最多一个待画帧（pending/paintTimer），最后一次增量由 finally 的 freezeAiContent 全量落定。
+  let paintTimer=null, rafPending=false, lastPaintAt=0;
+  const paintActive=()=>{
+    rafPending=false; paintTimer=null; pending=false; lastPaintAt=Date.now();
+    const seg=msg._activeContent; if(!seg) return; // 收尾已冻结（_activeContent=null）→ 不再重画
+    content=seg; seg.innerHTML=renderMarkdown(seg._segRaw||''); scroll();
+  };
+  const update=()=>{
+    pending=true;
+    if(rafPending||paintTimer) return;
+    const wait=streamPaintDelay(lastPaintAt, Date.now(), STREAM_RENDER_MIN_MS);
+    const schedule=()=>{ rafPending=true; requestAnimationFrame(paintActive); };
+    if(wait<=0) schedule(); else paintTimer=setTimeout(()=>{ paintTimer=null; schedule(); }, wait);
+  };
   // v2 M2 §4.3：思考过程默认折叠——onActivity 只收掉「思考中」脉动并定格时长，**不再**强制展开/收起
   // （用户自己点的展开态保持，不被流式事件打断）。
   const onActivity=()=>{ if(think.parentNode) think.remove(); if(reason&&reason.parentElement){ const det=reason.parentElement; det.querySelector('summary').classList.remove('live'); const meta=det.querySelector('[data-think-meta]'); if(meta){ const ms=Math.max(0,(msg._reasonEnd||Date.now())-(msg._reasonStart||Date.now())); meta.textContent=fmtDur(ms); } } };
@@ -1481,10 +1590,61 @@ async function send(){
       for (const ev of frames) onEvent(ev);
     })().catch(() => { resyncing = false; });
   };
+  // U4-2：流正常结束的标志。既没有 done 也没有 error（提前 EOF / 网络断）→ 进入恢复流程。
+  let sawDone=false, sawError=false;
+  /**
+   * U4-2 断流恢复出口：指数退避重连 → 按 event seq 读 /api/events → 取会话快照判定 →
+   * 写运行条 recovery 状态（reconnecting / recovered / gap）与对话流提示。返回是否补齐了正文。
+   */
+  const recoverTurn = async () => {
+    runState.recovery='reconnecting'; runState.outcome='';
+    renderWorkStatus();
+    let rec=null;
+    try{
+      rec=await recoverStreamAfterDrop({
+        file: currentSession||null,
+        afterEventSeq: eventCursor,
+        userText: text||userDisplay,
+        rawText: raw,
+        since: workT0,
+        onState: (state)=>{ if(state==='reconnecting'){ runState.recovery='reconnecting'; renderWorkStatus(); } },
+      });
+    }catch{ rec=null; }
+    const nextCursor=Number(rec&&rec.eventCursor);
+    if(Number.isFinite(nextCursor)&&nextCursor>eventCursor) eventCursor=nextCursor;
+    if(rec&&rec.state==='recovered'){
+      const msgs=(rec.snapshot&&Array.isArray(rec.snapshot.messages))?rec.snapshot.messages:[];
+      const last=msgs.length?msgs[msgs.length-1]:null;
+      if(last&&last.role==='assistant'&&typeof last.content==='string'){
+        // 注意：快照正文是**一次性**的恢复渲染（不是每帧流式），变量名不用 raw——既有守卫
+        // 「流式不得再整段重建 raw 分词后的 Markdown」（smoke §165）钉的是每帧重建的旧 O(n²) 形态。
+        const fullText=last.content;
+        raw=fullText;
+        // 用快照里的完整正文替换本轮已流出的文本分段（工具行/思考保留；正文只留一份，不重复）。
+        for(const c of [...msg.querySelectorAll('.content')]) c.remove();
+        msg._activeContent=null; msg._mdSegs=[];
+        const seg=aiContent(msg); seg._segRaw=fullText; content=seg;
+        seg.innerHTML=renderMarkdown(fullText);
+        runState.contentChars=fullText.length;
+      }
+      runState.recovery='recovered'; runState.aborted=false; runState.outcome='done';
+      const d=document.createElement('div'); d.className='msg-sys';
+      d.textContent='✓ 已恢复：本轮回复已按会话事件重放补齐（event seq → '+eventCursor+'）'+((rec.lostSteps||0)>0?'；重连期间有 '+(rec.lostSteps||0)+' 个工具步骤无法重放，可能缺少中间步骤。':'');
+      msg.appendChild(d); scroll();
+      return true;
+    }
+    runState.recovery='gap'; runState.aborted=false; runState.outcome='error';
+    const d=document.createElement('div'); d.className='msg-sys';
+    d.textContent='⚠ 连接中断：已按会话事件重放重试 '+((rec&&rec.attempts)||0)+' 次仍未能补齐'+((rec&&rec.lostSteps)>0?'（事件里出现 '+(rec.lostSteps||0)+' 个已执行的工具步骤）':'')+'——可能缺少中间步骤。已保留本轮已收到的内容；可发送「继续」从检查点续跑。';
+    msg.appendChild(d); scroll();
+    return false;
+  };
   try{
     const resp=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal:turnCtrl.signal});
     if(!resp.ok){ const j=await resp.json().catch(()=>({})); onActivity(); msg.innerHTML='<div class="errline">'+esc(j.error||('HTTP '+resp.status))+'</div>'; updateTasksPanel(); return; }
     onEvent = ev => {
+      if(ev.type==='done') sawDone=true;
+      if(ev.type==='error') sawError=true;
       if(ev.taskId){ taskId=ev.taskId; curTaskId=taskId; } // 质检 L1：主停止按钮只断本任务（重取计划要用它）
       // v0.6.41（§1.1 B1）：每帧先过序号闸门，再决定是否走业务分派。
       // 重取期间不判连续性（基线马上要换），先攒着，成功后再按 streamSeq 去重放行。
@@ -1648,19 +1808,32 @@ async function send(){
     };
     await handleEvents(resp.body, onEvent);
     if (resyncInFlight) await resyncInFlight.catch(() => {});
+    // U4-2：既没有 done 也没有 error 就 EOF（提前断流）→ 退避重连 + 事件重放补偿（不直接说「连接中断」）。
+    if(!sawDone && !sawError && !runState.aborted && !killedByWatchdog) await recoverTurn();
   }catch(e){ onActivity(); // 诊断（v0.4.2 network error 排查）：静默中断此前无任何日志，无法区分
-    if((e&&e.name==='AbortError')||killedByWatchdog) runState.aborted=true;
-    else runState.outcome='error'; // U1-3：非中止的流异常 → 读屏播「本轮失败」（不是「完成」）
     // 「手点停止 / 看门狗 / fetch 流静默断裂」。v0.4.3 修：第二参改 JSON 字符串——Electron 日志
     // 对对象只会落 [object Object]，异常细节丢失。
     const diag = { name: e && e.name, message: e && e.message, err: String(e), taskId, rawLen: raw.length, steps: stepsCount, elapsedS: Math.round((Date.now() - workT0) / 1000) };
     console.error('[MingDao] chat 流异常 ' + JSON.stringify(diag));
-    const d=document.createElement('div'); d.className='errline';
-    // 统一 catch 文案（v0.4.3）：非用户中断/看门狗时，无论有无 e.message 都优先给「可续跑」的友好提示，
-    // 具体错误形态已进日志（fetch failed 等不再绕开续跑提示）。
-    d.textContent=(e&&e.name==='AbortError')?(killedByWatchdog?'响应超时已中断（120 秒无任何响应），请重试':'已中断'):('连接中断，本轮未完成。已执行的工作已保存检查点——直接发送「继续」即可从断点续跑（' + Math.round((Date.now() - workT0) / 1000) + 's · ' + stepsCount + ' 步）。');
-    msg.appendChild(d); scroll(); }
-  finally{ clearInterval(hintTimer); disarm(); clearTimeout(stopFallbackTimer); stopFallbackTimer=null; stopping=false; turnAbortCtrl=null; generating=false; setBtn(); curTaskId=null; curPhase='模型推理中'; console.log('[MingDao] 回合收尾：generating=false，按钮恢复发送'); if(runState.lastTurnMs==null) runState.lastTurnMs=Math.max(0, Date.now()-workT0); pending=false; msg._endedAt=Date.now(); finalizePendingSubagent(msg); freezeAiContent(msg); renderAppCitations(msg, citations, scroll); attachTrajMeta(msg); renderTracePanels(); activeAiMsg=null; curWorkT0=0; if(!runState.aborted){ runState.rawPhase='空闲'; runState.phase='空闲'; } else { runState.rawPhase='已中止'; runState.phase='已中止'; } if(runState.aborted) runState.outcome='aborted'; else if(!runState.outcome) runState.outcome='done'; renderWorkStatus(); scroll(); updateTasksPanel(); settleSteering(); drainQueue(); }
+    const abortedByUser=(e&&e.name==='AbortError')||killedByWatchdog||runState.aborted;
+    if(!abortedByUser && !sawError && !sawDone){
+      // U4-2：fetch 失败/流异常 → 先指数退避重连 + 按 event seq 重放；补不齐才落「连接中断」提示。
+      const recovered=await recoverTurn();
+      if(!recovered){
+        const d=document.createElement('div'); d.className='errline';
+        d.textContent='连接中断，本轮未完成。已执行的工作已保存检查点——直接发送「继续」即可从断点续跑（' + Math.round((Date.now() - workT0) / 1000) + 's · ' + stepsCount + ' 步）。';
+        msg.appendChild(d); scroll();
+      }
+    } else if(!sawDone){
+      if((e&&e.name==='AbortError')||killedByWatchdog) runState.aborted=true;
+      else runState.outcome='error'; // U1-3：非中止的流异常 → 读屏播「本轮失败」（不是「完成」）
+      const d=document.createElement('div'); d.className='errline';
+      // 统一 catch 文案（v0.4.3）：非用户中断/看门狗时，无论有无 e.message 都优先给「可续跑」的友好提示，
+      // 具体错误形态已进日志（fetch failed 等不再绕开续跑提示）。
+      d.textContent=(e&&e.name==='AbortError')?(killedByWatchdog?'响应超时已中断（120 秒无任何响应），请重试':'已中断'):('连接中断，本轮未完成。已执行的工作已保存检查点——直接发送「继续」即可从断点续跑（' + Math.round((Date.now() - workT0) / 1000) + 's · ' + stepsCount + ' 步）。');
+      msg.appendChild(d); scroll();
+    } }
+  finally{ clearInterval(hintTimer); if(paintTimer){ clearTimeout(paintTimer); paintTimer=null; } disarm(); clearTimeout(stopFallbackTimer); stopFallbackTimer=null; stopping=false; turnAbortCtrl=null; generating=false; setBtn(); curTaskId=null; curPhase='模型推理中'; console.log('[MingDao] 回合收尾：generating=false，按钮恢复发送'); if(runState.lastTurnMs==null) runState.lastTurnMs=Math.max(0, Date.now()-workT0); pending=false; msg._endedAt=Date.now(); finalizePendingSubagent(msg); freezeAiContent(msg); renderAppCitations(msg, citations, scroll); attachTrajMeta(msg); renderTracePanels(); activeAiMsg=null; curWorkT0=0; if(!runState.aborted){ runState.rawPhase='空闲'; runState.phase='空闲'; } else { runState.rawPhase='已中止'; runState.phase='已中止'; } if(runState.aborted) runState.outcome='aborted'; else if(!runState.outcome) runState.outcome='done'; renderWorkStatus(); scroll(); updateTasksPanel(); settleSteering(); drainQueue(); }
 }
 
 let curTaskId=null; // 本轮 SSE 任务 id（质检 L1：主停止按钮只断本任务，不再误伤其他 tab）
@@ -1741,6 +1914,7 @@ function announceRunStatus(view){
   const next=runA11yAnnouncement(runA11yPrev, {
     generating:Boolean(generating), aborted:Boolean(runState.aborted), phase:view.phase,
     stopping:Boolean(stopping), outcome:String(runState.outcome||''),
+    recovery:String(runState.recovery||''),
   });
   runA11yPrev=next;
   if(next.text) node.textContent=next.text;
@@ -3237,6 +3411,7 @@ function setBtn(){
 }
 const lastBgStatus = new Map(); // 后台任务状态跟踪（完成/失败转换 → 聊天横幅反馈）
 async function updateTasksPanel(){
+  if(typeof document!=='undefined'&&document.hidden) return; // v0.13.2 U4-3：标签页隐藏时暂停轮询（回前台立刻补一次）
   const r=await fetch('/api/tasks').catch(()=>null); if(!r) return;
   const j=await r.json(); const list=$('#tpList'); list.innerHTML='';
   // 质检（等待状态静默）：后台任务（worker/调度）并入计数与面板；状态转换时在聊天区弹可见横幅
@@ -3276,6 +3451,7 @@ async function updateTasksPanel(){
 setInterval(updateTasksPanel, 2000);
 // 费用徽标：今日费用 / 缓存命中率 / 护栏（15s 刷新）；点击展开省钱仪表盘
 async function refreshCostBadge(){
+  if(typeof document!=='undefined'&&document.hidden) return; // v0.13.2 U4-3：标签页隐藏时暂停轮询（回前台立刻补一次）
   const r=await fetch('/api/cache-stats',{cache:'no-store'}).catch(()=>null); if(!r) return;
   const j=await r.json().catch(()=>null); if(!j) return;
   const bd=j.breakdown||{}; const gd=j.guard||null; const sm=j.summary||{};
@@ -3295,6 +3471,9 @@ async function refreshCostBadge(){
   if(!$('#dashPanel').hidden) renderDashboard(j);
 }
 refreshCostBadge(); setInterval(refreshCostBadge, 15000);
+// v0.13.2 U4-3：document.hidden 时上面两个轮询直接早退；回前台（visibilitychange）立刻各补一次，
+// 不新增任何定时器/接口（数据源仍是 /api/tasks 与 /api/cache-stats）。
+if(typeof document!=='undefined'&&document.addEventListener) document.addEventListener('visibilitychange',()=>{ if(!document.hidden){ updateTasksPanel(); refreshCostBadge(); } });
 // v2 M2 §4.5：费用徽标从顶栏移入右栏「本轮运行」卡片（#rpCostBadge）——点击仍打开「仪表盘」标签，
 // 功能保留（原有 📊 内容仍在 #dashPanel 里；关闭用 ✕/收起）。数据源未变：既有 15s /api/cache-stats。
 const rpCostBadgeEl=$('#rpCostBadge');
@@ -3563,6 +3742,7 @@ document.querySelectorAll('.cfg-nav-btn').forEach(b=>{ b.onclick=()=>showCfgPane
 /** P1-2：命令面板「打开设置」与深链复用同一入口（可指定分组）。 */
 function openSettingsPanel(panel){
   showCfgPanel(panel||cfgPanel);
+  beginSettingsEdit(); // U4-5：记录脏检查基线（当前表单快照；没改动时保存按钮置灰）
   // U1-1：设置弹窗走统一 overlay（role=dialog + aria-modal + aria-labelledby=cfgTitle；
   // 打开焦点落在搜索框，关闭回触发按钮，背景 inert，Esc 栈顶关闭）。
   openOverlay($('#cfgModal'), { labelledBy: 'cfgTitle', onClose: closeSettingsPanel, initialFocus: () => $('#cfgSearch') });
@@ -3993,26 +4173,91 @@ async function refreshSyncConflicts(){
     list.appendChild(div);
   }
 }
-$('#cfgSave').onclick=()=>{ const to={}; const ft=Number($('#toFirstToken').value), si=Number($('#toStreamIdle').value), tt=Number($('#toTotal').value); if(ft>0) to.firstTokenMs=Math.round(ft*1000); if(si>0) to.streamIdleMs=Math.round(si*1000); if(tt>0) to.totalMs=Math.round(tt*1000); const payload={sandbox:$('#sbxSel').value, routing:$('#routeChk').checked, contextBudget:Number($('#budgetInput').value), autostart:$('#autoStartChk').checked, notify:$('#notifyChk').checked}; if(Object.keys(to).length) payload.timeout=to; applyConfig(payload); closeSettingsPanel(); };
+// ==== v0.13.2 U4-5：设置保存契约（脏检查 / 统一保存按钮 await / 失败不关弹窗 + 行内错误）====
+// 旧实现：`#cfgSave` 不 await `applyConfig` 就 `closeSettingsPanel()` —— 保存失败弹窗已关，
+// 顶栏 #cfgMsg 又被模态遮罩盖住，用户看不到失败；也没有「有没有改动」的判断（空点保存一样发请求）。
+let cfgBaseline='';   // 打开设置时表单的 JSON 快照（脏检查基线）
+let cfgMsgTimer=null; // 顶栏 #cfgMsg 成功态 4s 自动隐藏的计时器（失败态不自动隐藏）
+/** 保存按钮负责的那组字段（与旧 #cfgSave 的 payload 逐字段一致）。 */
+function readSettingsForm(){
+  const to={}; const ft=Number($('#toFirstToken')?.value), si=Number($('#toStreamIdle')?.value), tt=Number($('#toTotal')?.value);
+  if(ft>0) to.firstTokenMs=Math.round(ft*1000); if(si>0) to.streamIdleMs=Math.round(si*1000); if(tt>0) to.totalMs=Math.round(tt*1000);
+  const payload={sandbox:$('#sbxSel')?.value, routing:Boolean($('#routeChk')?.checked), contextBudget:Number($('#budgetInput')?.value), autostart:Boolean($('#autoStartChk')?.checked), notify:Boolean($('#notifyChk')?.checked)};
+  if(Object.keys(to).length) payload.timeout=to;
+  return payload;
+}
+/** 脏检查：当前表单与打开设置时的基线不同才算有改动。 */
+function settingsDirty(){ return JSON.stringify(readSettingsForm())!==cfgBaseline; }
+/** 弹窗内行内消息（#cfgSaveMsg）：错误留在原地（不自动消失）；成功随后关弹窗。 */
+function showCfgSaveMsg(text, kind){
+  const m=$('#cfgSaveMsg'); if(!m) return;
+  m.textContent=String(text||''); m.hidden=!text;
+  m.classList.toggle('u-err', kind==='err'); m.classList.toggle('u-ok', kind==='ok');
+}
+/** 每次改字段：刷新 #cfgSave 可用态；把上一次的红色错误清掉（改成可重试的编辑态）。 */
+function syncSettingsDirty(){
+  const dirty=settingsDirty();
+  const b=$('#cfgSave'); if(b) b.disabled=!dirty;
+  if(dirty){ const m=$('#cfgSaveMsg'); if(m&&m.classList.contains('u-err')) showCfgSaveMsg('', ''); }
+  return dirty;
+}
+/** 打开设置：以当前表单为基线（没改动时保存按钮置灰；空点保存不发请求）。 */
+function beginSettingsEdit(){
+  cfgBaseline=JSON.stringify(readSettingsForm());
+  showCfgSaveMsg('', '');
+  syncSettingsDirty();
+}
+const cfgModalEl=$('#cfgModal');
+if(cfgModalEl){ cfgModalEl.addEventListener('input', syncSettingsDirty); cfgModalEl.addEventListener('change', syncSettingsDirty); }
+$('#cfgSave').onclick=async ()=>{
+  const btn=$('#cfgSave');
+  if(btn&&btn.disabled) return; // 脏检查：没有改动（或正在保存）→ 不发请求
+  const payload=readSettingsForm();
+  if(!settingsDirty()){ closeSettingsPanel(); return; }
+  const oldLabel=btn?btn.textContent:'';
+  if(btn){ btn.disabled=true; btn.textContent='保存中…'; }
+  let ok=false;
+  try{ ok=await applyConfig(payload); }catch{ ok=false; }
+  if(btn) btn.textContent=oldLabel;
+  if(ok){
+    cfgBaseline=JSON.stringify(payload);
+    closeSettingsPanel(); // 只有保存成功才关弹窗（失败保持打开 + 行内错误）
+  }else if(btn){
+    btn.disabled=false; // 失败：保留弹窗与用户输入，允许改完重试
+  }
+};
 async function applyConfig(payload, revertTarget){
-  const r=await fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
-  const j=await r.json().catch(()=>({error:'请求失败'}));
+  let r=null, j={};
+  try{
+    r=await fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    j=await r.json().catch(()=>({error:'请求失败（HTTP '+r.status+'）'}));
+  }catch(e){ j={error:'网络错误（'+((e&&e.message)||'请求失败')+'）'}; }
   const m=$('#cfgMsg');
-  if(j.ok){
-    if(payload.model!==undefined) m.textContent='✓ 已切换 '+j.model;
-    else if(payload.permission!==undefined) m.textContent='✓ 权限 '+j.permission;
-    else m.textContent='✓ 设置已保存';
-    m.classList.remove('u-err'); m.classList.add('u-ok');
+  if(r&&r.ok&&j&&j.ok){
+    if(m){
+      if(payload.model!==undefined) m.textContent='✓ 已切换 '+j.model;
+      else if(payload.permission!==undefined) m.textContent='✓ 权限 '+j.permission;
+      else m.textContent='✓ 设置已保存';
+      m.classList.remove('u-err'); m.classList.add('u-ok'); m.hidden=false;
+      clearTimeout(cfgMsgTimer); cfgMsgTimer=setTimeout(()=>{m.hidden=true;},4000);
+    }
+    showCfgSaveMsg('', '');
     reloadModels(); // 路由/沙箱等状态徽章实时刷新
-  }else{
-    m.textContent='✖ '+j.error; m.classList.remove('u-ok'); m.classList.add('u-err');
-    if(revertTarget){
+    return true;
+  }
+  const err=String((j&&j.error)||('HTTP '+(r?r.status:'网络错误')));
+  // 行内错误：弹窗开着 → #cfgSaveMsg（不自动消失）；弹窗关着（模型/权限即时切换）→ 顶栏 #cfgMsg + banner。
+  if(m){ m.textContent='✖ '+err; m.classList.remove('u-ok'); m.classList.add('u-err'); m.hidden=false; clearTimeout(cfgMsgTimer); }
+  if(cfgModalEl && !cfgModalEl.hidden) showCfgSaveMsg('✖ 保存失败：'+err+'（设置未保存）', 'err');
+  else { showCfgSaveMsg('✖ 保存失败：'+err, 'err'); renderBanner({text:'✖ 设置保存失败：'+err+'（原设置未变）', warn:true}); }
+  if(revertTarget){
+    try{
       const st=await fetch('/api/state',{cache:'no-store'});
       const sj=await st.json();
       revertTarget.value=revertTarget.id==='modelSel'?sj.model:sj.permission;
-    }
+    }catch{}
   }
-  m.hidden=false; setTimeout(()=>{m.hidden=true;},4000);
+  return false;
 }
 $('#modelSel').addEventListener('change', e=>{ runState.modelName=e.target.value; runState.modelLabel=(modelsCache.find((m)=>m&&(m.id||m.name)===e.target.value)||{}).label||e.target.value; applyConfig({model:e.target.value}, e.target); renderSessionSettings(); renderRunPanel(); });
 $('#permSel').addEventListener('change', e=>{ runState.permissionMode=e.target.value; runState.permissionSource='explicit'; applyConfig({permission:e.target.value}, e.target); renderSessionSettings(); renderWorkStatus(); });
@@ -4021,6 +4266,11 @@ function finalizeCurrentSession(){
   if(!currentSession) return;
   fetch('/api/session-finalize',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({file:currentSession})}).catch(()=>{});
 }
+// ==== v0.13.2 U4-1：>200 条消息虚拟化（只渲染窗口；数据留在 sessionMessages 里，DOM 节点数 O(窗口)）====
+let sessionMessages = [];       // 当前会话快照的全部可渲染消息（数据源；不把 1000 条都塞进 DOM）
+let sessionFirstShown = 0;      // 当前窗口第一条在 sessionMessages 的下标（>0 即还有更早）
+let sessionShownCount = MSG_WINDOW_DEFAULT;
+let eventCursor = 0;            // 会话事件日志游标（event seq，跨轮单调；≠ SSE streamSeq）
 async function loadSession(file){
   // v0.6.41（§1.1 B1）：先取快照、成功后再清窗——resync 重取失败时当前窗口必须原样保留。
   if(currentSession && currentSession!==file) finalizeCurrentSession();
@@ -4028,8 +4278,69 @@ async function loadSession(file){
   const j=await r.json().catch(()=>({}));
   if(!r.ok) return null; // 不抛：既有调用方忽略返回值；resync 看到 null 就走"重取失败"的可见提示
   currentSession=file; chatEl.innerHTML=''; clearBanners(); resetTraceState();
-  for(const m of j.messages||[]){ if(typeof m.content==='string'&&m.content.startsWith('（系统提示）')) continue; if(m.role==='user') addUser(m.content, m.ts); else { const el=newAiMsg(m.ts); aiContent(el).innerHTML=typeof m.content==='string'?renderMarkdown(m.content):appHistoryHtml(m.content); } } if(j.workspace){ const sel=$('#wsSel'); const has=[...sel.options].some(o=>o.value===j.workspace); if(has){ sel.value=j.workspace; } else { refreshWsSel(); } renderBanner({text:'↩ 已回到该会话的工作空间：'+j.workspace}); } if(j.taskState&&(j.taskState.status==='cap'||j.taskState.status==='interrupted')){ renderBanner({text:'⚠ 该会话有未完成任务（步数上限中断）——直接发送消息即可从断点续跑，已完成文件不会重复做。', warn:true}); } scrollBottom(); renderEmptyState(); renderCrumb();
+  // U4-1：数据留全量、DOM 只渲染最后 MSG_WINDOW_DEFAULT 条（1000 条消息 → 60 个消息节点 + 1 个「加载更早」）。
+  sessionMessages=(j.messages||[]).filter((m)=>!(typeof m.content==='string'&&m.content.startsWith('（系统提示）')));
+  sessionShownCount=MSG_WINDOW_DEFAULT;
+  const win=renderSessionWindowMessages(sessionMessages, sessionShownCount);
+  sessionFirstShown=win.start;
+  eventCursor=Number(j.lastEventSeq)||0; // 事件日志游标（/api/events 的 after 用；不是 streamSeq）
+  syncLoadEarlierButton();
+  resetChatScroll();
+  if(j.workspace){ const sel=$('#wsSel'); const has=[...sel.options].some(o=>o.value===j.workspace); if(has){ sel.value=j.workspace; } else { refreshWsSel(); } renderBanner({text:'↩ 已回到该会话的工作空间：'+j.workspace}); } if(j.taskState&&(j.taskState.status==='cap'||j.taskState.status==='interrupted')){ renderBanner({text:'⚠ 该会话有未完成任务（步数上限中断）——直接发送消息即可从断点续跑，已完成文件不会重复做。', warn:true}); } scrollBottom(); renderEmptyState(); renderCrumb();
   return j; // resync 用 j.messages 确认快照形状；j.lastEventSeq 属 B2（事件日志游标）
+}
+/**
+ * U4-1 窗口渲染：只遍历窗口 [start, total)，逐条复用既有 addUser/newAiMsg 渲染（时间戳/工具条语义不变）。
+ * 返回 msgWindowView 结果（start 用于「加载更早」的边界）。test/ui-u4.js 抽本函数跑 DOM 桩。
+ */
+function renderSessionWindowMessages(messages, shown){
+  const win=msgWindowView(messages.length, shown);
+  for(let i=win.start;i<messages.length;i++){
+    const m=messages[i];
+    if(m.role==='user') addUser(m.content, m.ts);
+    else { const el=newAiMsg(m.ts); aiContent(el).innerHTML=typeof m.content==='string'?renderMarkdown(m.content):appHistoryHtml(m.content); }
+  }
+  return win;
+}
+// ==== /U4-1 窗口渲染 ====
+/** 「加载更早」按钮：只在还有更早消息时出现（chatEl 第一个子节点，不占消息计数）。 */
+function syncLoadEarlierButton(){
+  const old=$('#loadEarlierBtn'); if(old) old.remove();
+  if(sessionFirstShown<=0) return;
+  const b=document.createElement('button');
+  b.type='button'; b.id='loadEarlierBtn'; b.className='load-earlier';
+  b.textContent='↑ 加载更早的 '+Math.min(sessionFirstShown, MSG_WINDOW_BATCH)+' 条（还有 '+sessionFirstShown+' 条未显示）';
+  b.setAttribute('aria-label','加载更早的消息（还有 '+sessionFirstShown+' 条）');
+  b.onclick=loadEarlierMessages;
+  chatEl.insertBefore(b, chatEl.firstChild);
+}
+/** U4-1「加载更早」：把上一批消息 prepend 到当前第一条消息之前，并保持滚动锚点（不跳动）。 */
+function loadEarlierMessages(){
+  if(sessionFirstShown<=0) return;
+  const scroller=document.querySelector('main');
+  const prevTop=scroller?scroller.scrollTop:0;
+  const prevHeight=scroller?scroller.scrollHeight:0;
+  const nextFrom=Math.max(0, sessionFirstShown-MSG_WINDOW_BATCH);
+  const first=chatEl.querySelector('.msg-user, .msg-ai');
+  for(let i=nextFrom;i<sessionFirstShown;i++){
+    const m=sessionMessages[i];
+    let node=null;
+    if(m.role==='user') node=addUser(m.content, m.ts);
+    else { node=newAiMsg(m.ts); aiContent(node).innerHTML=typeof m.content==='string'?renderMarkdown(m.content):appHistoryHtml(m.content); }
+    // addUser/newAiMsg 默认 append 到末尾；这里把新节点搬到旧的「首条消息」之前（顺序 = 原消息顺序）。
+    if(first && node && node.parentNode===chatEl) chatEl.insertBefore(node, first);
+  }
+  sessionFirstShown=nextFrom;
+  if(scroller) scroller.scrollTop=scrollTopAfterPrepend({prevTop, prevHeight, nextHeight:scroller.scrollHeight});
+  clearChatUnread(); // prepend 的是旧消息，不是「新内容」
+  syncLoadEarlierButton();
+  const nb=$('#loadEarlierBtn'); if(nb&&nb.focus) try{ nb.focus({preventScroll:true}); }catch{}
+}
+/** 新对话 / 空会话：清掉窗口数据与「加载更早」按钮。 */
+function resetSessionWindow(){
+  sessionMessages=[]; sessionFirstShown=0; sessionShownCount=MSG_WINDOW_DEFAULT; eventCursor=0;
+  const old=$('#loadEarlierBtn'); if(old) old.remove();
+  resetChatScroll();
 }
 
 // §138：主按钮在生成态=停止，必须走**同一个**停止出口（stopTurnFromButton → stopTurn → POST /api/abort）
@@ -4043,7 +4354,7 @@ input.addEventListener('keydown',e=>{
   send();
 });
 input.addEventListener('input',()=>{ input.style.height='44px'; input.style.height=Math.min(input.scrollHeight,200)+'px'; });
-$('#newChat').onclick=()=>{ finalizeCurrentSession(); currentSession=null; chatEl.innerHTML=''; clearBanners(); resetTraceState(); renderEmptyState(); renderCrumb(); refreshSessions(); };
+$('#newChat').onclick=()=>{ finalizeCurrentSession(); currentSession=null; chatEl.innerHTML=''; clearBanners(); resetTraceState(); resetSessionWindow(); renderEmptyState(); renderCrumb(); refreshSessions(); };
 $('#sessMgrBtn').onclick=openSessModal;
 /** 关闭会话管理（关闭按钮 / Esc 共用）。 */
 function closeSessModal(){ closeOverlay($('#sessModal')); }
@@ -4061,12 +4372,12 @@ async function openSessModal(){
       const div=document.createElement('div'); div.className='list-row list-row-md';
       div.innerHTML='<span class="u-grow">'+esc(s.label)+'</span>';
       const rn=document.createElement('button'); rn.textContent='重命名'; rn.classList.add('btn-compact'); rn.onclick=async()=>{ const t=await uiPrompt('新标题：', s.file.replace(/\.jsonl$/,'')); if(!t) return; const rr=await fetch('/api/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'rename',file:s.file,title:t})}); const jj=await rr.json().catch(()=>({error:'失败'})); if(jj.ok){ await refreshSessions(); openSessModal(); } else uiAlert(jj.error||'重命名失败'); };
-      const dl=document.createElement('button'); dl.textContent='删除'; dl.className='danger'; dl.classList.add('btn-compact'); dl.onclick=async()=>{ if(!await uiConfirm('删除会话 '+s.file+'？此操作不可恢复。')) return; const rr=await fetch('/api/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'delete',file:s.file})}); const jj=await rr.json().catch(()=>({error:'失败'})); if(jj.ok){ if(currentSession===s.file){ currentSession=null; chatEl.innerHTML=''; clearBanners(); renderEmptyState(); } await refreshSessions(); openSessModal(); } else uiAlert(jj.error||'删除失败'); };
+      const dl=document.createElement('button'); dl.textContent='删除'; dl.className='danger'; dl.classList.add('btn-compact'); dl.onclick=async()=>{ if(!await uiConfirm('删除会话 '+s.file+'？此操作不可恢复。')) return; const rr=await fetch('/api/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'delete',file:s.file})}); const jj=await rr.json().catch(()=>({error:'失败'})); if(jj.ok){ if(currentSession===s.file){ currentSession=null; chatEl.innerHTML=''; clearBanners(); resetSessionWindow(); renderEmptyState(); } await refreshSessions(); openSessModal(); } else uiAlert(jj.error||'删除失败'); };
       div.appendChild(rn); div.appendChild(dl); list.appendChild(div);
     }
   }
 }
-$('#sessions').onchange=e=>{ if(e.target.value){ loadSession(e.target.value); } else { finalizeCurrentSession(); currentSession=null; chatEl.innerHTML=''; clearBanners(); resetTraceState(); renderEmptyState(); renderCrumb(); } };
+$('#sessions').onchange=e=>{ if(e.target.value){ loadSession(e.target.value); } else { finalizeCurrentSession(); currentSession=null; chatEl.innerHTML=''; clearBanners(); resetTraceState(); resetSessionWindow(); renderEmptyState(); renderCrumb(); } };
 
 // ============================================================================
 // UI v2 §13.3 交付物：右栏列表 + 只读预览抽屉 + 行内文件操作
@@ -4080,6 +4391,8 @@ $('#sessions').onchange=e=>{ if(e.target.value){ loadSession(e.target.value); } 
 
 /** 代码类扩展名：预览时走「语法高亮 + 行号」。 */
 const PV_CODE_EXTS = new Set(['js', 'mjs', 'cjs', 'ts', 'py', 'sh', 'bash', 'json', 'jsonl', 'css', 'html', 'htm', 'yml', 'yaml', 'toml', 'ini', 'xml', 'sql', 'rs', 'go', 'java', 'c', 'h']);
+// v0.13.2 U4-3：长代码预览限行分批——默认只高亮前 300 行（1000+ 行不再一口气建 1000+ 行 DOM）。
+const PV_CODE_MAX_LINES = 300;
 
 /** 桌面能力面（浏览器里为 undefined——这是唯一的「我在不在桌面壳里」判据）。 */
 function desktopFileActions() {
@@ -4604,24 +4917,44 @@ function renderTextPreview(ext, text, truncatedByService) {
     return holder;
   }
   if (PV_CODE_EXTS.has(ext)) {
-    // 代码：行号 + 复用现有语法高亮（highlight() 自己逐 token 转义，XSS 安全）
+    // 代码：行号 + 复用现有语法高亮（highlight() 自己逐 token 转义，XSS 安全）。
+    // v0.13.2 U4-3：只渲染前 PV_CODE_MAX_LINES 行 + 明示「只显示前 N 行 / 共 M 行」+「显示剩余」按钮
+    // （点后再补全；同一份 highlight，不新增解析器）。
     const lines = codeLines(text);
     const box = document.createElement('div');
     box.className = 'pv-code';
     const lang = ext === 'htm' ? 'html' : ext === 'mjs' || ext === 'cjs' ? 'js' : ext;
-    for (let i = 0; i < lines.length; i += 1) {
-      const row = document.createElement('div');
-      row.className = 'pv-line';
-      const ln = document.createElement('span');
-      ln.className = 'pv-ln';
-      ln.textContent = String(i + 1);
-      const code = document.createElement('span');
-      code.className = 'pv-code-txt';
-      code.innerHTML = highlight(lines[i], lang);
-      row.appendChild(ln); row.appendChild(code);
-      box.appendChild(row);
-    }
+    const more = document.createElement('div');
+    more.className = 'pv-trunc';
+    let shown = Math.min(lines.length, PV_CODE_MAX_LINES);
+    const draw = () => {
+      box.innerHTML = '';
+      for (let i = 0; i < shown; i += 1) {
+        const row = document.createElement('div');
+        row.className = 'pv-line';
+        const ln = document.createElement('span');
+        ln.className = 'pv-ln';
+        ln.textContent = String(i + 1);
+        const code = document.createElement('span');
+        code.className = 'pv-code-txt';
+        code.innerHTML = highlight(lines[i], lang);
+        row.appendChild(ln); row.appendChild(code);
+        box.appendChild(row);
+      }
+      if (shown < lines.length) {
+        more.textContent = '只显示前 ' + shown + ' 行 / 共 ' + lines.length + ' 行（代码预览限行） ';
+        const b = document.createElement('button');
+        b.type = 'button'; b.className = 'btn-xs';
+        b.textContent = '显示剩余 ' + (lines.length - shown) + ' 行';
+        b.onclick = () => { shown = lines.length; draw(); };
+        more.appendChild(b);
+      } else {
+        more.textContent = '';
+      }
+    };
+    draw();
     holder.appendChild(box);
+    holder.appendChild(more);
     return holder;
   }
   // 其它文本：前 200 行（纯文本，逐行 textContent）

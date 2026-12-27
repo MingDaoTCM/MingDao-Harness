@@ -454,6 +454,14 @@ footer{flex:none;border-top:1px solid var(--border);background:var(--bg-1);paddi
 .dir-entry:hover{background:var(--bg-3)}
 .spinner{display:inline-block;width:14px;height:14px;border:2px solid var(--brand);border-top-color:transparent;border-radius:50%;animation:spin .8s linear infinite;vertical-align:-2px}
   #scrollBottomBtn{position:fixed;right:26px;bottom:118px;width:40px;height:40px;border-radius:50%;background:var(--brand);color:var(--on-brand);font-size:var(--fs-title);font-weight:800;border:none;cursor:pointer;box-shadow:var(--shadow-pop);z-index:30;display:flex;align-items:center;justify-content:center}
+/* v0.13.2 U4-4：「有新内容 ↓」胶囊（非跟随态有新内容时由 ↓ 圆钮展开为胶囊，沿用同一按钮与位置） */
+  #scrollBottomBtn.has-new{width:auto;height:36px;padding:0 12px;border-radius:999px;font-size:var(--fs-caption);font-weight:600;white-space:nowrap}
+/* v0.13.2 U4-1：>200 条消息虚拟化——「加载更早」按钮（chat 的第一个子节点，不计入消息数） */
+  #chat>.load-earlier{align-self:center;margin:0 auto;border:1px dashed var(--border);background:var(--bg-2);color:var(--fg-2);font-size:var(--fs-caption);padding:4px 14px;border-radius:999px;cursor:pointer}
+  #chat>.load-earlier:hover{color:var(--fg-1);border-color:var(--fg-3)}
+  #chat>.load-earlier:focus-visible{outline:2px solid var(--focus-ring);outline-offset:2px}
+/* v0.13.2 U4-5：设置保存的行内错误（弹窗内，失败不关弹窗；错误不自动消失） */
+  .cfg-foot .cfg-save-msg{margin-right:auto;align-self:center;font-size:var(--fs-caption);line-height:1.45;text-align:left;max-width:72%}
 @keyframes spin{to{transform:rotate(360deg)}}
 /* ============================================================================
    P1（v0.6.19 §3.70）界面改造：工具时间线 / 命令面板 / 快捷键表 /
@@ -1863,7 +1871,7 @@ body.side-mid.side-mid-open #sideNavSessions .sn-item-label{visibility:visible}
       </section>
     </div>
   </div>
-    <div class="row"><button id="cfgCancel">取消</button><button class="primary" id="cfgSave">保存</button></div>
+    <div class="row cfg-foot"><span id="cfgSaveMsg" class="cfg-save-msg" role="status" aria-live="polite" hidden></span><button id="cfgCancel">取消</button><button class="primary" id="cfgSave">保存</button></div>
   </div>
 </div>
 <!-- 回到底部悬浮按钮（参照 DeepSeek-Harness：上滚时出现，点击回到最新消息） -->

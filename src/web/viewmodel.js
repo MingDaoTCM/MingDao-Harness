@@ -176,7 +176,10 @@ export function runStripView(st, isGenerating) {
  * 「状态」是**粗档**（运行中 / 等待确认 / 停止中 / 已中止 / 空闲），阶段是 runStripView().phase 的细档。
  * 单独成函数的原因：状态标签要能被行为测试钉死（纯计算，不读 DOM、不读时钟）。
  *
- * @param {{rawPhase?: unknown, aborted?: boolean}} [st] 同一份 runState（与状态条六字段同源）
+ * v0.13.2 U4-2：`recovery` 是断流恢复态（'' / reconnecting / recovered / gap）——
+ * 重连中 → 「重连中…」；收尾后 → 「已恢复」/「可能缺少中间步骤」。旧调用不传时行为不变。
+ *
+ * @param {{rawPhase?: unknown, aborted?: boolean, recovery?: unknown}} [st] 同一份 runState（与状态条六字段同源）
  * @param {boolean} [isGenerating] 本轮是否在途
  * @param {boolean} [stopping] 停止请求已发出但流未收尾
  * @returns {string}
@@ -184,7 +187,12 @@ export function runStripView(st, isGenerating) {
 export function runStatusLabel(st, isGenerating, stopping) {
   if (stopping) return '停止中…';
   const s = st || {};
-  if (isGenerating) return String(s.rawPhase || '') === '等待权限确认' ? '等待确认' : '运行中';
+  if (isGenerating) {
+    if (String(s.recovery || '') === 'reconnecting') return '重连中…';
+    return String(s.rawPhase || '') === '等待权限确认' ? '等待确认' : '运行中';
+  }
+  if (String(s.recovery || '') === 'recovered') return '已恢复';
+  if (String(s.recovery || '') === 'gap') return '可能缺少中间步骤';
   return s.aborted ? '已中止' : '空闲';
 }
 
@@ -992,9 +1000,12 @@ export function auditFormLabels(html) {
  * 同样的生成态 / 阶段 → 返回空 text（不写 live 区）→ 读屏不会逐秒播报。
  * 纯函数：不读 DOM、不读时钟；`key` 是状态指纹，`text` 非空才应该写进 announcer。
  *
- * @param {{generating?: boolean, aborted?: boolean, phase?: string, stopping?: boolean, outcome?: string}|null} prev 上一次返回值（可为 null）
- * @param {{generating?: boolean, aborted?: boolean, phase?: string, stopping?: boolean, outcome?: string}} snap 本次快照
- * @returns {{key: string, text: string, generating: boolean, aborted: boolean, phase: string, stopping: boolean}}
+ * v0.13.2 U4-2：`recovery`（'' / reconnecting / recovered / gap）可选——断流重连时读屏只播
+ * 「连接中断，重连中…」，恢复/缺口在收尾时各播一次；旧调用不传时逐字保持原行为。
+ *
+ * @param {{generating?: boolean, aborted?: boolean, phase?: string, stopping?: boolean, outcome?: string, recovery?: string}|null} prev 上一次返回值（可为 null）
+ * @param {{generating?: boolean, aborted?: boolean, phase?: string, stopping?: boolean, outcome?: string, recovery?: string}} snap 本次快照
+ * @returns {{key: string, text: string, generating: boolean, aborted: boolean, phase: string, stopping: boolean, recovery: string}}
  */
 export function runA11yAnnouncement(prev, snap) {
   const p = prev || {};
@@ -1004,27 +1015,32 @@ export function runA11yAnnouncement(prev, snap) {
   const phase = String(s.phase || '空闲');
   const stopping = Boolean(s.stopping);
   const outcome = String(s.outcome || '');
+  const recovery = String(s.recovery || '');
   let text = '';
   if (generating && !p.generating) {
     text = aborted ? '本轮已中止' : '本轮开始，阶段：' + phase;
   } else if (generating && p.generating) {
     if (aborted && !p.aborted) text = '本轮已中止';
     else if (stopping && !p.stopping) text = '正在停止本轮';
+    else if (recovery === 'reconnecting' && p.recovery !== 'reconnecting') text = '连接中断，重连中…';
     else if (!aborted && !stopping && phase !== p.phase) text = '阶段：' + phase;
   } else if (!generating && p.generating) {
     if (aborted) text = p.aborted ? '' : '本轮已中止';
+    else if (recovery === 'recovered') text = '本轮已恢复';
+    else if (recovery === 'gap') text = '本轮可能缺少中间步骤';
     else if (outcome === 'error') text = '本轮失败';
     else text = '本轮完成';
   } else if (!generating && aborted && !p.aborted) {
     text = '本轮已中止';
   }
   return {
-    key: [generating ? 'g' : 'i', aborted ? 'a' : '', stopping ? 's' : '', phase, outcome].join('|'),
+    key: [generating ? 'g' : 'i', aborted ? 'a' : '', stopping ? 's' : '', phase, outcome, recovery].join('|'),
     text,
     generating,
     aborted,
     phase,
     stopping,
+    recovery,
   };
 }
 
@@ -1149,4 +1165,178 @@ export function appDestView(p) {
   }
   const attachHint = on ? '应用模式下附件不会上传：Web 尚未接入 Files，请关闭应用模式后再用附件。' : '';
   return { state, segments, recipient, reason, attachHint };
+}
+
+// ============================================================================
+// v0.13.2 U4：长流 / 长会话 / 恢复（纯函数；不读 DOM、不读时钟、不读存储）
+//   U4-1 消息窗口（>200 条虚拟化：只渲染最后 N 条 + 「加载更早」滚动锚点）
+//   U4-2 SSE 断流恢复（指数退避 + 按 event seq 读 /api/events + 恢复判定）
+//   U4-3 流式渲染节流（50–100ms 一帧）
+//   U4-4 回到底部（跟随态 + 「有新内容 ↓」胶囊）
+// ============================================================================
+
+/** U4-1：首屏只渲染最近多少条消息（1000 条消息时 DOM 仍然只增长到这一窗）。 */
+export const MSG_WINDOW_DEFAULT = 60;
+/** U4-1：「加载更早」每次往前补多少条。 */
+export const MSG_WINDOW_BATCH = 60;
+
+/**
+ * U4-1 消息窗口切片：只渲染最后 `shown` 条；返回起始下标、可见条数与「还有多少条更早」。
+ * 纯函数：调用方（loadSession）只遍历 `[start, total)`，DOM 节点数 = O(shown) 而非 O(total)。
+ *
+ * @param {unknown} total 会话消息总数
+ * @param {unknown} [shown] 当前窗口上限（默认 MSG_WINDOW_DEFAULT）
+ * @returns {{total: number, start: number, count: number, hiddenEarlier: number, canLoadEarlier: boolean, nextBatch: number}}
+ */
+export function msgWindowView(total, shown) {
+  const n = Math.max(0, Math.floor(Number(total) || 0));
+  const cap = Math.max(1, Math.floor(Number(shown) || MSG_WINDOW_DEFAULT));
+  const count = Math.min(n, cap);
+  const start = n - count;
+  return {
+    total: n,
+    start,
+    count,
+    hiddenEarlier: start,
+    canLoadEarlier: start > 0,
+    nextBatch: Math.min(start, MSG_WINDOW_BATCH),
+  };
+}
+
+/**
+ * U4-1「加载更早」后的滚动锚点：把先前第一条可见消息钉在原位（只加滚动高度差）。
+ * prevTop/prevHeight 为插入前 `main` 的 scrollTop / scrollHeight，nextHeight 为插入后 scrollHeight。
+ *
+ * @param {{prevTop?: unknown, prevHeight?: unknown, nextHeight?: unknown}} [m]
+ * @returns {number} 新的 scrollTop
+ */
+export function scrollTopAfterPrepend(m) {
+  const x = m || {};
+  const top = Math.max(0, Number(x.prevTop) || 0);
+  const prevH = Math.max(0, Number(x.prevHeight) || 0);
+  const nextH = Math.max(0, Number(x.nextHeight) || 0);
+  // 只在向上 append（高度变大）时补差值；高度没变/变小就保持原 scrollTop（不能把视口往上甩）。
+  return Math.max(0, top + Math.max(0, nextH - prevH));
+}
+
+/** U4-2：断流后最多重连（退避 + 重放）几次。 */
+export const RECONNECT_MAX_ATTEMPTS = 5;
+/** U4-2：指数退避基数（ms）与封顶（ms）。 */
+export const RECONNECT_BASE_MS = 400;
+export const RECONNECT_MAX_MS = 8000;
+
+/**
+ * U4-2 指数退避：attempt=1 → 400ms，之后 ×2，封顶 8000ms。
+ * 最多 5 次 = 400 / 800 / 1600 / 3200 / 6400，总等待约 12.4s（有上限，不会无限重连）。
+ *
+ * @param {unknown} attempt 1 起的重试序号
+ * @returns {number} 毫秒
+ */
+export function reconnectDelay(attempt) {
+  const n = Math.max(1, Math.floor(Number(attempt) || 1));
+  return Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * Math.pow(2, n - 1));
+}
+
+/**
+ * U4-2 恢复判定（纯函数）：每次退避重试后，拿「`/api/events?after=` 重放的事件」+「会话快照」判定：
+ *
+ *   · recovered：快照最后一条 assistant 与本次发送的 user 消息对应（用户文本对得上；流式已收到的
+ *     正文前缀也能对上），且本轮事件里没有丢失的 tool 步骤 → 「已恢复」；
+ *   · gap：正文虽然回来了但事件里出现过 tool.start（工具步骤无法逐帧重放 → 「可能缺少中间步骤」）；
+ *     或重试到上限仍没有拿到本轮 assistant 消息 → 「可能缺少中间步骤」；
+ *   · retry：还没拿到最终消息且还有重试额度 → 继续退避。
+ *
+ * `since` 是本次回合开始时刻（epoch ms）：只统计它之后的 tool.start，避免把前几轮的事件算进来。
+ * `events` 里 `seq` 是**会话事件游标**（event seq，跨轮单调），不是 SSE 的 streamSeq。
+ *
+ * @param {{events?: any[], snapshotMessages?: any[], userText?: unknown, rawText?: unknown, since?: unknown, attempt?: unknown, maxAttempts?: unknown}} [input]
+ * @returns {{state: 'recovered'|'retry'|'gap', lostSteps: number, textRecovered: boolean}}
+ */
+export function recoveryVerdict(input) {
+  const s = input || {};
+  const evs = Array.isArray(s.events) ? s.events : [];
+  const msgs = Array.isArray(s.snapshotMessages) ? s.snapshotMessages : [];
+  const since = Number(s.since) || 0;
+  const fresh = evs.filter((e) => {
+    if (!e) return false;
+    const t = Number(e.time);
+    return !since || !t || t >= since;
+  });
+  const lostSteps = fresh.filter((e) => e && e.type === 'tool.start').length;
+
+  let lastUser = -1;
+  for (let i = msgs.length - 1; i >= 0; i -= 1) {
+    if (msgs[i] && msgs[i].role === 'user') { lastUser = i; break; }
+  }
+  const last = msgs.length ? msgs[msgs.length - 1] : null;
+  let textRecovered = false;
+  if (last && last.role === 'assistant' && lastUser >= 0 && lastUser < msgs.length - 1) {
+    const content = String(last.content ?? '');
+    const userText = String(s.userText ?? '');
+    const rawText = String(s.rawText ?? '');
+    const userOk = !userText || String(msgs[lastUser].content ?? '') === userText || String(msgs[lastUser].content ?? '').includes(userText);
+    const textOk = !rawText || !content || content.includes(rawText) || rawText.includes(content);
+    textRecovered = userOk && textOk;
+  }
+
+  const max = Math.max(1, Math.floor(Number(s.maxAttempts) || 1));
+  const attempt = Math.max(1, Math.floor(Number(s.attempt) || 1));
+  if (textRecovered && lostSteps === 0) return { state: 'recovered', lostSteps, textRecovered: true };
+  if (textRecovered) return { state: 'gap', lostSteps, textRecovered: true };
+  if (attempt >= max) return { state: 'gap', lostSteps, textRecovered: false };
+  return { state: 'retry', lostSteps, textRecovered: false };
+}
+
+// —— U4-3：流式渲染节流 ——
+/** 流式正文重渲染的最小间隔（ms）：rAF 之上再按时间节流，避免每帧重建 Markdown。 */
+export const STREAM_RENDER_MIN_MS = 80;
+
+/**
+ * 距离下一次允许重渲染还要等多少毫秒（配合 requestAnimationFrame 使用）。
+ * @param {unknown} lastPaintAt 上一次 renderMarkdown 的时刻（epoch ms；0 表示还没画过）
+ * @param {unknown} now 当前时刻（epoch ms）
+ * @param {unknown} [minMs] 最小间隔（默认 STREAM_RENDER_MIN_MS）
+ * @returns {number}
+ */
+export function streamPaintDelay(lastPaintAt, now, minMs) {
+  const last = Number(lastPaintAt) || 0;
+  const t = Number(now) || 0;
+  const min = minMs === undefined || minMs === null ? STREAM_RENDER_MIN_MS : Math.max(0, Number(minMs) || 0);
+  if (!last) return 0;
+  return Math.max(0, last + min - t);
+}
+
+// —— U4-4：回到底部（自动滚动策略） ——
+/** 离底部多少 px 以内算「跟随底部」。 */
+export const CHAT_FOLLOW_THRESHOLD_PX = 90;
+/** 离底部超过多少 px 时即使没有新内容也显示回底按钮。 */
+export const CHAT_CHIP_FAR_PX = 300;
+
+/**
+ * 滚动容器离底部还有多少 px（负值/坏值归 0）。
+ * @param {{scrollHeight?: unknown, scrollTop?: unknown, clientHeight?: unknown}} [sc]
+ * @returns {number}
+ */
+export function chatScrollDistance(sc) {
+  const x = sc || {};
+  return Math.max(0, (Number(x.scrollHeight) || 0) - (Number(x.scrollTop) || 0) - (Number(x.clientHeight) || 0));
+}
+
+/**
+ * U4-4 「回到底部」胶囊视图：用户上滚后不抢滚；有新内容时显示「有新内容 ↓」。
+ * @param {{distance?: unknown, following?: unknown, unread?: unknown, farPx?: unknown}} [p]
+ * @returns {{hidden: boolean, text: string, label: string}}
+ */
+export function scrollChipView(p) {
+  const x = p || {};
+  const distance = Math.max(0, Number(x.distance) || 0);
+  const following = x.following !== false;
+  const unread = x.unread === true;
+  const farPx = Math.max(0, Number(x.farPx) || CHAT_CHIP_FAR_PX);
+  const show = !following && (unread || distance > farPx);
+  return {
+    hidden: !show,
+    text: unread ? '有新内容 ↓' : '↓',
+    label: unread ? '有新内容，回到最新消息' : '回到最新消息',
+  };
 }
