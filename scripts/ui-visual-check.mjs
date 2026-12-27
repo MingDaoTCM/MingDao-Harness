@@ -284,6 +284,24 @@ export function probeInPage(selectors, runSelectors) {
     matched: Array.from(new Set(runMatched)).slice(0, 10),
   };
 
+  // v0.13.1（用户反馈：顶部右侧「运行」「搜索」「设置」挤在一起）：量每个可见顶部控件的盒宽/内容宽
+  // —— #paletteBtn 曾固定 30px（.hdr-icon）却带「⌘K 搜索」文字 → scrollWidth 41 > clientWidth 28，溢出贴到邻居。
+  const headerControls = ['runEntryBtn', 'paletteBtn', 'cfgBtn', 'themeBtn', 'updateBtn']
+    .map((id) => document.getElementById(id))
+    .filter((el) => el && isVisible(el))
+    .map((el) => {
+      const r = el.getBoundingClientRect();
+      return {
+        id: el.id,
+        left: round(r.left),
+        right: round(r.right),
+        width: round(r.width),
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+        overflow: el.scrollWidth - el.clientWidth,
+      };
+    });
+
   return {
     title: document.title,
     viewport: { innerWidth, innerHeight, dpr: window.devicePixelRatio || 1 },
@@ -299,6 +317,7 @@ export function probeInPage(selectors, runSelectors) {
     nodes,
     composer,
     runAffordance,
+    headerControls,
     activeElementId: document.activeElement && document.activeElement.id ? document.activeElement.id : '',
   };
 }
@@ -379,6 +398,28 @@ export function evaluateScreen(combo, name, probeEntry, shot, thresholds = THRES
         : `scrollWidth ${overflow.docScrollWidth} > innerWidth ${vw} + ${tolerance}（body ${overflow.bodyScrollWidth}）${offenders}`
     )
   );
+
+  // ③b v0.13.1：顶部右侧控件不挤压 —— 内容不得溢出自身盒（scrollWidth ≤ clientWidth + 1），相邻控件不得重叠。
+  const hc = Array.isArray(data.headerControls) ? data.headerControls : [];
+  if (hc.length) {
+    const overflowed = hc.filter((c) => Number(c.overflow || 0) > 1);
+    const overlapped = [];
+    for (let i = 1; i < hc.length; i += 1) {
+      if (Number(hc[i].left) < Number(hc[i - 1].right) - 0.5) overlapped.push(hc[i - 1].id + '↔' + hc[i].id);
+    }
+    const hcOk = overflowed.length === 0 && overlapped.length === 0;
+    checks.push(
+      check(
+        'header-controls-spacing',
+        hcOk,
+        hcOk
+          ? `${hc.length} 个顶部控件：无内容溢出、无重叠（${hc.map((c) => c.id + ':' + c.width).join(' ')}）`
+          : (overflowed.length
+              ? '内容溢出：' + overflowed.map((c) => `${c.id} scrollWidth ${c.scrollWidth} > clientWidth ${c.clientWidth}`).join(', ')
+              : '') + (overlapped.length ? '；重叠：' + overlapped.join(', ') : '')
+      )
+    );
+  }
 
   // ④ 关键屏 DOM 节点。
   const rules = SCREEN_RULES[name] || [];

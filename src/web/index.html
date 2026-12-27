@@ -462,7 +462,9 @@ footer{flex:none;border-top:1px solid var(--border);background:var(--bg-1);paddi
    ============================================================================ */
 [hidden]{display:none!important}
 /* —— 顶栏入口（⌘K / 设置 / 主题 / 更新，§4.5 六组）—— */
-#paletteBtn{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+/* v0.13.1（用户反馈：顶部右侧「运行」「搜索」「设置」挤在一起）：#paletteBtn 是 .hdr-icon（30×30）却带“⌘K 搜索”文字 → 40px 内容溢出 30px 盒，贴着「运行」和「设置」。
+   文字版按钮必须自动宽度 + 左右内边距（.hdr-icon 的 height 30 / 居中仍沿用）。 */
+#paletteBtn{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;width:auto;padding:0 var(--sp-2)}
 #paletteBtn .kbd{font-family:var(--mono);font-size:var(--fs-micro);border:1px solid var(--border);background:var(--bg-1);border-radius:var(--r-chip);padding:0 5px;line-height:var(--lh-micro);color:var(--fg-2)}
 #themeBtn{min-width:30px}
 

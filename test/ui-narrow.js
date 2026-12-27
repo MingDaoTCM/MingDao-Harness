@@ -242,5 +242,21 @@ const m1100 = mediaBlocks(1100);
   ok('⑥ appDestView 四态：disabled / off / on / nokey + 回落原因 + 自定义接收方 + 附件限制提示');
 }
 
+// ===========================================================================
+// ⑦ v0.13.1（用户反馈）：顶部右侧「运行」「搜索」「设置」挤在一起
+//    #paletteBtn 复用了 .hdr-icon（width:30px）却带「⌘K 搜索」文字 → scrollWidth 41 > clientWidth 28，
+//    内容溢出 30px 盒，紧贴「运行」和「设置」。文字版按钮必须 width:auto + 左右 padding。
+//    渲染层的硬证据在 ui-visual-check 的 header-controls-spacing 断言（真实 Electron 量 scrollWidth）。
+// ===========================================================================
+{
+  assert.ok(/#paletteBtn\{[^}]*width:auto/.test(html), '顶部「⌘K 搜索」按钮必须 width:auto（不能沿用 .hdr-icon 的 30px 盒把「运行」「设置」挤在一起）');
+  assert.ok(/#paletteBtn\{[^}]*padding:0 var\(--sp-2\)/.test(html), '顶部「⌘K 搜索」按钮必须有左右内边距（文字不贴边）');
+  // 图标按钮仍保持 30×30（别为了修搜索键把设置/主题/更新也改宽）
+  assert.ok(/\.hdr-icon\{width:30px;height:30px/.test(html), '图标按钮 .hdr-icon 仍为 30×30（设置/主题/更新不变）');
+  // ≤860 仍隐藏「搜索」文字（只留 ⌘K）——窄屏不因 auto 宽度变宽
+  assert.ok(/#paletteBtn \.palette-label\{display:none\}/.test(html), '≤860 仍要隐藏 .palette-label（只留 ⌘K，不撑宽顶栏）');
+  ok('⑦ 顶部右侧不再挤压：⌘K 搜索 width:auto + padding；图标按钮仍 30×30；≤860 隐藏文字');
+}
+
 console.log(`✅ test/ui-narrow.js：${passed} 组通过（<560 两行 composer/顶栏 ⋯、运行入口+drawer、900–1180 左栏覆盖、44px/theme-color/reduced-motion、数据去向四态）`);
 process.exit(0);

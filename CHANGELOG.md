@@ -26,8 +26,12 @@
 >   弹「此构建不支持自动更新」（版本/官网/日志），不再抛 raw ENOENT。deb 分支不受影响。
 > - **视觉门禁 flake 重试**：`scripts/ui-visual-check.mjs` 对**单个组合 UI 启动类失败**（`ui-shot` exit 5 / exit 1 / `UnknownVizError`）自动重试 1 次；
 >   断言失败、exit 2/3/4、超时不重试；`--no-retry` 可关；report 带 `retries`/`attempts`。测试 11→15。
-> - 测试：`test/desktop-update-guard.js` 9 项（新）；`test/deb-update.js` 24 项；`batch107` 按新规则重写（9 条）；新 `batch122-desktop-hotfix` 19 条（A 6 + B 13）。
-> - 门禁：run-all **100 套**（99 + desktop-update-guard）；变异 **1287 条**（1267 + batch107 +1 + batch122 19）。
+> - **顶部右侧控件挤压（用户反馈）**：`#paletteBtn`（⌘K 搜索）复用 `.hdr-icon` 的 30×30 盒却带 41px 文字 → 溢出贴到「运行」「设置」；
+>   改 `#paletteBtn{width:auto;padding:0 var(--sp-2)}`（图标按钮仍 30×30；≤860 仍隐藏「搜索」文字）；视觉门禁新增 `header-controls-spacing`
+>   断言（真实 Electron 量 scrollWidth/clientWidth 与相邻重叠）。
+> - 测试：`test/desktop-update-guard.js` 9 项（新）；`test/deb-update.js` 24 项；`batch107` 按新规则重写（9 条）；新 `batch122-desktop-hotfix` 19 条（A 6 + B 13）；
+>   `ui-narrow` 7 组；`ui-visual-check` 16 项；`batch119` 28→29。
+> - 门禁：run-all **100 套**（99 + desktop-update-guard）；变异 **1288 条**（1267 + batch107 +1 + batch122 19 + batch119 +1）。
 > - 未验证：UOS 20 真机（待用户）；`--dir` 守卫在正式安装包路径未重测；visual CI 重试待下次实跑。
 
 ## v0.13.0（2026-12-26）— 审计驱动的 UI/UX 收口 + Electron 45 升级 + 剩余 P1（可访问性 / 窄屏 / 应用模式可视化 / 成本 / 安全中危）

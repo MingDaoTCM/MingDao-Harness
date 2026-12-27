@@ -243,6 +243,14 @@ const CASES = [
     expect: ["renderRunPanel 必须刷新费用明细"],
     run: APPUI,
   },
+  {
+    name: "㉙ 顶部「⌘K 搜索」按钮退回 30px 宽（.hdr-icon 固定宽 → 与「运行」「设置」挤在一起）",
+    file: "src/web/index.html",
+    from: "#paletteBtn{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;width:auto;padding:0 var(--sp-2)}",
+    to: "#paletteBtn{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}",
+    expect: ["顶部「⌘K 搜索」按钮必须 width:auto"],
+    run: NARROW,
+  },
 ];
 
 for (const c of CASES) {

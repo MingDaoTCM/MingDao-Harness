@@ -44,11 +44,19 @@
   report 带 `retries` / `attempts`，日志「↻ 重试 1/1（原因…）」；两次仍红照常 fail。
 - `test/ui-visual-check.js` 11 → **15** 项；`docs/DEVELOPER.md §6.1` 记录。
 
+## 3b. 顶部右侧「运行」「搜索」「设置」挤在一起（用户反馈）
+
+- 根因：`#paletteBtn` 复用 `.hdr-icon`（30×30）却带「⌘K 搜索」文字 → `scrollWidth 41 > clientWidth 28`，内容溢出 30px 盒，
+  紧贴新加的「运行」按钮与「设置」图标（实测几何：palette 30px 盒内塞 41px 字）。
+- 修：`#paletteBtn{width:auto;padding:0 var(--sp-2)}`（`.hdr-icon` 的 30×30 留给设置/主题/更新，不变）；≤860 仍隐藏「搜索」文字。
+- 守卫：`ui-narrow` ⑦ 源码断言；**视觉门禁新断言 `header-controls-spacing`**（真实 Electron 量 `scrollWidth`/`clientWidth` 与相邻重叠）；
+  变异 `batch119` ㉙（退回 30px 宽 → 29/29 抓到）。
+
 ## 4. 门禁
 
 - `run-all` **100 套**（99 + `desktop-update-guard`）；
-- 变异 **1287 条**（1267 + `batch107` 8→9 + `batch122-desktop-hotfix` 19）；
-- `test/deb-update.js` 24 项；`test/desktop-update-guard.js` 9 项；typecheck / strict / preflight / doc-lint / smoke 全绿；
+- 变异 **1288 条**（1267 + `batch107` 8→9 + `batch122-desktop-hotfix` 19 + `batch119` 28→29）；
+- `test/deb-update.js` 24 项；`test/desktop-update-guard.js` 9 项；`ui-visual-check` 16 项；`ui-narrow` 7 组；typecheck / strict / preflight / doc-lint / smoke 全绿；
 - 发布流水实测数字见发布后记录（状态记录）。
 
 ## 5. 未验证 / 边界

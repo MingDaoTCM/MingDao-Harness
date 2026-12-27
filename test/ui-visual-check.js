@@ -62,6 +62,16 @@ function healthyScreen(combo, name) {
       combo.width === 1000
         ? { ok: true, visibleRunPanel: false, matched: ['#runStrip'] }
         : { ok: true, visibleRunPanel: combo.width === 1440, matched: ['#runPanel'] },
+    // v0.13.1：顶部右侧控件（移动端被收进 ⋯ → 空数组 → 不产生这条断言）
+    headerControls: mobile
+      ? []
+      : [
+          { id: 'runEntryBtn', left: 892, right: 946, width: 54, scrollWidth: 52, clientWidth: 52, overflow: 0 },
+          { id: 'paletteBtn', left: 950, right: 1022, width: 72, scrollWidth: 70, clientWidth: 70, overflow: 0 },
+          { id: 'cfgBtn', left: 1026, right: 1056, width: 30, scrollWidth: 28, clientWidth: 28, overflow: 0 },
+          { id: 'themeBtn', left: 1060, right: 1090, width: 30, scrollWidth: 28, clientWidth: 28, overflow: 0 },
+          { id: 'updateBtn', left: 1094, right: 1124, width: 30, scrollWidth: 28, clientWidth: 28, overflow: 0 },
+        ],
     activeElementId: '',
   };
 }
@@ -232,6 +242,35 @@ try {
     assert.match(chk.detail, /1440/, '失败详情要带 innerWidth');
     assert.match(chk.detail, /#wide/, '失败详情要带越界元素（便于定位）');
     ok('⑤ 横向溢出：innerWidth+1 容差内通过 / +2 失败 / 详情含 scrollWidth 与越界元素');
+  }
+
+  // ---------- ⑤b v0.13.1：顶部右侧控件挤压（#paletteBtn 30px 盒溢出「⌘K 搜索」）----------
+  {
+    const combo = comboOf('desktop-dark');
+    const probe = healthyProbe(combo);
+    let res = V.evaluateScreen(combo, 'home', screenIn(probe, 'home'), shotIn(probe, 'home'));
+    assert.ok(res.checks.some((/** @type {any} */ c) => c.id === 'header-controls-spacing' && c.ok), '健康数据：顶部控件不溢出/不重叠 → 通过');
+    const data = screenIn(probe, 'home').data;
+    // 复现 v0.13.0 真机：paletteBtn 宽 30，但内容 41 → 溢出
+    data.headerControls[1] = { id: 'paletteBtn', left: 992, right: 1022, width: 30, scrollWidth: 41, clientWidth: 28, overflow: 13 };
+    res = V.evaluateScreen(combo, 'home', screenIn(probe, 'home'), shotIn(probe, 'home'));
+    let chk = res.checks.find((/** @type {any} */ c) => c.id === 'header-controls-spacing');
+    assert.equal(chk.ok, false, 'paletteBtn scrollWidth 41 > clientWidth 28 必须红');
+    assert.match(chk.detail, /paletteBtn/, '详情必须点名溢出控件');
+    // 重叠（相邻控件 left < 前一个 right）：paletteBtn left 940 < runEntryBtn.right 946
+    const probe2 = healthyProbe(combo);
+    const d2 = screenIn(probe2, 'home').data;
+    d2.headerControls[1] = { id: 'paletteBtn', left: 940, right: 1000, width: 60, scrollWidth: 58, clientWidth: 58, overflow: 0 };
+    res = V.evaluateScreen(combo, 'home', screenIn(probe2, 'home'), shotIn(probe2, 'home'));
+    chk = res.checks.find((/** @type {any} */ c) => c.id === 'header-controls-spacing');
+    assert.equal(chk.ok, false, '相邻控件重叠必须红');
+    assert.match(chk.detail, /↔/, '重叠详情要给相邻对');
+    // 移动端：控件都收进 ⋯ → 不产生该断言
+    const mcombo = comboOf('mobile-dark');
+    const mprobe = healthyProbe(mcombo);
+    res = V.evaluateScreen(mcombo, 'home', screenIn(mprobe, 'home'), shotIn(mprobe, 'home'));
+    assert.ok(!res.checks.some((/** @type {any} */ c) => c.id === 'header-controls-spacing'), '移动端控件隐藏 → 不产生 header-controls-spacing 断言');
+    ok('⑤b 顶部控件挤压：paletteBtn 溢出 13px 必红 / 重叠必红 / 移动端不产生该断言 / 健康数据通过');
   }
 
   // ---------- ⑥ 390×844 输入区：宽度 240 边界 / 可输入 / 发送单行 ----------
