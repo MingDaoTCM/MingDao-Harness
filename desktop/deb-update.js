@@ -239,10 +239,18 @@ export function installPlan({
   // ① 探到系统安装器 → 一律以当前用户身份直接运行，**绝不套 pkexec**（v0.13.0 UOS 20 真机：
   //    pkexec 清 GUI 环境 → deepin-deb-installer 退出码 1；用户手动以普通用户运行同一安装器则成功）。
   //    无论系统是否 immutable 都优先它（v0.13.1 用户补充真机证据后定稿）。
+  //
+  // ⚠ v0.13.2（UOS 20 真机：v0.13.1 仍「系统 deb 安装器返回退出码 1」，而手动双击同一个 .deb 正常）：
+  //    v0.13.1 把 cmd 从 `pkexec` 改成 installer 后，**args 忘了从 `[installer, p]`（pkexec 的参数形态）
+  //    改成 `[p]`**。Node 的 spawn(cmd, args) 会组成 argv = [cmd, ...args] —— 于是安装器收到的 argv 是
+  //    `[installer, installer, deb]`：第一个「待安装文件」是安装器可执行文件自己（不是 .deb）→ 它校验失败、
+  //    退出码 1（还没写任何日志/没弹窗）。手动双击时文件管理器只传 `[installer, deb]` → 正常。
+  //    规则：**cmd 是安装器时 args 只能是 [deb]**；cmd 是 pkexec 时 args 才是 [installer, deb]。
+  //    （`fallbackHint` 是给人复制的命令行，仍是 `<installer> <deb>`，不受 argv 形态影响。）
   if (installer) {
     return {
       cmd: installer,
-      args: [installer, p],
+      args: [p],
       fallbackHint: installer + ' ' + p,
       manual: false,
       reason: '',

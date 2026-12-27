@@ -274,7 +274,11 @@ const FEED_OK = [
   });
   assert.equal(uos20.kind, 'system-installer', 'UOS 20（非不可变）探到系统安装器时必须走 system-installer');
   assert.equal(uos20.cmd, '/usr/bin/deepin-deb-installer', '系统安装器必须以当前用户直接运行（不套 pkexec）——pkexec 清 GUI 环境（UOS 20 退出码 1）');
-  assert.deepEqual(uos20.args, ['/usr/bin/deepin-deb-installer', '/tmp/x.deb'], '安装器参数必须是安装器绝对路径 + 包路径（不套 pkexec）');
+  // v0.13.2（UOS 20 真机：v0.13.1 仍退出码 1，手动双击同一个 .deb 正常）：
+  // Node `spawn(cmd, args)` 组成 argv = [cmd, ...args] → cmd 已是安装器时 args **只能是 [deb]**。
+  // v0.13.1 留了 pkexec 时代的 `[installer, p]` → argv=[installer, installer, deb]（把安装器自己当待安装文件）→ 退出码 1。
+  assert.deepEqual(uos20.args, ['/tmp/x.deb'], '安装器 as user：args 只能是 [deb]（Node spawn 的 argv=[cmd,...args]；再带 installer 自身 → UOS 20 退出码 1）');
+  assert.ok(!uos20.args.includes(uos20.cmd), 'args 不得包含安装器自身（cmd 已占 argv[0]）');
   assert.equal(uos20.fallbackHint, '/usr/bin/deepin-deb-installer /tmp/x.deb', 'system-installer 的 fallbackHint 必须是 <installer> <deb>（不带 pkexec）');
   assert.equal(uos20.manual, false, '有安装器就不该让用户手动');
 
@@ -285,9 +289,18 @@ const FEED_OK = [
   });
   assert.equal(ins.kind, 'system-installer', '不可变系统有安装器时必须走 system-installer');
   assert.equal(ins.cmd, '/usr/bin/deepin-deb-installer', '系统安装器必须以当前用户直接运行（不套 pkexec）');
-  assert.deepEqual(ins.args, ['/usr/bin/deepin-deb-installer', '/tmp/x.deb'], '安装器参数必须是绝对路径 + 包路径');
+  assert.deepEqual(ins.args, ['/tmp/x.deb'], '安装器 as user：args 只能是 [deb]（同 UOS 20）');
+  assert.ok(!ins.args.includes('/usr/bin/deepin-deb-installer'), 'args 不得包含安装器自身');
   assert.equal(ins.manual, false, '有安装器就不该让用户手动');
   assert.equal(ins.fallbackHint, '/usr/bin/deepin-deb-installer /tmp/x.deb', 'system-installer 的 fallbackHint 必须是 <installer> <deb>（不带 pkexec）');
+
+  // v0.13.2：argv 形态断言 —— Node spawn(cmd, args) 组成 argv = [cmd, ...args]；
+  // 安装器把 argv[1] 当待安装文件，所以 argv[1] 必须是 .deb（v0.13.1 的 argv[1] 是安装器自身 → 退出码 1）。
+  for (const plan of [uos20, ins]) {
+    const argv = [plan.cmd, ...plan.args];
+    assert.equal(argv.length, 2, 'argv 必须恰好是 [installer, deb] 两项');
+    assert.equal(argv[1], '/tmp/x.deb', 'argv[1] 必须是 .deb 路径（不是安装器自身）');
+  }
 
   // 不可变且没有安装器 → manual(immutable)，绝不 spawn 一个必然失败的 adapter
   const im = D.installPlan({

@@ -34,13 +34,15 @@ M.mutate({
   run: DEB,
 });
 
-// ② 系统安装器 args 丢掉 installer 自身（解析成「以 .deb 当程序」或空参数）
+// ② v0.13.2（UOS 20 真机：v0.13.1 仍退出码 1）：系统安装器 args 又带上 installer 自身
+//    Node spawn(cmd, args) → argv=[cmd,...args]；cmd 已是 installer 时 args 只能是 [p]。
+//    多带 installer → argv=[installer, installer, deb]，安装器把自身当待装文件 → 退出码 1。
 M.mutate({
-  name: '② 系统安装器 args 丢掉 installer 自身（[installer, p] → [p]）',
+  name: '② 系统安装器 args 又带上 installer 自身（[p] → [installer, p]，argv=[installer,installer,deb] → UOS 20 退出码 1）',
   file: 'desktop/deb-update.js',
-  from: "      args: [installer, p],",
-  to: "      args: [p],",
-  expect: ['安装器参数必须是安装器绝对路径 + 包路径（不套 pkexec）'],
+  from: "      args: [p],",
+  to: "      args: [installer, p],",
+  expect: ['安装器 as user：args 只能是 [deb]'],
   run: DEB,
 });
 

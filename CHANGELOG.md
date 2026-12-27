@@ -11,6 +11,20 @@
 > tarball 与 tag 树的 sha256，已写入 RELEASE-CHECKLIST），并在下一个版本重新发布修正后的包。
 > 桌面版 / GitHub Release / feed / 镜像的 0.9.0 **没有**此问题。**已在 v0.9.1 修正 npm 包。**
 
+## v0.13.2（2026-12-27）— 真机 UOS 20 安装器 argv 修复（v0.13.1 的 args 仍是 pkexec 形态）
+
+> patch。v0.13.1 的 UOS 20 修复没生效：用户真机仍「系统 deb 安装器返回退出码 1」；
+> **同一个 .deb 双击则正常**；macOS / Windows 更新正常。
+>
+> - **根因（argv 形态）**：v0.13.1 把 `cmd` 从 `pkexec` 改成 `deepin-deb-installer`，却把 `args` 留成 pkexec 时代的
+>   `[installer, deb]`。Node 的 `spawn(cmd, args)` 组成 `argv = [cmd, ...args]` → 安装器收到
+>   `[installer, installer, deb]`：它把 argv[1]（安装器可执行文件自己）当待安装文件 → 校验失败、退出码 1（无日志/无窗口）。
+>   手动双击时文件管理器传的是 `[installer, deb]` → 正常。**cmd 是安装器时 args 只能是 `[deb]`；cmd 是 pkexec 时 args 才是 `[installer, deb]`。**
+> - **修**：`desktop/deb-update.js` installer 分支 `args: [p]`（`fallbackHint` 仍是 `<installer> <deb>`，不变）；注释写明 Node spawn argv 语义。
+> - **守卫**：`test/deb-update.js` ⑪f 改断言 `args === ['/tmp/x.deb']` + **argv 形态断言**（`argv=[cmd,...args]` 恰好 `[installer, deb]`、argv[1] 是 .deb）；
+>   `batch107` ③ 重新锚定（cmd 改回 pkexec + pkexec 形态 args）；`batch122` ② **反向**（`[p]` → `[installer, p]` 的回归变异，19/19 抓到）。
+> - 未验证：UOS 20 真机（待用户）；其余同 v0.13.1。
+
 ## v0.13.1（2026-12-27）— 桌面热修：UOS 20 安装器 as user（不套 pkexec）+ 开发构建更新守卫 + 视觉 flake 重试
 
 > patch。修 v0.13.0 真机反馈的两处失败（UOS 20 应用内 deb 更新 exit 1；macOS 本机 `--dir` 构建更新 ENOENT）。

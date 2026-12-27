@@ -42,7 +42,7 @@ M.mutate({
 M.mutate({
   name: '③ 系统安装器又被套回 pkexec（cmd=pkexec，恢复 UOS 20 退出码 1 的缺陷）',
   file: 'desktop/deb-update.js',
-  from: "      cmd: installer,\n      args: [installer, p],",
+  from: "      cmd: installer,\n      args: [p],",
   to: "      cmd: pk || 'pkexec',\n      args: [installer, p],",
   expect: ['系统安装器必须以当前用户直接运行（不套 pkexec）'],
   run: DEB,
