@@ -1,6 +1,6 @@
 # MingDao Harness v0.13.2 发布说明
 
-> 状态：**待发布**（tag `v0.13.2`）
+> 状态：**已发布**（tag `v0.13.2`）
 > 主题：**UOS 20 更新修复 + v0.13.0 计划剩余项全部收口**（U4 长流/长会话 · H-07 · M-08 · U6 · M-11..14 · M-05 · M-15 · M-17 · M-01 · 真实契约）
 > 性质：**patch**（内容为 v0.13.0 计划里剩下的 P1/P2）
 > 依据：`docs/PLAN-v0.13.0.md`、`docs/AUDIT-v0.12.5-TRIAGE.md`、用户真机反馈
@@ -85,3 +85,7 @@
 
 - 桌面：应用内「检查更新」→ 0.13.2（UOS 20 这次安装器 argv 与双击一致）；
 - CLI：`npm i -g mingdao-harness@0.13.2`；`install.sh` 默认钉 `v0.13.2`。
+
+## 状态记录
+
+- 2026-12-27T11:54:08.339Z | 状态：已发布 | commit：7ecd1031986f513964277388c5c9dc4f0ea83ce3 | runner：local/darwin/node24 | by：agent-60 | note：v0.13.2 版本 bump 提交；tag v0.13.2 随此树打
