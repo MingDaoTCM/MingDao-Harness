@@ -80,7 +80,8 @@ M.mutate({
 M.mutate({
   name: '⑦ 配置关的拒绝原因被清空（error 帧无可理解原因）',
   file: 'src/web/app-mode.js',
-  from: "    reason = '应用模式未开启：配置总开关 appApi.enabled 未设为 true（硬总开关）。请在 config.json 里把 appApi.enabled 设为 true 后重试，或关闭本轮「应用模式」开关；本轮未调用应用接口，也没有回退到 Agent。';",
+  // v0.13.2：appApi 设置面板开关改了文案（指向「设置 → 应用模式」）；锚点跟随新文案，语义不变。
+  from: "    reason = '应用模式未开启：配置总开关 appApi.enabled 未开启（硬总开关）。可在 设置 → 应用模式 中开启（保存后立即生效，无需重启）；或关闭本轮「应用模式」开关；本轮未调用应用接口，也没有回退到 Agent。';",
   to: "    reason = '';",
   expect: ['拒绝原因必须点名总开关'],
   run: GATE,

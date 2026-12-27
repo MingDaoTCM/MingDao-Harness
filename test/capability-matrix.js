@@ -191,7 +191,13 @@ try {
     assert.ok(appSrc.includes("from './capability-matrix.js'"), 'app.js 必须 import 能力矩阵模块（单一真源）');
     assert.ok(/function renderCapabilityMatrix\(\)/.test(appSrc), 'app.js 必须有 renderCapabilityMatrix()');
     assert.ok(/renderCapabilityMatrix\(\);/.test(appSrc), 'init 必须调用 renderCapabilityMatrix()（页面打开即有表格）');
-    assert.ok(appSrc.includes('cfg-searchable cap-row') && appSrc.includes('rowSearchText(row)'),
+    // v0.13.2 U6：新增的四态验证矩阵行同样带 `cfg-searchable cap-row`，整文件 includes 会被它
+    // 误满足（批104 ⑩ 因此逃逸）。这里切出 9 行可用性矩阵的渲染函数本体，单独钉住行类。
+    const capRenderSrc = appSrc.slice(
+      appSrc.indexOf('function renderCapabilityMatrix()'),
+      appSrc.indexOf('function renderCapabilityVerification()'),
+    );
+    assert.ok(capRenderSrc.includes("tr.className = 'cfg-searchable cap-row';") && capRenderSrc.includes('rowSearchText(row)'),
       '矩阵行必须带 .cfg-searchable + data-kw（复用既有设置搜索过滤）');
     assert.ok(appSrc.includes('platformLimits(currentPlatform())') && appSrc.includes('platformLimitSearchText(currentPlatform())'),
       '平台限制行必须由 platformLimits(currentPlatform()) 渲染（不是写死文案）');

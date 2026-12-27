@@ -56,11 +56,13 @@ M.mutate({
 M.mutate({
   name: '④ Web 不注入 latest_reminder',
   file: RUN,
+  // v0.13.2（M-08）：首轮 user 正文改为 appUser.text（appModeUserText：附件拼入 / 图片拒绝），
+  // 锚点跟随新源码——语义不变：去掉 withLatestReminder 注入。
   from: `    const appMessages = withLatestReminder(
-      buildAppMessages(session.messages, userMessage, { maxTurns: 8 }),
+      buildAppMessages(session.messages, appUser.text, { maxTurns: 8 }),
       reminder,
     );`,
-  to: '    const appMessages = buildAppMessages(session.messages, userMessage, { maxTurns: 8 }); // 变异：不注入 latest_reminder',
+  to: '    const appMessages = buildAppMessages(session.messages, appUser.text, { maxTurns: 8 }); // 变异：不注入 latest_reminder',
   expect: ['latest_reminder + user'],
   run: ROUNDTRIP,
 });

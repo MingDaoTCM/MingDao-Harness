@@ -69,9 +69,10 @@ M.mutate({
 M.mutate({
   name: '⑤ installPlan 的 pkexec 改成 sh -c（提权被绕过）',
   file: DEB,
-  // v0.12.2：installPlan 改为多行返回（绝对路径 / reason），锚点跟随新源码——语义不变：仍钉"必须走 pkexec"。
-  from: "    cmd: pk || 'pkexec',\n    args: [dpkgArg, '-i', p],",
-  to: "    cmd: 'sh',\n    args: ['-c', dpkgArg + ' -i ' + p], // 变异：pkexec 改 sh -c（提权被绕过）",
+  // v0.13.2（M-05(b)）：pkexec 分支改为 `pkexec /bin/sh -c <root 侧复验脚本> <deb> <sha> <dpkg>`，
+  // 锚点跟随新源码——语义不变：把提权入口 cmd 换成本地 sh，绕开 polkit 的密码确认。
+  from: "    cmd: pk || 'pkexec',\n    args: ['/bin/sh', '-c', PRIVILEGED_VERIFY_INSTALL_SCRIPT, 'sh', p, shaHex || '', dpkgArg],",
+  to: "    cmd: 'sh',\n    args: ['-c', PRIVILEGED_VERIFY_INSTALL_SCRIPT, 'sh', p, shaHex || '', dpkgArg], // 变异：pkexec 改 sh -c（提权被绕过）",
   expect: ['必须走 pkexec'],
   run: SUITE,
 });

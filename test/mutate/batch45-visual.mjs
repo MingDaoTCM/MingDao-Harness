@@ -217,8 +217,10 @@ M.mutate({
 M.mutate({
   name: '⑮ 流式恢复整段 innerHTML 重建（审计 M-1 回归）',
   file: 'src/web/app.js',
-  from: "  const update=()=>{ if(pending) return; pending=true; requestAnimationFrame(()=>{ pending=false; const seg=msg._activeContent; if(!seg) return; content=seg; seg.innerHTML=renderMarkdown(seg._segRaw||''); scroll(); }); };",
-  to: "  const update=()=>{ if(pending) return; pending=true; requestAnimationFrame(()=>{ pending=false; const seg=msg._activeContent; if(!seg) return; content=seg; seg.innerHTML=renderMarkdown(raw); scroll(); }); };",
+  // v0.13.2 U4-3：流式渲染改为 rAF + 80ms 节流，重画落在 paintActive()（只重渲染活跃分段）；
+  // 锚点跟随新源码——语义不变：把活跃分段的重渲染参数换回整段 raw（O(n²) 回归）。
+  from: "    content=seg; seg.innerHTML=renderMarkdown(seg._segRaw||''); scroll();",
+  to: "    content=seg; seg.innerHTML=renderMarkdown(raw); scroll(); // 变异：整段 raw 重建",
   expect: ['流式不得再整段 innerHTML 重建'],
   run: SEC165,
 });
