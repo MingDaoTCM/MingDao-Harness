@@ -45,8 +45,69 @@ function sessionMeta(file, name, stat = null) {
   return { messageCount: sessionMessageCount(file, stat), title: name.replace(/\.jsonl$/, '') };
 }
 
-/** 进程内消息计数缓存：key=file → {mtimeMs, size, messageCount}（照 cachestats.js 的 mtime+size 范式）。 */
+/**
+ * 进程内消息计数缓存：key=file → {mtimeMs, size, messageCount}（照 cachestats.js 的 mtime+size 范式）。
+ *
+ * v0.13.0（报告1 MDH-L-007）：模块级 Map 必须有界。长期运行且会话被外部删除/批量变化时，
+ * 旧键只增不减（常规 UI 删除虽有 delete，但外部删文件/重建不会走这些路径）。现在：
+ *   ① LRU 上限 500 条（命中/写入都把键移到队尾，超限按插入顺序淘汰最旧）；
+ *   ② stat/读取失败（文件已被外部删除/不可读）时立即删掉该键，绝不把旧计数留在表里；
+ *   ③ `/api/sessions` 列表按当前目录真实文件集合 reconcile（外部删除不残留）。
+ */
+export const MESSAGE_COUNT_CACHE_LIMIT = 500;
 const messageCountCache = new Map();
+
+/**
+ * 把键移到队尾并写入（最近使用）；超上限时淘汰队首最旧键。
+ * @param {string} key @param {{mtimeMs:number, size:number, messageCount:number}} entry
+ */
+function rememberMessageCount(key, entry) {
+  messageCountCache.delete(key); // 先删再 set：Map 的插入顺序即 LRU 顺序
+  messageCountCache.set(key, entry);
+  while (messageCountCache.size > MESSAGE_COUNT_CACHE_LIMIT) {
+    const oldest = messageCountCache.keys().next().value;
+    if (oldest === undefined) break;
+    messageCountCache.delete(oldest);
+  }
+}
+
+/** 测试/诊断：当前缓存键（按 LRU 顺序，最旧在前）。 @returns {string[]} */
+export function messageCountCacheKeys() {
+  return [...messageCountCache.keys()];
+}
+
+/** 测试/诊断：清空消息计数缓存。 */
+export function clearMessageCountCache() {
+  messageCountCache.clear();
+}
+
+/**
+ * 按当前 `<home>/sessions` 的真实文件集合清理缓存（v0.13.0 MDH-L-007）。
+ * 只处理这个 home 的键——同进程多个 home 互不误删。readdir 失败时不动缓存
+ * （宁可下次重读，也不因一次瞬时权限问题把整个缓存清空）。
+ * @param {string} home
+ * @returns {number} 被清理的键数
+ */
+export function reconcileMessageCountCache(home) {
+  const dir = path.resolve(home, 'sessions');
+  /** @type {string[]} */
+  let names;
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return 0;
+  }
+  const live = new Set(names.map((n) => path.join(dir, n)));
+  let removed = 0;
+  for (const key of [...messageCountCache.keys()]) {
+    if (path.dirname(key) !== dir) continue;
+    if (!live.has(key)) {
+      messageCountCache.delete(key);
+      removed += 1;
+    }
+  }
+  return removed;
+}
 
 /**
  * 读会话文件的消息计数。mtime+size 双键缓存：命中时不读文件；未命中才读全文件数行。
@@ -56,14 +117,18 @@ const messageCountCache = new Map();
  * @returns {number}
  */
 export function sessionMessageCount(file, stat = null) {
+  const key = path.resolve(String(file));
   try {
     const st = stat && Number.isFinite(Number(stat.mtimeMs)) && Number.isFinite(Number(stat.size))
       ? stat
       : fs.statSync(file);
     const mtimeMs = Number(st.mtimeMs);
     const size = Number(st.size);
-    const hit = messageCountCache.get(file);
-    if (hit && hit.mtimeMs === mtimeMs && hit.size === size) return hit.messageCount;
+    const hit = messageCountCache.get(key);
+    if (hit && hit.mtimeMs === mtimeMs && hit.size === size) {
+      rememberMessageCount(key, hit); // 命中即刷新 LRU 队尾
+      return hit.messageCount;
+    }
     let messageCount = 0;
     const raw = fs.readFileSync(file, 'utf8');
     for (const line of raw.split('\n')) {
@@ -75,10 +140,12 @@ export function sessionMessageCount(file, stat = null) {
         // 单行损坏只跳过该行：旧会话/半截写入都不能把整个列表打挂。
       }
     }
-    messageCountCache.set(file, { mtimeMs, size, messageCount });
+    rememberMessageCount(key, { mtimeMs, size, messageCount });
     return messageCount;
   } catch {
     // 文件在 readdir 之后被删除/无权限：计数按 0，元数据仍可返回。
+    // 同时清掉旧键：外部删除后再以相同 mtime+size 重建时，绝不能用旧计数命中。
+    messageCountCache.delete(key);
     return 0;
   }
 }
@@ -480,6 +547,9 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
 
   if (method === 'GET' && p === '/api/sessions') {
     const q = url.searchParams.get('q');
+    // v0.13.0（MDH-L-007）：按当前 sessions 目录真实文件集合清理消息计数缓存——
+    // 外部删除/批量改名不留下的旧键（LRU 上限之外的又一道治理）。
+    reconcileMessageCountCache(home);
     // v0.6.22（§3.84）：每项**只增** updatedAt / messageCount / title 三个字段；
     // file / mtime / label 的既有语义与顺序不变（前端 crumb、命令面板、同步等仍按旧字段消费）。
     const decorate = (/** @type {any} */ s, /** @type {string} */ label) => {

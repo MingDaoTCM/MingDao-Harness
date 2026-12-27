@@ -86,6 +86,92 @@ async function startLockHolder(/** @type {string} */ lockPath, /** @type {number
   return child;
 }
 
+// ---------------------------------------------------------------------------
+// v0.13.0 MDH-L-005：事件循环冻结判定从「固定 100ms 心跳 ≥15 次」改为
+// 「多次采样 + 最大间隔 + 分布 + 宽松次数下限」，并对一次失败做等长重采。
+//
+// 旧判据贴边：实测首跑 14 次、复跑最低恰 15 次（2.4s 等待 / 100ms 间隔 ≈ 24 次预期）。
+// 要守的不变量是「异步等待期间事件循环没有被同步调用整段冻住」——真冻结时心跳 ≈0 次、
+// 最大间隔 ≈ 整个等待时长；机器调度抖动只会让个别间隔变长，不会制造 1s 以上的静默。
+// 判据：
+//   · 最大心跳间隔 maxGap ≤ 900ms（远小于 1500ms 的最小等待前提；整段冻结 ≈ 1500–2400ms）；
+//   · p95 间隔 ≤ 500ms（分布判据：偶发一两个长间隔可以，大多数采样必须正常）；
+//   · 次数宽松兜底：ticks ≥ max(5, 预期次数的 20%)——不再贴边；
+//   · 失败时换一把新锁再采一次（最多 2 次），两次都不过才判红。
+// 机器/负载/采样分布每次都打印，便于事后归因（记录，不参与判定）。
+// ---------------------------------------------------------------------------
+const HEARTBEAT_INTERVAL_MS = 100;
+const HEARTBEAT_MAX_GAP_MS = 900;
+const HEARTBEAT_P95_GAP_MS = 500;
+const HEARTBEAT_MIN_TICKS = 5;
+const HEARTBEAT_RETRY_ATTEMPTS = 2;
+
+/**
+ * 汇总一次心跳采样：间隔分布 + 是否健康。
+ * @param {number} startedAt @param {number} stoppedAt @param {number[]} samples
+ */
+function summarizeHeartbeat(startedAt, stoppedAt, samples) {
+  const stamps = [startedAt, ...samples, stoppedAt];
+  /** @type {number[]} */
+  const gaps = [];
+  for (let i = 1; i < stamps.length; i += 1) gaps.push(Math.max(0, stamps[i] - stamps[i - 1]));
+  const sorted = [...gaps].sort((a, b) => a - b);
+  const at = (/** @type {number} */ q) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))] : 0);
+  const elapsed = Math.max(0, stoppedAt - startedAt);
+  const expected = Math.max(1, Math.floor(elapsed / HEARTBEAT_INTERVAL_MS));
+  const minTicks = Math.max(HEARTBEAT_MIN_TICKS, Math.ceil(expected * 0.2));
+  const maxGap = gaps.length ? Math.max(...gaps) : elapsed;
+  const p95Gap = at(0.95);
+  const medianGap = at(0.5);
+  const healthy = samples.length >= minTicks && maxGap <= HEARTBEAT_MAX_GAP_MS && p95Gap <= HEARTBEAT_P95_GAP_MS;
+  return { ticks: samples.length, expected, minTicks, maxGap, p95Gap, medianGap, elapsed, healthy };
+}
+
+/**
+ * 发起一次「持锁等待 + 心跳采样」；不健康/抛错时换一把新锁重采（最多 attempts 次）。
+ * @param {string} lockPath
+ * @param {() => Promise<any>} run 需要真实等待持锁者的异步调用
+ * @param {{holdMs?: number, attempts?: number}} [opts]
+ */
+async function measureEventLoopDuringLock(lockPath, run, opts = {}) {
+  const holdMs = opts.holdMs ?? 2400;
+  const attempts = opts.attempts ?? HEARTBEAT_RETRY_ATTEMPTS;
+  /** @type {any} */
+  let last = null;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    const holder = await startLockHolder(lockPath, holdMs);
+    const startedAt = Date.now();
+    /** @type {number[]} */
+    const samples = [];
+    const timer = setInterval(() => samples.push(Date.now()), HEARTBEAT_INTERVAL_MS);
+    let value;
+    /** @type {any} */
+    let thrown = null;
+    try {
+      value = await run();
+    } catch (err) {
+      thrown = err;
+    } finally {
+      clearInterval(timer);
+    }
+    const stoppedAt = Date.now();
+    const stats = summarizeHeartbeat(startedAt, stoppedAt, samples);
+    try {
+      holder.kill('SIGKILL');
+    } catch {}
+    last = { value, error: thrown, waited: stoppedAt - startedAt, stats, attempt };
+    if (!thrown && stats.healthy) return last;
+    if (attempt < attempts) {
+      // 重采前清掉上一把锁的残留（holder 已 kill；这个临时目录归本测试所有）。
+      await sleep(100);
+      try {
+        fs.rmSync(lockPath, { force: true });
+      } catch {}
+    }
+  }
+  return last;
+}
+
 /**
  * E1：withSessionLock 是 server.js 内部的闭包函数（未导出），直接驱动 HTTP 并发需要模型桩。
  * 这里按「JS 花括号配平」从源码抽出 `sessionLocks + withSessionLock` 求值——测的是**真实现**，
@@ -284,25 +370,35 @@ function overlaps(/** @type {[string, number, number][]} */ spans) {
   const { sessions } = seedSessions(home, ['a.jsonl']);
   const lockPath = path.join(home, 'sessions-index', `${SI.shardOf('a.jsonl')}.json.lock`);
   fs.mkdirSync(path.join(home, 'sessions-index'), { recursive: true });
-  const holder = await startLockHolder(lockPath, 2400);
+  // v0.13.0（MDH-L-005）：判定不依赖机器型号/负载，但每次记录，便于事后归因（CI 日志可见）。
+  console.log(
+    `  ℹ E3 机器/负载：${process.platform}/${process.arch} ${os.release()} · Node ${process.version} · CPU ${os.cpus().length} · loadavg ${os
+      .loadavg()
+      .map((n) => n.toFixed(2))
+      .join('/')}`
+  );
+  /** 心跳判据失败时的可读说明。 @param {any} m */
+  const heartbeatDetail = (m) =>
+    `心跳 ${m.stats.ticks}/${m.stats.expected}（下限 ${m.stats.minTicks}），maxGap=${m.stats.maxGap}ms（阈值 ≤${HEARTBEAT_MAX_GAP_MS}），` +
+    `p95=${m.stats.p95Gap}ms（阈值 ≤${HEARTBEAT_P95_GAP_MS}），中位=${m.stats.medianGap}ms，第 ${m.attempt} 次采样`;
 
-  // 1. 异步版在锁争用下**不冻结**事件循环：100ms 心跳至少 15 次 / 2s
-  let ticks = 0;
-  const timer = setInterval(() => {
-    ticks += 1;
-  }, 100);
-  const t0 = Date.now();
-  let idx;
-  try {
-    idx = await SI.syncSessionIndexAsync(home, sessions);
-  } finally {
-    clearInterval(timer);
-  }
-  const waited = Date.now() - t0;
-  assert.ok(waited >= 1500, `E3：前提是异步版真的等过持锁者（实际 ${waited}ms）`);
-  assert.ok(ticks >= 15, `E3：异步版等待期间不得冻结事件循环（2s 内心跳应 ≥15，实际 ${ticks}）`);
+  // 判据自检（防「放宽阈值变成永远放行」）：真冻结必须判不健康；只有次数抖动（旧阈值 15 会红）
+  // 但间隔健康的分布必须放行。合成样本，不依赖机器调度。
+  const frozenSample = summarizeHeartbeat(1000, 3400, [1500]); // 只 1 次心跳，随后 1.9s 静默
+  assert.equal(frozenSample.healthy, false, 'E3：整段冻结（心跳 1 次、maxGap≈等待）必须判不健康');
+  const jitterySamples = Array.from({ length: 14 }, (_, i) => 1100 + i * 150); // 14 次 < 旧阈值 15，间隔 ~150ms
+  const jitterySample = summarizeHeartbeat(1000, 3400, jitterySamples);
+  assert.equal(jitterySample.healthy, true, 'E3：仅调度抖动（14 次心跳、间隔健康）必须放行（旧 15 次阈值会误杀）');
+  ok('E3：心跳判据自检——真冻结 / 长静默必红，仅次数抖动（14 次、间隔健康）不误杀');
+
+  // 1. 异步版在锁争用下**不冻结**事件循环：多采样心跳 + 最大间隔 + 分布 + 宽松下限。
+  const m1 = await measureEventLoopDuringLock(lockPath, () => SI.syncSessionIndexAsync(home, sessions));
+  if (m1.error) throw m1.error;
+  const idx = m1.value;
+  assert.ok(m1.waited >= 1500, `E3：前提是异步版真的等过持锁者（实际 ${m1.waited}ms）`);
+  assert.ok(m1.stats.healthy, `E3：异步版等待期间不得冻结事件循环（${heartbeatDetail(m1)}）`);
   assert.ok(idx.files['a.jsonl']?.terms, 'E3：异步版的检索结果必须与同步版一致');
-  ok(`E3：syncSessionIndexAsync 争用等待 ${waited}ms，期间心跳 ${ticks} 次 → 事件循环未冻结`);
+  ok(`E3：syncSessionIndexAsync 争用等待 ${m1.waited}ms，${heartbeatDetail(m1)} → 事件循环未冻结`);
 
   // 2. 同步版保留给 CLI（不回归）：无争用时同步返回、结果一致
   const syncIdx = SI.syncSessionIndex(home, sessions);
@@ -311,45 +407,28 @@ function overlaps(/** @type {[string, number, number][]} */ spans) {
   ok('E3：同步版仍可用于 CLI（返回对象、结果一致）');
 
   // 3. /api/memory 去重的异步版：持锁期间心跳照常
-  fs.writeFileSync(MEM.memoryFile(), '- [2026-01-01] 重复\n- [2026-01-02] 重复\n- [2026-01-03] 唯一\n');
   const memLock = MEM.memoryFile() + '.lock';
-  const memHolder = await startLockHolder(memLock, 2400);
-  let ticks2 = 0;
-  const timer2 = setInterval(() => {
-    ticks2 += 1;
-  }, 100);
-  const t1 = Date.now();
-  let removed;
-  try {
-    removed = await MEM.dedupeMemoryAsync();
-  } finally {
-    clearInterval(timer2);
-  }
-  const waited2 = Date.now() - t1;
-  assert.ok(waited2 >= 1500, `E3：前提是去重异步版真的等过持锁者（实际 ${waited2}ms）`);
-  assert.ok(ticks2 >= 15, `E3：去重等待期间不得冻结事件循环（2s 内心跳应 ≥15，实际 ${ticks2}）`);
+  const m2 = await measureEventLoopDuringLock(memLock, async () => {
+    // 每次采样前重置记忆内容：若第 1 次因心跳贴边被重采，去重仍应移除 1 条（而非已被去重后的 0 条）。
+    fs.writeFileSync(MEM.memoryFile(), '- [2026-01-01] 重复\n- [2026-01-02] 重复\n- [2026-01-03] 唯一\n');
+    return MEM.dedupeMemoryAsync();
+  });
+  if (m2.error) throw m2.error;
+  const removed = m2.value;
+  assert.ok(m2.waited >= 1500, `E3：前提是去重异步版真的等过持锁者（实际 ${m2.waited}ms）`);
+  assert.ok(m2.stats.healthy, `E3：去重等待期间不得冻结事件循环（${heartbeatDetail(m2)}）`);
   assert.equal(removed, 1, `E3：去重应移除 1 条重复，实际 ${removed}`);
-  ok(`E3：dedupeMemoryAsync 争用等待 ${waited2}ms，期间心跳 ${ticks2} 次 → 事件循环未冻结`);
+  ok(`E3：dedupeMemoryAsync 争用等待 ${m2.waited}ms，${heartbeatDetail(m2)} → 事件循环未冻结`);
 
   // 4. /api/memory 整体覆写的异步版：持锁期间心跳照常、写后内容正确
   fs.writeFileSync(MEM.memoryFile(), '- [2026-01-01] 旧内容\n');
   const writeLock = MEM.memoryFile() + '.lock';
-  const writeHolder = await startLockHolder(writeLock, 2400);
-  let ticks3 = 0;
-  const timer3 = setInterval(() => {
-    ticks3 += 1;
-  }, 100);
-  const t2 = Date.now();
-  try {
-    await MEM.writeMemoryAsync('- [2026-02-02] 新内容\n');
-  } finally {
-    clearInterval(timer3);
-  }
-  const waited3 = Date.now() - t2;
-  assert.ok(waited3 >= 1500, `E3：前提是覆写异步版真的等过持锁者（实际 ${waited3}ms）`);
-  assert.ok(ticks3 >= 15, `E3：覆写等待期间不得冻结事件循环（2s 内心跳应 ≥15，实际 ${ticks3}）`);
+  const m3 = await measureEventLoopDuringLock(writeLock, () => MEM.writeMemoryAsync('- [2026-02-02] 新内容\n'));
+  if (m3.error) throw m3.error;
+  assert.ok(m3.waited >= 1500, `E3：前提是覆写异步版真的等过持锁者（实际 ${m3.waited}ms）`);
+  assert.ok(m3.stats.healthy, `E3：覆写等待期间不得冻结事件循环（${heartbeatDetail(m3)}）`);
   assert.equal(MEM.loadMemory(), '- [2026-02-02] 新内容\n', 'E3：异步覆写后的内容必须正确');
-  ok(`E3：writeMemoryAsync 争用等待 ${waited3}ms，期间心跳 ${ticks3} 次 → 事件循环未冻结`);
+  ok(`E3：writeMemoryAsync 争用等待 ${m3.waited}ms，${heartbeatDetail(m3)} → 事件循环未冻结`);
 
   // 5. 结构守卫：WebUI 请求路径不得退回同步入口（行为上难直接触发，静态绊线在此）
   const miscSrc = fs.readFileSync(path.join(srcDir, 'web', 'routes', 'domains', 'misc.js'), 'utf8');
@@ -364,9 +443,7 @@ function overlaps(/** @type {[string, number, number][]} */ spans) {
   assert.ok(/await\s+appendMemoryAsync\s*\(/.test(memorySrc), 'E3：会话收尾必须 await appendMemoryAsync（请求路径禁止同步锁）');
   ok('E3：WebUI 请求路径均走异步入口（检索/记忆去重/覆写/会话收尾；结构守卫，变异即红）');
 
-  holder.kill('SIGKILL');
-  memHolder.kill('SIGKILL');
-  writeHolder.kill('SIGKILL');
+  // holder 已由 measureEventLoopDuringLock 在每次采样后 kill；这里只需等子进程收尾并清理临时 home。
   await sleep(50);
   process.env.MINGDAO_HOME = baseHome;
   safeRm(home);

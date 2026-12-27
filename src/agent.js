@@ -913,6 +913,11 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
     let llmMsTotal = 0;
     let toolMsTotal = 0;
     let firstTokenAt = /** @type {any} */ (null);
+    // v0.13.0（报告1 L-03）：区分「回合首次 TTFT」与「每请求 TTFT」。
+    // `firstTokenAt` 是全回合首个增量（perf.firstTokenMs 用）；每次 provider.chat 前把
+    // `requestFirstTokenAt` 重置，onDelta / 账本 / turnProgress.lastTtftMs 用请求级时间戳——
+    // 旧实现拿回合首次时间戳减新的 llmT0，多步回合第 2 个请求起 TTFT 恒为负。
+    let requestFirstTokenAt = /** @type {any} */ (null);
     // v0.4.6：记录最近一次模型请求的**发起**时刻——峰谷单价必须按发起时刻判定。
     // 此前 recordUsage 在响应落地后用 new Date() 计价，跨 12:00/18:00 边界的请求会错记一档
     // （1M prompt 的 pro 调用是 ¥9 vs ¥4.5 的差别）。
@@ -1440,6 +1445,8 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
       // 审计（tsc 扩面发现）：llmT0 此前在 try 内声明、catch 内引用——chat 抛错时
       // catch 自身 ReferenceError，掩盖原始错误且计时丢失；提到 try 外声明。
       const llmT0 = Date.now();
+      // L-03：每个模型请求各自重新计首帧（上一请求的时间戳绝不能带进这次请求的 TTFT）。
+      requestFirstTokenAt = null;
       lastRequestStartAt = llmT0;
       turnProgress.llmCalls += 1;
       turnProgress.phase = '发请求（等首帧）';
@@ -1497,15 +1504,18 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
             turnProgress.streamFrames += 1;
             const chunkChars = (d.text ? String(d.text).length : 0) + (d.reasoning ? String(d.reasoning).length : 0);
             if (chunkChars) turnProgress.contentChars += chunkChars;
-            if (firstTokenAt == null) firstTokenAt = Date.now(); // 首个增量即首 token
-            const ttft = firstTokenAt - llmT0;
+            const deltaAt = Date.now();
+            if (firstTokenAt == null) firstTokenAt = deltaAt; // 回合首个增量（perf.firstTokenMs 用）
+            if (requestFirstTokenAt == null) requestFirstTokenAt = deltaAt; // 本请求首个增量（L-03）
+            // L-03：TTFT 提示 / lastTtftMs 一律用**本请求**的首帧时刻；时钟回拨或异常计时 clamp 到 0。
+            const ttft = Math.max(0, requestFirstTokenAt - llmT0);
             turnProgress.lastTtftMs = ttft;
             if (turnProgress.ttftMs == null) turnProgress.ttftMs = ttft;
             turnProgress.phase = '解码中（收到增量）';
             // v0.6.28 §3.96：TTFT 每回合只在**第 1 次模型请求**时打印一行；后续请求静默
             // （状态条/右栏已有首帧值）。长审计里本地模型会有十几次请求，重复打印只会刷屏。
-            // 可选的"后续明显劣化警告"本轮未实现：现有 firstTokenAt 是回合级的，
-            // 不能用来量后续请求的 TTFT（否则会得到负值），不为一条提示去改测量口径。
+            // v0.13.0（L-03）：提示计时已改为请求级（`ttft` 来自 requestFirstTokenAt，后续请求
+            // 不再为负）；"后续明显劣化警告"仍留给后续回合的首帧节流判定。
             // v0.6.31：会话级节流（见文件顶部 shouldPrintTtftNotice）——长审计里「继续」会产生
             // 很多新回合，每回合都打一次会把聊天区刷满；但首帧**明显变慢**时必须照常报（劣化信号）。
             {
@@ -1740,7 +1750,8 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
         round,
         step: steps,
         ms: Date.now() - llmT0,
-        firstTokenMs: firstTokenAt ? firstTokenAt - llmT0 : null,
+        // L-03：账本里每个 model.round 的 firstTokenMs 是**该次请求**的 TTFT（非负）。
+        firstTokenMs: requestFirstTokenAt == null ? null : Math.max(0, requestFirstTokenAt - llmT0),
         requestStartAt: lastRequestStartAt,
         finish: res.finish ?? null,
         // 提前关流是"这次回答不可信"的事实，必须进账本（否则事后无法区分它和正常完成）

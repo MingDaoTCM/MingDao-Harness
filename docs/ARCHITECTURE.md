@@ -122,7 +122,7 @@ MingDao 是一个「模型循环 + 工具 + 权限」内核，纯 Node.js ≥ 18
 ### 2.6 同步与共享（2）
 
 - `sync.js` —— 云同步客户端：会话 JSONL 跨设备同步，配置在 `config.json` 的 `sync`（无秘密），凭证在 `credentials.json` 的 `sync`（600）—— 冲突规则绝不丢数据：push 前先把远端备份为 `.server-<时间戳>.jsonl`，pull 时本地不动、远端写 `.remote-<时间戳>.jsonl`；`auto` 静默推送失败不影响对话。
-- `sync-server.js` —— 云同步服务端（零依赖 `node:http/https`）：账号 + 设备 token + 会话存储，数据布局 `<DATA_DIR>/users.json`、`devices.json`、`data/<用户名>/sessions/` —— 密码存 `sha256(salt:password)`，设备 token 只存哈希；注册开关 `open` / `invite` / `closed`。
+- `sync-server.js` —— 云同步服务端（零依赖 `node:http/https`）：账号 + 设备 token + 会话存储，数据布局 `<DATA_DIR>/users.json`、`devices.json`、`data/<用户名>/sessions/` —— 密码用 **scrypt（随机盐）** 存储；早期 `sha256(salt:password)` 记录仍可验证，并在成功配对时于写锁内升级为 scrypt（credentialVersion 递增，不吊销既有设备）；设备 token 只存哈希；多文件写（改密 users→devices、push 会话→meta、delete→meta）走两阶段事务，第二次写失败按原字节回滚并公开降级状态；注册开关 `open` / `invite` / `closed`。
 
 ### 2.7 Web 层（21）
 

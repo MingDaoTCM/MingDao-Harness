@@ -535,6 +535,207 @@ function writeAccepted(obj) {
   writeState(acceptedFile(), 'accepted', obj);
 }
 
+// ---------------------------------------------------------------------------
+// v0.13.0（报告3 M-07）：同步多文件状态事务
+//
+// 问题：改密（users→devices）、push（会话→meta）、delete（删文件→meta）是两次独立写，
+// 第二次失败（ENOSPC/EACCES/IO）时第一次已经生效 → 半完成状态：密码已改但设备未吊销、
+// 会话已写索引没记、文件已删 meta 仍挂着。
+//
+// 协议（两阶段准备 + 逆序补偿）：
+//   0) 校验：所有 JSON 状态条目先 validateState（坏数据一个字节都不写；与 writeState 同闸）；
+//   1) 准备：为每个条目记下原字节（ENOENT 记 null）；write 条目写 pid+随机名 tmp（0600）
+//      → fsync → **读回逐字节比对**（JSON 状态还做一次解析校验）；delete 条目只记原字节。
+//      这一步失败时**尚未提交任何目标**，清掉 tmp 就回到原样；
+//   2) 提交：严格按 entries 顺序 rename(tmp→target) 或 unlink(target)；
+//   3) 补偿：提交中途失败 → **逆序**恢复已提交条目（write 有原字节则原子写回、原先不存在
+//      则删除新建文件；delete 写回原字节），并清理所有未消费的 tmp；
+//   4) 公开降级状态：失败日志 `txn-failed` / `txn-rollback-failed`（含 failedFile、回滚了
+//      几个文件、是否 degraded），路由返回 500 + `{code, rollback, degraded, failedFile,
+//      committed}`。回滚成功时状态保持原样；回滚本身失败时 `rollback:'failed', degraded:true`
+//      并在错误信息里列出可能半完成的文件（只含 basename，不泄露服务器绝对路径）。
+//
+// 诚实的边界：这不是落盘 WAL——进程在「已提交、补偿还没跑完」之间被强杀（kill -9/掉电）
+// 无法自动恢复；同进程内任何一次写失败（含第二写失败注入）保证按原字节回滚。跨崩溃恢复
+// 需要另做持久化提交日志，本轮未做。
+// ---------------------------------------------------------------------------
+
+/** 事务失败（v0.13.0 M-07）：携带公开降级状态，由 handle 统一转成 500 响应。 */
+class SyncTxError extends Error {
+  /**
+   * @param {string} message
+   * @param {{code?: string, failedFile?: string|null, committed?: string[], rollback?: 'ok'|'failed', degraded?: boolean}} [info]
+   */
+  constructor(message, info = {}) {
+    super(message);
+    this.name = 'SyncTxError';
+    this.code = info.code || 'SYNC_TX_FAILED';
+    this.failedFile = info.failedFile || null;
+    this.committed = info.committed || [];
+    this.rollback = info.rollback || 'ok';
+    this.degraded = Boolean(info.degraded);
+  }
+  /** 路由 500 响应体：公开降级状态（rollback/degraded/committed/failedFile）。 */
+  toBody() {
+    return {
+      error: this.message,
+      code: this.code,
+      rollback: this.rollback,
+      degraded: this.degraded,
+      failedFile: this.failedFile,
+      committed: this.committed,
+    };
+  }
+}
+
+/** 目录 fsync（best-effort；Windows 不支持时静默跳过）。 @param {string} dir */
+function fsyncDirBestEffort(dir) {
+  try {
+    const fd = fs.openSync(dir, 'r');
+    try {
+      fs.fsyncSync(fd);
+    } finally {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  } catch {}
+}
+
+/**
+ * @typedef {{file: string, kind?: string, obj?: any, raw?: string, unlink?: boolean}} StateTxnEntry
+ */
+
+/**
+ * 提交一组状态文件写/删（按 entries 顺序），失败时逆序按原字节补偿（v0.13.0 M-07）。
+ * @param {StateTxnEntry[]} entries
+ * @returns {void}
+ */
+function commitStateTransaction(entries) {
+  if (!Array.isArray(entries) || entries.length === 0) return;
+  // ---- 阶段 0：JSON 状态先全部 schema 校验（任何写之前；与 writeState 同一道闸）----
+  for (const e of entries) {
+    if (e.unlink || typeof e.raw === 'string') continue;
+    const bad = validateState(String(e.kind || ''), e.obj);
+    if (bad) throw new StateCorruptError(e.file, `拒绝写入：${bad}`);
+  }
+  /** @type {{entry: StateTxnEntry, original: Buffer|null, tmp: string|null}[]} */
+  const staged = [];
+  /** @type {{entry: StateTxnEntry, original: Buffer|null, tmp: string|null}[]} */
+  const committed = [];
+  /** @type {string[]} */
+  const tmpPaths = [];
+  /** @type {StateTxnEntry|null} */
+  let failedEntry = null;
+  try {
+    // ---- 阶段 1：读原字节 + 写 tmp + fsync + 读回校验（此时尚未动任何目标文件）----
+    for (const e of entries) {
+      failedEntry = e;
+      /** @type {Buffer|null} */
+      let original = null;
+      try {
+        original = fs.readFileSync(e.file);
+      } catch (/** @type {any} */ err) {
+        if (err?.code !== 'ENOENT') throw err;
+      }
+      if (e.unlink) {
+        staged.push({ entry: e, original, tmp: null });
+        failedEntry = null;
+        continue;
+      }
+      const data = typeof e.raw === 'string' ? Buffer.from(e.raw, 'utf8') : Buffer.from(JSON.stringify(e.obj, null, 2) + '\n', 'utf8');
+      const tmp = `${e.file}.txn-${process.pid}-${crypto.randomBytes(4).toString('hex')}.tmp`;
+      tmpPaths.push(tmp);
+      const fd = fs.openSync(tmp, 'wx', 0o600);
+      try {
+        fs.writeFileSync(fd, data);
+        fs.fsyncSync(fd);
+      } finally {
+        try {
+          fs.closeSync(fd);
+        } catch {}
+      }
+      // 读回校验：字节必须逐字节一致；JSON 状态还必须能解析（防短写/编码/截断）。
+      const back = fs.readFileSync(tmp);
+      if (!back.equals(data)) {
+        throw new Error(`临时文件读回校验失败（${path.basename(tmp)}：期望 ${data.length} 字节，读回 ${back.length} 字节）`);
+      }
+      if (typeof e.raw !== 'string') {
+        try {
+          JSON.parse(back.toString('utf8'));
+        } catch {
+          throw new Error(`临时文件读回不是合法 JSON（${path.basename(tmp)}）`);
+        }
+      }
+      staged.push({ entry: e, original, tmp });
+      failedEntry = null;
+    }
+    // ---- 阶段 2：严格按序提交 ----
+    for (const s of staged) {
+      failedEntry = s.entry;
+      if (s.entry.unlink) {
+        fs.unlinkSync(s.entry.file);
+      } else {
+        fs.renameSync(/** @type {string} */ (s.tmp), s.entry.file);
+        fsyncDirBestEffort(path.dirname(s.entry.file));
+      }
+      committed.push(s);
+      failedEntry = null;
+    }
+  } catch (err) {
+    // ---- 阶段 3：逆序补偿（已提交的恢复原字节；未提交的只清 tmp）----
+    /** @type {string[]} */
+    const rollbackErrors = [];
+    for (let i = committed.length - 1; i >= 0; i -= 1) {
+      const s = committed[i];
+      try {
+        if (s.original === null) {
+          // 原先不存在：撤掉本次新建的文件
+          try {
+            fs.unlinkSync(s.entry.file);
+          } catch (/** @type {any} */ e2) {
+            if (e2?.code !== 'ENOENT') throw e2;
+          }
+        } else {
+          atomicWriteFileSync(s.entry.file, s.original, { mode: 0o600 });
+          fsyncDirBestEffort(path.dirname(s.entry.file));
+        }
+      } catch (/** @type {any} */ e2) {
+        const why = `${path.basename(s.entry.file)}: ${String(e2?.code || e2?.message || e2)}`;
+        rollbackErrors.push(why);
+        // 逐文件即时留痕：回滚失败是降级事件，日志与最终 500 响应都必须能追到（绝不静默）。
+        console.warn(new Date().toISOString(), 'txn-rollback-file-failed', why);
+      }
+    }
+    for (const tmp of tmpPaths) {
+      try {
+        fs.unlinkSync(tmp);
+      } catch (/** @type {any} */ e3) {
+        // 临时文件清不掉只影响磁盘占用；留一行 warn，绝不静默（也便于排查权限问题）。
+        console.warn(new Date().toISOString(), 'txn-tmp-cleanup-failed', path.basename(tmp), String(e3?.message || e3));
+      }
+    }
+    const errAny = /** @type {any} */ (err);
+    // 错误信息只公开 basename 与 errno code（不把服务器绝对路径吐给客户端）；完整 err.message 进日志。
+    const failedName = failedEntry ? path.basename(failedEntry.file) : '(准备阶段)';
+    const reason = errAny?.code ? String(errAny.code) : String(errAny?.message || err);
+    const committedNames = committed.map((s) => path.basename(s.entry.file));
+    if (rollbackErrors.length) {
+      log('txn-rollback-failed', failedName, `回滚失败：${rollbackErrors.join('; ')}`, String(errAny?.message || err));
+      throw new SyncTxError(
+        `同步状态事务失败：写入 ${failedName} 失败（${reason}）；回滚未完全成功，以下文件可能处于半完成状态：` +
+          `${rollbackErrors.join('; ')}。请管理员检查并恢复这些状态文件。`,
+        { code: 'SYNC_TX_ROLLBACK_FAILED', failedFile: failedName, committed: committedNames, rollback: 'failed', degraded: true }
+      );
+    }
+    log('txn-failed', failedName, `已回滚 ${committed.length} 个已提交文件`, String(errAny?.message || err));
+    throw new SyncTxError(
+      `同步状态事务失败：写入 ${failedName} 失败（${reason}）；已回滚已提交的 ${committed.length} 个文件，状态保持原样。`,
+      { code: 'SYNC_TX_FAILED', failedFile: failedName, committed: committedNames, rollback: 'ok', degraded: false }
+    );
+  }
+}
+
 /** @type {(s: any) => string} */
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 // 常量时间比较（P3-10）：token/密码哈希等值判断防时序侧信道
@@ -983,6 +1184,15 @@ async function doPair(body) {
     if ((uNow.credentialVersion || 0) !== expectedVersion) {
       return { unauthorized: '密码已变更，请用新密码重新配对' };
     }
+    const deviceId = crypto.randomBytes(8).toString('hex');
+    const token = crypto.randomBytes(24).toString('hex');
+    const devices = readDevices();
+    devices[username] = devices[username] || {};
+    devices[username][deviceId] = { name: deviceName, tokenHash: sha(token), createdAt: Date.now(), lastSeen: Date.now() };
+    // v0.13.0（M-07）：旧口令升级的 users 写与新设备写必须同成同败——第二次写失败时按原字节
+    // 回滚 users（不留下 credentialVersion 已 +1 却查无新设备的半完成）。
+    /** @type {StateTxnEntry[]} */
+    const txEntries = [];
     if (rehash) {
       // 凭证版本递增与改密同一口径（防并发旧凭证竞态）；**不删除既有设备**——此次没有改密，
       // 只是 KDF 升级，设备吊销仍只由 doChangePassword 执行（别破坏吊销语义）。
@@ -993,15 +1203,11 @@ async function doPair(body) {
         credentialVersion: expectedVersion + 1,
         updatedAt: Date.now(),
       };
-      writeUsers(usersNow);
-      log('password-rehashed', username, `sha256 → scrypt（credentialVersion ${expectedVersion} → ${expectedVersion + 1}）`);
+      txEntries.push({ file: usersFile(), kind: 'users', obj: usersNow });
     }
-    const deviceId = crypto.randomBytes(8).toString('hex');
-    const token = crypto.randomBytes(24).toString('hex');
-    const devices = readDevices();
-    devices[username] = devices[username] || {};
-    devices[username][deviceId] = { name: deviceName, tokenHash: sha(token), createdAt: Date.now(), lastSeen: Date.now() };
-    writeDevices(devices);
+    txEntries.push({ file: devicesFile(), kind: 'devices', obj: devices });
+    commitStateTransaction(txEntries);
+    if (rehash) log('password-rehashed', username, `sha256 → scrypt（credentialVersion ${expectedVersion} → ${expectedVersion + 1}）`);
     invalidateDeviceCache();
     log('pair', username, deviceName, deviceId);
     return { ok: true, username, deviceId, deviceName, token };
@@ -1046,9 +1252,13 @@ function doPush(username, body) {
     // H-02：先严格读 meta（损坏时在**任何文件写入之前**失败），再落内容 → 不会出现
     // "会话文件已写、元数据报错"的半截状态。
     const meta = readMeta(username);
-    atomicWriteFileSync(file, content, { mode: 0o600 });
     meta[name] = { mtime: Date.now(), size: Buffer.byteLength(content) };
-    writeMeta(username, meta);
+    // v0.13.0（M-07）：会话内容 + meta 两次写放进同一事务——第二写（meta）失败时把会话
+    // 恢复为原字节（原先不存在则删掉），不再留下"会话已写、索引没记"的半完成。
+    commitStateTransaction([
+      { file, raw: content },
+      { file: metaFile(username), kind: 'meta', obj: meta },
+    ]);
     return { ok: true, name, mtime: meta[name].mtime, size: meta[name].size };
   });
 }
@@ -1082,13 +1292,14 @@ function doDelete(username, name) {
   return withWriteLock(() => {
     // H-02：先严格读 meta 再删文件——meta 损坏时不会先删掉会话、再报 500。
     const meta = readMeta(username);
-    try {
-      fs.unlinkSync(file);
-    } catch {
-      return { notFound: '会话不存在' };
-    }
+    if (!fs.existsSync(file)) return { notFound: '会话不存在' };
     delete meta[name];
-    writeMeta(username, meta);
+    // v0.13.0（M-07）：删除会话文件 + 写 meta 放进同一事务——meta 写失败时把会话原字节写回，
+    // 不再留下"文件已删、索引还挂着"的半完成。
+    commitStateTransaction([
+      { file, unlink: true },
+      { file: metaFile(username), kind: 'meta', obj: meta },
+    ]);
     return { ok: true, name };
   });
 }
@@ -1128,10 +1339,14 @@ async function doChangePassword(username, body) {
     // H-02：设备表也先严格读出来再写——损坏时不能先把 users 改了、再 500。
     const devices = readDevices();
     users[username] = { ...u, salt: newSalt, hash: newHash, credentialVersion: expectedVersion + 1, updatedAt: Date.now() };
-    writeUsers(users);
     // 改密吊销既有设备 token：密码可能已泄露，旧 token 一律失效（当前设备也需重新登录）
     delete devices[username];
-    writeDevices(devices);
+    // v0.13.0（M-07）：users + devices 两次写放进同一事务——第二写（devices）失败时把 users
+    // 恢复为原字节（旧密码仍有效、credentialVersion 不递增）——不会出现"密码已改、旧 token 照用"。
+    commitStateTransaction([
+      { file: usersFile(), kind: 'users', obj: users },
+      { file: devicesFile(), kind: 'devices', obj: devices },
+    ]);
     invalidateDeviceCache();
     log('password-changed', username, '（全部设备已吊销）');
     return { ok: true, note: '密码已修改，所有设备需重新登录' };
@@ -1560,6 +1775,8 @@ async function handle(req, res, listenHost) {
     const err = /** @type {any} */ (e);
     // H-02：损坏状态必须 5xx + 明确错误 + 备份，绝不能降级成"空库继续"。
     if (err instanceof StateCorruptError) return corruptStateResponse(res, err);
+    // v0.13.0（M-07）：多文件事务失败 → 500 + 公开降级状态（rollback/degraded/committed）。
+    if (err instanceof SyncTxError) return json(res, 500, err.toBody());
     log('error', p, err?.message || err);
     // M-01：已发响应头时不能写第二个响应，必须销毁连接；未发头则明确 500（不空吞）。
     if (res.headersSent) {
