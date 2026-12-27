@@ -70,7 +70,9 @@
 ## 10. 门禁
 
 - run-all **114 套**；变异 **1452 条 / 103 批**（1288 + batch123 19 / 124 20 / 125 28 / 126 14 / 127 16 / 128 32 / 129 14 / 130 21）；
-- typecheck / strict / preflight / doc-lint / smoke / 视觉门禁 108/108；CI 与发布实测见状态记录。
+- typecheck / strict / preflight / doc-lint / smoke / 视觉门禁 108/108；
+- **CI 实测**：六腿（Ubuntu 18/20/22/**24** + Windows 20 + macOS 20）全绿 **33m20s**（run 52100618878，attempt 1；**Node 24 腿首次实跑 ✓ 20m14s**）；dependency-audit ✓；`visual` 4 组合 / 20 屏 / **108/108** ✓（run 52100618839，attempt 1，1m14s，未触发重试）；Windows shard3 **30/30 全中**；26 套件步 3 条 Linux 腿通过。
+- **coverage**：**75.5%**（CI ubuntu20 实测 27558/36491 code-lines；基线 74.8%，+0.7pp）· all-lines 52.6% · functions 82.4%。
 
 ## 11. 未验证 / 未做
 
