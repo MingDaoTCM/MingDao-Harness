@@ -13327,8 +13327,8 @@ console.log(`\n全部通过：${passed} 组断言 ✓`);
   // ④ 结构守卫：说明它守的是什么——「前端真的发了」与「服务端真的用了」
   {
     const appSrc = fs.readFileSync(path.join(srcDir, 'web', 'app.js'), 'utf8');
-    const from = appSrc.indexOf('const payload={message:text,file:currentSession}');
-    const to = appSrc.indexOf('const sentAttachments=attachments;');
+    const from = appSrc.indexOf('const payload={message:text,file:turn.session}');
+    const to = appSrc.indexOf('if(sentAttachments.length) payload.attachments=sentAttachments;');
     assert.ok(from >= 0 && to > from, '（前置）应能定位 app.js 里 chat 请求体的构造段');
     const sendSrc = appSrc.slice(from, to);
     assert.ok(/payload\.permission\s*=/.test(sendSrc), '前端必须把权限模式随 chat 请求发出（payload.permission）——只写进 /api/config 时，服务端分不清"用户显式选择"与"配置文件默认值"');
@@ -16669,8 +16669,8 @@ return { runStripView, permissionSourceLabel,
   // —— ⑦ 设置搜索过滤（不匹配项带 hidden）+ 分组数 ——
   {
     const groups = [...htmlSrc149.matchAll(/data-group="([a-z]+)"/g)].map((m) => m[1]);
-    assert.equal(groups.length, 11, `设置分组数应为 11（模型与端点/运行与超时/权限与沙箱/外观/能力与平台/工作空间/调度/同步/记忆/MCP/技能），实际：${groups.length}`);
-    for (const g of ['model', 'runtime', 'permission', 'appearance', 'capability']) {
+    assert.equal(groups.length, 6, `设置分组数应为 6（模型与端点/运行与权限/外观与能力/工作空间与自动化/同步与记忆/扩展生态），实际：${groups.length}`);
+    for (const g of ['model', 'runtime', 'appearance', 'workspace', 'data', 'ecosystem']) {
       assert.ok(groups.includes(g), `设置必须有「${g}」分组（按用户任务分组）`);
     }
     assert.ok(/id="cfgSearch"/.test(htmlSrc149), '设置顶部必须有搜索框');
@@ -16860,7 +16860,9 @@ return { runStripView, permissionSourceLabel,
       '设置页必须说明「模型 id 以 API 返回为准 / config.modelLabels 映射显示名」（在「模型与端点」标题下）');
     assert.ok(/模型 id 以 API 返回为准；官方宣传名可在 <code>config\.modelLabels<\/code> 里映射为显示名（请求仍用 API id）。/.test(htmlSrc150),
       '设置页说明必须写清「显示名可映射、请求仍用 API id」');
-    assert.ok(/class="cfg-hint"/.test(modelsPanel.slice(hint - 200, hint + 40)),
+    // v0.13.2 U6：导航 11→6 后 data-panel="models" 只命中 section（不再先命中导航按钮），hint 距切片起点 <200；
+    // 用 Math.max(0, …) 防止负起点 slice 变空（断言意图不变：该说明必须是 cfg-hint 文案）。
+    assert.ok(/class="cfg-hint"/.test(modelsPanel.slice(Math.max(0, hint - 200), hint + 40)),
       '设置页说明必须是 cfg-hint 文案，不新增表单控件');
   }
 

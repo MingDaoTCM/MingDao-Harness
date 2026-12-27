@@ -300,6 +300,11 @@ main{flex:1;overflow-y:auto;padding:0 0 var(--sp-3);min-width:0;position:relativ
 .msg-ai .content li::marker{color:var(--fg-2)}
 .msg-ai .content blockquote{margin:0 0 var(--sp-3);padding:var(--sp-2) 14px;border-left:3px solid var(--border);background:var(--bg-3);border-radius:0 var(--r-card) var(--r-card) 0;color:var(--fg-2)}
 .msg-ai .content hr{border:none;border-top:1px solid var(--border);margin:var(--sp-4) 0}
+/* v0.13.2 U6：聊天正文的表格样式（与 preview.js 的 .md-table 同一份 HTML；预览抽屉的 .pv-md 样式不动） */
+.msg-ai .content .md-table-wrap{overflow-x:auto;margin:0 0 var(--sp-3)}
+.msg-ai .content table.md-table{border-collapse:collapse;width:100%;font-size:var(--fs-body-s)}
+.msg-ai .content table.md-table th,.msg-ai .content table.md-table td{border:1px solid var(--border);padding:var(--sp-1) var(--sp-2);text-align:left}
+.msg-ai .content table.md-table th{background:var(--bg-2);color:var(--fg-2);font-weight:600}
 .msg-ai .content b,.msg-ai .content strong{font-weight:700;color:var(--fg-1)}
 .msg-ai .content code{background:var(--user-bubble);border:1px solid var(--border);border-radius:var(--r-chip);padding:1px 6px;font:var(--fs-caption)/1.5 var(--mono);color:var(--fg-1)}
 .msg-ai .content pre{background:var(--bg-1);border:1px solid var(--border);border-radius:0 0 var(--r-card) var(--r-card);padding:var(--sp-3) 14px;overflow-x:auto;margin:0}
@@ -738,6 +743,9 @@ body.run-open #sessSheet{right:318px}
 .cap-table td.cap-note{color:var(--fg-2)}
 .cap-table .cap-yes{color:var(--ok);font-weight:700}
 .cap-table .cap-no{color:var(--fg-3)}
+/* v0.13.2 U6：四态矩阵的「未验证」——不等于不支持/失败，用审慎的次要前景色而非灰色删除线 */
+.cap-table .cap-unknown{color:var(--fg-2);font-weight:600}
+.cap-table.cap-verify-table td.cap-cell{width:72px}
 #capLimits{margin-top:var(--sp-2);color:var(--fg-2)}
 
 /* —— 诊断 / 日志路径 —— */
@@ -1700,18 +1708,15 @@ body.side-mid.side-mid-open #sideNavSessions .sn-item-label{visibility:visible}
          不匹配的 .cfg-row 带 hidden 属性；命中项高亮。 -->
     <div class="cfg-search"><input id="cfgSearch" placeholder="搜索设置项（标题 / 关键字，如 沙箱、超时、Key）…" aria-label="搜索设置项" autocomplete="off"><span class="cfg-search-count" id="cfgSearchCount"></span></div>
     <div class="cfg-body">
-    <nav class="cfg-nav">
-      <button class="cfg-nav-btn active" data-panel="models" data-group="model">🔌 模型与端点</button>
-      <button class="cfg-nav-btn" data-panel="runtime" data-group="runtime">⏱️ 运行与超时</button>
-      <button class="cfg-nav-btn" data-panel="permissions" data-group="permission">🛡️ 权限与沙箱</button>
-      <button class="cfg-nav-btn" data-panel="appearance" data-group="appearance">🎨 外观</button>
-      <button class="cfg-nav-btn" data-panel="capability" data-group="capability">📊 能力与平台</button>
-      <button class="cfg-nav-btn" data-panel="workspace" data-group="workspace">📁 工作空间</button>
-      <button class="cfg-nav-btn" data-panel="schedule" data-group="automation">⏰ 调度队列</button>
-      <button class="cfg-nav-btn" data-panel="sync" data-group="sync">☁️ 云同步与协作</button>
-      <button class="cfg-nav-btn" data-panel="memory" data-group="memory">🧠 长期记忆</button>
-      <button class="cfg-nav-btn" data-panel="mcp" data-group="ecosystem">🔌 MCP 生态</button>
-      <button class="cfg-nav-btn" data-panel="skills" data-group="ecosystem">🧩 技能库</button>
+    <!-- v0.13.2 U6（报告1 §6.2）：设置导航 11 组 → 6 组；每组 data-sections 列出一个或多个既有面板，
+         全部控件 id 原样保留；showCfgPanel(旧面板名) 仍可按旧名定位到所属组（搜索/命令面板深链不回归）。 -->
+    <nav class="cfg-nav" aria-label="设置分组">
+      <button class="cfg-nav-btn active" data-panel="model" data-group="model" data-sections="models">🔌 模型与端点</button>
+      <button class="cfg-nav-btn" data-panel="runtime" data-group="runtime" data-sections="runtime,permissions">⏱️ 运行与权限</button>
+      <button class="cfg-nav-btn" data-panel="appearance" data-group="appearance" data-sections="appearance,capability">🎨 外观与能力</button>
+      <button class="cfg-nav-btn" data-panel="workspace" data-group="workspace" data-sections="workspace,schedule">📁 工作空间与自动化</button>
+      <button class="cfg-nav-btn" data-panel="data" data-group="data" data-sections="sync,memory">☁️ 同步与记忆</button>
+      <button class="cfg-nav-btn" data-panel="ecosystem" data-group="ecosystem" data-sections="mcp,skills">🔌 扩展生态</button>
     </nav>
     <div class="cfg-panels">
     <section class="cfg-panel active" data-panel="models">
@@ -1777,6 +1782,12 @@ body.side-mid.side-mid-open #sideNavSessions .sn-item-label{visibility:visible}
       </section>
     <section class="cfg-panel" data-panel="runtime">
     <h4 class="cfg-h4">运行与超时</h4>
+    <!-- v0.13.2（用户反馈）：应用模式总闸 appApi.enabled 可直接在设置面板开关——保存后立即生效，无需改
+         config.json、无需重启；保存失败走既有 #cfgSaveMsg 行内错误（状态不变）。 -->
+    <div class="cfg-row" id="appApiRow" data-kw="应用模式 appApi appApiEnabled 联网搜索 深度思考 阅读链接 DeepSeek 应用接口 开关 总开关">
+      <label for="appApiEnabledChk"><input type="checkbox" id="appApiEnabledChk"> 应用模式（DeepSeek 端联网搜索 / 深度思考 / 阅读链接）</label>
+      <div class="cfg-hint">开启后输入区的 🔍「应用模式」按钮即可用（本轮仍可单独开关）；保存后立即生效，无需重启。需要 DeepSeek 官方 API Key；搜索/抓取会产生费用。</div>
+    </div>
     <div class="cfg-row" data-kw="路由 routing 模型 router planner executor"><label><input type="checkbox" id="routeChk"> 自动模型路由（规划→pro / 执行→flash）</label></div>
     <div class="cfg-row" data-kw="上下文预算 context budget tokens 窗口"><label>上下文预算 tokens <input type="number" id="budgetInput" min="1000" step="1000"></label></div>
     <div class="cfg-row cfg-row-flex cfg-row-flex--end" data-kw="超时 timeout 首帧 first token 流式空闲 stream idle 总量 total 秒">
@@ -1813,6 +1824,14 @@ body.side-mid.side-mid-open #sideNavSessions .sn-item-label{visibility:visible}
     </table>
     <!-- 平台限制：由 capability-matrix.js#platformLimits(process.platform 同源平台名) 生成，HTML 里不写死平台。 -->
     <div id="capLimits" class="cfg-hint cfg-searchable" data-kw="平台 限制 沙箱 Linux 应用模式 API Key"></div>
+    <!-- v0.13.2 U6：能力四态验证矩阵（代码支持 / 本地测试 / 线上已验证 / 真机已验证）——数据来自
+         capability-matrix.js#CAPABILITY_VERIFY_ROWS；未验证就写「未验证」，不拿单测冒充真机。 -->
+    <h4 class="cfg-h4">能力验证状态（四态：代码支持 / 本地测试 / 线上已验证 / 真机已验证）</h4>
+    <div id="capVerifyLegend" class="cfg-hint cfg-searchable" data-kw="四态 代码支持 本地测试 线上已验证 真机已验证 已验证 未验证 真机 线上 验收"></div>
+    <table class="cap-table cap-verify-table" aria-label="能力验证状态矩阵">
+      <thead><tr id="capVerifyHeadRow"></tr></thead>
+      <tbody id="capVerifyBody"></tbody>
+    </table>
       </section>
     <section class="cfg-panel" data-panel="schedule">
     <hr class="cfg-sep">

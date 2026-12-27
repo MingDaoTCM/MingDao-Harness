@@ -1,7 +1,7 @@
 // v0.12.6（MDH-M-002）：appHistoryHtml（util.js 内）用 app-projection.js 的投影渲染数组 content；旧纯文本会话仍走原 renderMarkdown 路径。
 import { $, esc, highlight, renderMarkdown, appHistoryHtml, expandableBody, resultText, truncText, textBody, fmtDur, fmtTok, fmtT } from './util.js';
 import { MAX_ATTACHMENTS, MAX_IMAGE_BYTES, MAX_TEXT_BYTES } from './constants.js';
-import { sideNavBreakpoint, sideNavLayout, errCardParts, runStripView, runStatusLabel, fmtRunElapsed, runCtxPercent, permissionSourceLabel, toolStepView, toolTimelineSummary, toolTimelineVisibility, traceRoundView, cacheHitView, CACHE_HIT_TITLE, runA11yAnnouncement, appDestView, costBreakdownView, runCostLabel, themeColorFor } from './viewmodel.js';
+import { sideNavBreakpoint, sideNavLayout, errCardParts, runStripView, runStatusLabel, fmtRunElapsed, runCtxPercent, permissionSourceLabel, toolStepView, toolTimelineSummary, toolTimelineVisibility, traceRoundView, cacheHitView, CACHE_HIT_TITLE, runA11yAnnouncement, appDestView, costBreakdownView, runCostLabel, themeColorFor, createTurnContext, turnViewIsCurrent, turnDonePlan, switchGuardDecision, appModeAttachmentGate } from './viewmodel.js';
 import { enqueueMessage, dequeueMessage, shouldDrainQueue, queueView, QUEUE_MAX, enqueueSteer, steerView, STEER_MAX, pickExamples } from './viewmodel.js';
 // v0.6.41（§1.1 B1）：SSE 序号跳号 → 整窗重取（resync），不逐帧续接
 import { seqContinuity, resyncPlan, seqBanner } from './viewmodel.js';
@@ -11,7 +11,7 @@ import { MSG_WINDOW_DEFAULT, MSG_WINDOW_BATCH, msgWindowView, scrollTopAfterPrep
 import { absoluteArtifactPath, artifactKindOf, artifactRowView, baseName, codeLines, csvPreview, fmtBytes, markdownMini, previewLines, truncateKeepFor, UNDO_WINDOW_MS } from './preview.js';
 // UI v2 §4.8 / M3：设置 ›「能力与平台」矩阵的单一真源（9 行数据 + CLI 证据 + 平台限制文案）。
 // 与 test/capability-matrix.js 读同一份数据；本文件只负责把结果渲染到 DOM。
-import { CAPABILITY_COLUMNS, CAPABILITY_ROWS, cellMark, currentPlatform, platformLimitSearchText, platformLimits, rowSearchText } from './capability-matrix.js';
+import { CAPABILITY_COLUMNS, CAPABILITY_ROWS, CAPABILITY_VERIFY_COLUMNS, CAPABILITY_VERIFY_ROWS, VERIFY_LEGEND, cellMark, currentPlatform, platformLimitSearchText, platformLimits, rowSearchText, verifyCell, verifyRowSearchText } from './capability-matrix.js';
 
 // 访问令牌（P1-3）：地址带 ?token= 时记入 sessionStorage 并从地址栏移除（防截图/历史外泄），
 // 之后所有同源请求统一附加 X-MingDao-Token 头；无令牌时行为与旧版一致。
@@ -577,6 +577,9 @@ function msgTimeText(ts, now) {
 
 let generating = false; // 生成中：发送按钮复用为停止按钮
 let currentSession = null, thinking = null;
+// v0.13.2 H-07：会话视图代次。每次真正切换/新建/重载会话 +1；每轮 send() 捕获它，
+// 用于判断"当前视图还是本轮发起时的那个视图吗"（新对话第一轮 session=null，只能靠它判别）。
+let viewEpoch = 0;
 
 // ==== v0.6.24 §3.88：左侧栏（会话列） ====
 // 只做「展示 + 转发」：会话数据来自 refreshSessions() 已有的 sessionsGroupedCache（不新增请求、
@@ -1402,6 +1405,9 @@ async function send(){
   let streamSeq = 0;
   const turnCtrl=new AbortController();
   turnAbortCtrl=turnCtrl; // 模块级引用：停止的兜底路径要能断开本轮 SSE（服务端 res.on('close') 同样会收尾）
+  // v0.13.2 H-07：本轮归属在发起时冻结（不可变 turnContext，见下方 createTurnContext）。
+  // 之后请求 / 恢复 / done 回写都只读它，不再重新读全局 currentSession。
+  const turnSession=currentSession, turnViewEpoch=viewEpoch;
   // 回合看门狗（无活动超时，非总时长——审计：此前 120s 定时炸弹误杀长时间健康生成，
   // 如模型持续输出大文件代码时到点被掐断：write 参数截断 + 「响应超时已中断」）：
   // 每收到一个 SSE 事件即重置；ask 权限等待期间暂停计时（用户思考不设限），
@@ -1416,8 +1422,23 @@ async function send(){
     stopTurn(curTaskId).catch(()=>{});
   },120000); };
   arm();
+  // M-08：应用模式下图片附件明确拒绝（文本附件随本轮消息发送，见 app-mode-run.js）。
+  // 闸门放在清空输入/附件之前——用户不用重打一遍，移除图片即可继续。
+  const appModeOn=!!$('#appSearchBtn')?.classList.contains('on');
+  if(appModeOn){
+    const attachGate=appModeAttachmentGate(attachments);
+    if(!attachGate.ok){ renderBanner({text:'⚠ '+attachGate.error, warn:true}); return; }
+  }
   input.value=''; input.style.height='44px';
-  const payload={message:text,file:currentSession};
+  const sentAttachments=attachments;
+  attachments=[]; renderAttachments();
+  const userDisplay = text||(sentAttachments.map(a=>(a.type==='image'?'🖼 ':'📄 ')+a.name).join(' '));
+  addUser(userDisplay, new Date().toISOString(), text||userDisplay);
+  const msg=newAiMsg(new Date().toISOString()); let content=aiContent(msg); let raw='';
+  // v0.13.2 H-07：不可变 turnContext = {session, msg, abortController} + 视图代次。
+  // 所有 SSE 帧只更新它（msg 节点 / 本轮归属）；请求体也从此处取 file。
+  const turn=createTurnContext({session:turnSession, msg, abortController:turnCtrl, viewEpoch:turnViewEpoch});
+  const payload={message:text,file:turn.session};
   // v0.4.0 Agent Preset：选择器选中的预设随本轮发送（服务端按会话应用一次）
   const presetVal=$('#presetSel')?.value;
   if(presetVal) payload.preset=presetVal;
@@ -1433,7 +1454,7 @@ async function send(){
   if($('#journalChk')?.checked) payload.withJournal=true;
   // v0.8.1｜应用模式（服务端执行搜索/阅读，一轮只 1 次请求）：**仅开启时**带这三个字段——
   // 关闭时请求体与改动前逐字节一致（默认关闭）。think 沿用既有「思考模式」下拉的当前档位。
-  if($('#appSearchBtn')?.classList.contains('on')){
+  if(appModeOn){
     payload.appMode=true;
     payload.search=true;
     payload.think=($('#reasoningSel')?.value||'off')!=='off';
@@ -1441,12 +1462,7 @@ async function send(){
     // 只在应用模式带——关闭时请求体与改动前逐字节一致（项目既有约定）。
     payload.platform=(window.__MDH_DESKTOP__&&window.__MDH_DESKTOP__.isDesktop)?'App':'Web';
   }
-  if(attachments.length) payload.attachments=attachments;
-  const sentAttachments=attachments;
-  attachments=[]; renderAttachments();
-  const userDisplay = text||(sentAttachments.map(a=>(a.type==='image'?'🖼 ':'📄 ')+a.name).join(' '));
-  addUser(userDisplay, new Date().toISOString(), text||userDisplay);
-  const msg=newAiMsg(new Date().toISOString()); let content=aiContent(msg); let raw='';
+  if(sentAttachments.length) payload.attachments=sentAttachments;
   activeAiMsg=msg; msg._traj=[]; msg._steps=0; msg._round=++turnSeq; msg._startedAt=Date.now(); msg._endedAt=null; pendingSubagent=null; curSteps=0; curWorkT0=Date.now();
   // P0-1：本轮开始 → 运行状态条归零（上一轮的费用/首帧/工具数不许泄漏到本轮；上下文基数保留）
   runState.rawPhase='发请求（等首帧）'; runState.phase='等首帧'; runState.aborted=false; runState.outcome=''; runState.recovery='';
@@ -1546,12 +1562,12 @@ async function send(){
     resyncAttempts += 1;
     resyncing = true;
     resyncInFlight = (async () => {
-      const plan = resyncPlan({ gap, hasSession: !!currentSession });
+      const plan = resyncPlan({ gap, hasSession: !!turn.session });
       let taken = false;
       try {
         if (plan.mode === 'snapshot') {
           // 复用「加载会话」的唯一实现：既有的消息加载/工作空间/检查点提示逻辑不另写一套。
-          const j = await loadSession(currentSession);
+          const j = await loadSession(turn.session);
           if (j && j.ok !== false && Array.isArray(j.messages)) {
             // 快照重渲染会清空 chatEl；把在途的流式消息接回窗口末尾，后续帧仍写得进来。
             if (msg.parentNode !== chatEl) chatEl.appendChild(msg);
@@ -1602,7 +1618,7 @@ async function send(){
     let rec=null;
     try{
       rec=await recoverStreamAfterDrop({
-        file: currentSession||null,
+        file: turn.session||null,
         afterEventSeq: eventCursor,
         userText: text||userDisplay,
         rawText: raw,
@@ -1646,6 +1662,22 @@ async function send(){
       if(ev.type==='done') sawDone=true;
       if(ev.type==='error') sawError=true;
       if(ev.taskId){ taskId=ev.taskId; curTaskId=taskId; } // 质检 L1：主停止按钮只断本任务（重取计划要用它）
+      // v0.13.2 H-07：本轮视图已被切走 → 晚到的流式帧只推进游标并记日志，不写 DOM、不改全局状态
+      // （不再走 seq 闸门/整窗重取——那会把旧会话重新渲染进当前视图）。
+      // done 晚到单列：只允许"用户已切回原会话"时更新文件名/列表（正文服务端已先落盘），不渲染正文。
+      if(!turnViewIsCurrent(turn,{viewEpoch})){
+        if(ev.type==='done'){
+          const latePlan=turnDonePlan(turn, ev.session, {currentSession, viewEpoch});
+          if(latePlan.render && latePlan.session && latePlan.session!==currentSession){
+            currentSession=latePlan.session; refreshSessions(); updateTasksPanel();
+          }
+          console.log('[MingDao] H-07 done 晚到：本轮会话 '+String(turn.session||'(新对话)')+' 已不在当前视图，不渲染、不改当前会话');
+        } else {
+          if(ev?.streamSeq!=null) streamSeq=Math.max(streamSeq, Number(ev.streamSeq)||0);
+          console.log('[MingDao] H-07 晚到帧已忽略（视图已切走）：'+String(ev.type));
+        }
+        return;
+      }
       // v0.6.41（§1.1 B1）：每帧先过序号闸门，再决定是否走业务分派。
       // 重取期间不判连续性（基线马上要换），先攒着，成功后再按 streamSeq 去重放行。
       if (resyncing) { pausedFrames.push(ev); return; }
@@ -1804,7 +1836,11 @@ async function send(){
         // 按新会话处理（`if (loaded.messages.length) session = loaded`，协议不改），于是会另建一个
         // 会话文件。这里把「重发产生的新会话名」记到 resendTracker 上，撤销时才能精确清理它。
         if(resendTracker && resendTracker.strayFile === null && ev.session && ev.session !== resendTracker.file) resendTracker.strayFile = String(ev.session);
-        currentSession=ev.session; update(); refreshSessions(); updateTasksPanel(); }
+        // v0.13.2 H-07：done 只回写**本轮上下文**的会话名（turnDonePlan 单源判定）。
+        // 旧轮 done 晚到、当前视图已是别的会话 → 不改全局 currentSession（此前消息写错会话的根因）。
+        const donePlan=turnDonePlan(turn, ev.session, {currentSession, viewEpoch});
+        if(!donePlan.render){ console.log('[MingDao] H-07 done 已忽略（视图已切走）'); return; }
+        currentSession=donePlan.session; update(); refreshSessions(); updateTasksPanel(); }
     };
     await handleEvents(resp.body, onEvent);
     if (resyncInFlight) await resyncInFlight.catch(() => {});
@@ -1890,6 +1926,42 @@ async function stopTurnFromButton(){
   }
   stopping=false; setBtn(); renderWorkStatus();
   renderBanner({text:'⚠ 停止失败：'+((res&&res.why)||'未知原因')+'。可再点一次「■ 停止」。', warn:true});
+}
+
+/**
+ * v0.13.2 H-07：等本轮真正收尾（finally 把 generating 置 false）。轮询 40ms，不新增网络请求。
+ * @param {number} [maxMs]
+ * @returns {Promise<boolean>} true=已收尾；false=超时仍在生成
+ */
+async function waitForTurnIdle(maxMs){
+  const limit=Number(maxMs)>0?Number(maxMs):12000;
+  const t0=Date.now();
+  while(generating && Date.now()-t0<limit){
+    await new Promise((r)=>setTimeout(r,40));
+  }
+  return !generating;
+}
+
+let switchGuardBusy=false;
+/**
+ * v0.13.2 H-07：生成中切换 / 新建会话的**唯一**守卫。
+ * 返回 true=可以切（生成中则已确认「停止并切换」→ abort → 等回合收尾）；false=不切。
+ * 绝不无确认地切走；用户取消或仍在停止（无法确认已停）时保持原视图，避免 A/B 两轮串写。
+ */
+async function guardSessionSwitch(){
+  if(switchGuardBusy) return false;
+  const d=switchGuardDecision({generating, stopping});
+  if(d.action==='switch') return true;
+  if(d.action==='blocked'){ renderBanner({text:'⚠ '+d.message, warn:true}); return false; }
+  switchGuardBusy=true;
+  try{
+    const ok=await uiConfirm(d.message);
+    if(!ok) return false;
+    await stopTurnFromButton();
+    const idle=await waitForTurnIdle(12000);
+    if(!idle){ renderBanner({text:'⚠ 本轮仍在停止中，暂不切换会话；停止完成后请再点一次。', warn:true}); return false; }
+    return !generating;
+  } finally { switchGuardBusy=false; }
 }
 
 // —— 输入框上方工作状态条（P0-1 起由下面的 #runStrip 常驻状态条取代；保留本行作为既有守卫的定位锚点）
@@ -3254,6 +3326,38 @@ function renderCapabilityMatrix() {
     box.textContent = limits.join(' · ');
     box.setAttribute('data-kw', platformLimitSearchText(currentPlatform()));
   }
+  // v0.13.2 U6：四态验证矩阵（同一单一真源；与 9 行可用性矩阵相邻渲染）。
+  renderCapabilityVerification();
+}
+
+/**
+ * v0.13.2 U6：能力四态验证矩阵渲染（代码支持 / 本地测试 / 线上已验证 / 真机已验证）。
+ * 数据来自 capability-matrix.js#CAPABILITY_VERIFY_ROWS；「未验证」照实显示，不拿单测冒充真机。
+ * 行同样带 .cfg-searchable + data-kw → 复用设置搜索过滤。
+ */
+function renderCapabilityVerification(){
+  const head=$('#capVerifyHeadRow'), body=$('#capVerifyBody'); if(!head||!body) return;
+  const legend=$('#capVerifyLegend'); if(legend) legend.textContent=VERIFY_LEGEND;
+  head.textContent='';
+  for(const col of CAPABILITY_VERIFY_COLUMNS){ const th=document.createElement('th'); th.textContent=col; head.appendChild(th); }
+  body.textContent='';
+  for(const row of CAPABILITY_VERIFY_ROWS){
+    const tr=document.createElement('tr');
+    tr.className='cfg-searchable cap-row cap-verify-row';
+    tr.setAttribute('data-kw', verifyRowSearchText(row));
+    const nameTd=document.createElement('td'); nameTd.textContent=row.name; tr.appendChild(nameTd);
+    for(const state of [row.code, row.local, row.live, row.device]){
+      const td=document.createElement('td');
+      const text=verifyCell(state);
+      td.className='cap-cell '+(text==='✓'?'cap-yes':text==='—'?'cap-no':'cap-unknown');
+      td.textContent=text;
+      td.setAttribute('aria-label', text==='✓'?'已验证':text==='—'?'不支持':'未验证');
+      tr.appendChild(td);
+    }
+    tr.title=(row.liveEvidence?('线上证据：'+row.liveEvidence+'；'):'')+
+      (row.localTests&&row.localTests.length?('本地测试：'+row.localTests.join('、')):'');
+    body.appendChild(tr);
+  }
 }
 
 // —— 设置搜索：输入即过滤字段（不匹配项带 hidden），命中项高亮 ——
@@ -3270,8 +3374,9 @@ function runSettingsSearch(q) {
     const first = rows.find((r) => !r.el.hidden && r.el.closest && r.el.closest('.cfg-panel'));
     if (first) showCfgPanel(first.el.closest('.cfg-panel').dataset.panel || cfgPanel);
     document.querySelectorAll('#cfgModal .cfg-nav-btn').forEach((b) => {
-      const panel = b.dataset.panel;
-      const any = rows.some((r) => !r.el.hidden && r.el.closest && r.el.closest('.cfg-panel') && r.el.closest('.cfg-panel').dataset.panel === panel);
+      // v0.13.2 U6：一个导航组可含多个既有面板（data-sections）；命中任一即不算 no-hit。
+      const sections = new Set(cfgSectionsFor(b));
+      const any = rows.some((r) => !r.el.hidden && r.el.closest && r.el.closest('.cfg-panel') && sections.has(r.el.closest('.cfg-panel').dataset.panel));
       b.classList.toggle('no-hit', !any);
     });
   } else {
@@ -3559,7 +3664,7 @@ function applyAppModeUI(enabled, gate){
   b.setAttribute('aria-describedby','appDestBar'); // U3-2：数据去向条里说明禁用/缺 Key/回落原因
   if(!cfgOn){
     b.classList.remove('on'); b.setAttribute('aria-pressed','false'); b.textContent='🔍';
-    b.title=base+' · 全局配置：关（appApi.enabled 未开启）——本轮开关已禁用；请在 config.json 设 appApi.enabled: true 后重启服务。';
+    b.title=base+' · 全局配置：关（appApi.enabled 未开启）——本轮开关已禁用；可在 设置 → 应用模式 中开启（保存后立即生效，无需重启）。';
     applyAttachModeHint(false);
     renderAppDestBar();
     return;
@@ -3574,13 +3679,14 @@ function applyAppModeUI(enabled, gate){
 }
 
 /**
- * v0.13.0 U3-6（最小）：应用模式开启时，附件按钮的文案明确「不会上传」（Web 尚未接入 Files）。
+ * v0.13.2 M-08：应用模式附件规则——文本附件随本轮消息发送（与落盘一致）；图片需 Files API，
+ * Web 未接 → 明确不支持。按钮 title/aria-label 同步这条规则（不再说"附件不会上传"）。
  * @param {boolean} on
  */
 function applyAttachModeHint(on){
   const at=$('#attachBtn'); if(!at) return;
-  at.title='上传图片或文本文件（图片需支持视觉的模型）'+(on?' · 应用模式下附件不会上传到 DeepSeek（Web 尚未接入 Files），请关闭应用模式后再用附件':'');
-  at.setAttribute('aria-label',on?'添加附件（应用模式下不会上传）':'添加附件');
+  at.title='上传图片或文本文件（图片需支持视觉的模型）'+(on?' · 应用模式下文本附件会随消息发送；图片暂不支持（Web 未接 Files），请关闭应用模式后再发图片':'');
+  at.setAttribute('aria-label',on?'添加附件（应用模式仅支持文本附件，图片暂不支持）':'添加附件');
 }
 
 /**
@@ -3691,6 +3797,8 @@ async function init(){
     $('#toTotal').value=to.totalMs?Math.round(to.totalMs/1000):'';
     $('#autoStartChk').checked=Boolean(j.autostart);
     $('#notifyChk').checked=j.notify!==false;
+    // v0.13.2：设置面板的 appApi.enabled 总闸开关回显 /api/state.appMode（与 🔍 按钮可用态同源）。
+    const appApiChk=$('#appApiEnabledChk'); if(appApiChk) appApiChk.checked=j.appMode===true;
     applyReasoningUI(j.reasoning);
     applyAppModeUI(j.appMode, j.appModeGate);
     setRouteSandbox(j);
@@ -3731,12 +3839,26 @@ window.addEventListener('focus',async()=>{
     if(d&&d.text){ input.value=d.text; input.style.height=Math.min(input.scrollHeight,200)+'px'; input.focus(); }
   }catch(e){}
 });
-// 设置多级菜单：左侧分组导航 ↔ 右侧面板切换（记住上次所在分组）
-let cfgPanel='models';
+// 设置多级菜单：左侧 6 组导航 ↔ 右侧既有面板切换（记住上次所在组）。
+// v0.13.2 U6：一个组用 data-sections 列出一个或多个面板；showCfgPanel 仍接受**旧面板名**
+// （如 'capability'/'workspace'/'models'）→ 找到所属组，命令面板深链与搜索不回归。
+let cfgPanel='model';
+/** @param {any} name @returns {any} 组按钮（按组名直接命中，或按 data-sections 里的旧面板名命中） */
+function cfgNavButtonFor(name){
+  const btns=[...document.querySelectorAll('#cfgModal .cfg-nav-btn')];
+  return btns.find(b=>b.dataset.panel===name) || btns.find(b=>cfgSectionsFor(b).includes(String(name||''))) || null;
+}
+/** @param {any} btn @returns {string[]} 该组包含的既有面板名 */
+function cfgSectionsFor(btn){
+  const raw=String((btn&&btn.dataset.sections)||(btn&&btn.dataset.panel)||'');
+  return raw.split(',').map(s=>s.trim()).filter(Boolean);
+}
 function showCfgPanel(name){
-  cfgPanel=name;
-  document.querySelectorAll('.cfg-nav-btn').forEach(b=>b.classList.toggle('active', b.dataset.panel===name));
-  document.querySelectorAll('.cfg-panel').forEach(p=>p.classList.toggle('active', p.dataset.panel===name));
+  const btn=cfgNavButtonFor(name);
+  cfgPanel=btn?(btn.dataset.panel||name):name;
+  const sections=new Set(cfgSectionsFor(btn));
+  document.querySelectorAll('#cfgModal .cfg-nav-btn').forEach(b=>b.classList.toggle('active', b===btn));
+  document.querySelectorAll('#cfgModal .cfg-panel').forEach(p=>p.classList.toggle('active', sections.size?sections.has(p.dataset.panel):p.dataset.panel===name));
 }
 document.querySelectorAll('.cfg-nav-btn').forEach(b=>{ b.onclick=()=>showCfgPanel(b.dataset.panel); });
 /** P1-2：命令面板「打开设置」与深链复用同一入口（可指定分组）。 */
@@ -4029,6 +4151,8 @@ async function reloadModels(){
     runState.permissionMode=String(j.permission||'ask'); runState.permissionSource=String(j.permissionSource||'');
     applyReasoningUI(j.reasoning);
     applyAppModeUI(j.appMode, j.appModeGate);
+    // 保存 appApiEnabled 后 reloadModels 刷新 /api/state → 同步设置面板勾选 + 🔍 按钮可用态（无需刷新页面）。
+    const appApiChk=$('#appApiEnabledChk'); if(appApiChk) appApiChk.checked=j.appMode===true;
     renderWorkStatus();
     renderSessionSettings();
     renderEmptyState();
@@ -4182,7 +4306,7 @@ let cfgMsgTimer=null; // 顶栏 #cfgMsg 成功态 4s 自动隐藏的计时器（
 function readSettingsForm(){
   const to={}; const ft=Number($('#toFirstToken')?.value), si=Number($('#toStreamIdle')?.value), tt=Number($('#toTotal')?.value);
   if(ft>0) to.firstTokenMs=Math.round(ft*1000); if(si>0) to.streamIdleMs=Math.round(si*1000); if(tt>0) to.totalMs=Math.round(tt*1000);
-  const payload={sandbox:$('#sbxSel')?.value, routing:Boolean($('#routeChk')?.checked), contextBudget:Number($('#budgetInput')?.value), autostart:Boolean($('#autoStartChk')?.checked), notify:Boolean($('#notifyChk')?.checked)};
+  const payload={sandbox:$('#sbxSel')?.value, routing:Boolean($('#routeChk')?.checked), contextBudget:Number($('#budgetInput')?.value), autostart:Boolean($('#autoStartChk')?.checked), notify:Boolean($('#notifyChk')?.checked), appApiEnabled:Boolean($('#appApiEnabledChk')?.checked)};
   if(Object.keys(to).length) payload.timeout=to;
   return payload;
 }
@@ -4246,6 +4370,11 @@ async function applyConfig(payload, revertTarget){
     return true;
   }
   const err=String((j&&j.error)||('HTTP '+(r?r.status:'网络错误')));
+  // v0.13.2：appApi.enabled 开关保存失败 → 勾选回退到当前生效态（状态不变；服务端 draft 未 commit）。
+  // typeof 守卫：ui-u4 用受限 new Function 跑本函数，不注入 appModeGateCache（真实页面里必有）。
+  if(payload.appApiEnabled!==undefined && typeof appModeGateCache!=='undefined'){
+    const chk=$('#appApiEnabledChk'); if(chk) chk.checked=appModeGateCache?appModeGateCache.enabled===true:false;
+  }
   // 行内错误：弹窗开着 → #cfgSaveMsg（不自动消失）；弹窗关着（模型/权限即时切换）→ 顶栏 #cfgMsg + banner。
   if(m){ m.textContent='✖ '+err; m.classList.remove('u-ok'); m.classList.add('u-err'); m.hidden=false; clearTimeout(cfgMsgTimer); }
   if(cfgModalEl && !cfgModalEl.hidden) showCfgSaveMsg('✖ 保存失败：'+err+'（设置未保存）', 'err');
@@ -4354,7 +4483,12 @@ input.addEventListener('keydown',e=>{
   send();
 });
 input.addEventListener('input',()=>{ input.style.height='44px'; input.style.height=Math.min(input.scrollHeight,200)+'px'; });
-$('#newChat').onclick=()=>{ finalizeCurrentSession(); currentSession=null; chatEl.innerHTML=''; clearBanners(); resetTraceState(); resetSessionWindow(); renderEmptyState(); renderCrumb(); refreshSessions(); };
+$('#newChat').onclick=async()=>{
+  // v0.13.2 H-07：生成中新建必须先确认「停止并切换」；取消则原视图不动。
+  if(!(await guardSessionSwitch())) return;
+  viewEpoch+=1; // 新视图代次：旧轮的晚到 done/帧不再归属当前视图
+  finalizeCurrentSession(); currentSession=null; chatEl.innerHTML=''; clearBanners(); resetTraceState(); resetSessionWindow(); renderEmptyState(); renderCrumb(); refreshSessions();
+};
 $('#sessMgrBtn').onclick=openSessModal;
 /** 关闭会话管理（关闭按钮 / Esc 共用）。 */
 function closeSessModal(){ closeOverlay($('#sessModal')); }
@@ -4372,12 +4506,19 @@ async function openSessModal(){
       const div=document.createElement('div'); div.className='list-row list-row-md';
       div.innerHTML='<span class="u-grow">'+esc(s.label)+'</span>';
       const rn=document.createElement('button'); rn.textContent='重命名'; rn.classList.add('btn-compact'); rn.onclick=async()=>{ const t=await uiPrompt('新标题：', s.file.replace(/\.jsonl$/,'')); if(!t) return; const rr=await fetch('/api/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'rename',file:s.file,title:t})}); const jj=await rr.json().catch(()=>({error:'失败'})); if(jj.ok){ await refreshSessions(); openSessModal(); } else uiAlert(jj.error||'重命名失败'); };
-      const dl=document.createElement('button'); dl.textContent='删除'; dl.className='danger'; dl.classList.add('btn-compact'); dl.onclick=async()=>{ if(!await uiConfirm('删除会话 '+s.file+'？此操作不可恢复。')) return; const rr=await fetch('/api/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'delete',file:s.file})}); const jj=await rr.json().catch(()=>({error:'失败'})); if(jj.ok){ if(currentSession===s.file){ currentSession=null; chatEl.innerHTML=''; clearBanners(); resetSessionWindow(); renderEmptyState(); } await refreshSessions(); openSessModal(); } else uiAlert(jj.error||'删除失败'); };
+      const dl=document.createElement('button'); dl.textContent='删除'; dl.className='danger'; dl.classList.add('btn-compact'); dl.onclick=async()=>{ if(generating&&currentSession===s.file){ uiAlert('本轮仍在生成：请先停止本轮，再删除当前会话。'); return; } if(!await uiConfirm('删除会话 '+s.file+'？此操作不可恢复。')) return; const rr=await fetch('/api/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'delete',file:s.file})}); const jj=await rr.json().catch(()=>({error:'失败'})); if(jj.ok){ if(currentSession===s.file){ viewEpoch+=1; currentSession=null; chatEl.innerHTML=''; clearBanners(); resetSessionWindow(); renderEmptyState(); } await refreshSessions(); openSessModal(); } else uiAlert(jj.error||'删除失败'); };
       div.appendChild(rn); div.appendChild(dl); list.appendChild(div);
     }
   }
 }
-$('#sessions').onchange=e=>{ if(e.target.value){ loadSession(e.target.value); } else { finalizeCurrentSession(); currentSession=null; chatEl.innerHTML=''; clearBanners(); resetTraceState(); resetSessionWindow(); renderEmptyState(); renderCrumb(); } };
+$('#sessions').onchange=async e=>{
+  const v=e.target.value;
+  if(v===(currentSession||'')) return; // 点自己：没有切换，不打扰生成
+  // v0.13.2 H-07：生成中切换会话先确认「停止并切换」；取消 → 下拉回到当前会话，视图不动。
+  if(!(await guardSessionSwitch())){ e.target.value=currentSession||''; return; }
+  viewEpoch+=1;
+  if(v){ loadSession(v); } else { finalizeCurrentSession(); currentSession=null; chatEl.innerHTML=''; clearBanners(); resetTraceState(); resetSessionWindow(); renderEmptyState(); renderCrumb(); }
+};
 
 // ============================================================================
 // UI v2 §13.3 交付物：右栏列表 + 只读预览抽屉 + 行内文件操作
@@ -5520,11 +5661,16 @@ function toggleComposerMore(){
   updateRunEntry();
 })();
 
-// v0.13.0 U3-6（最小）：应用模式开启时选了附件 → 立即说明「不会上传」（Web 尚未接入 Files）。
+// v0.13.2 M-08：应用模式开启时选了附件 → 文本附件随本轮发送；图片明确不支持（不静默丢）。
 $('#fileInput').addEventListener('change',()=>{
   if(!$('#appSearchBtn')?.classList.contains('on')) return;
   if(!attachments.length) return;
-  renderBanner({text:'⚠ 应用模式下附件不会上传到 DeepSeek（Web 尚未接入 Files）。请关闭应用模式后再用附件；否则本轮只发送文字。', warn:true});
+  const gate=appModeAttachmentGate(attachments);
+  if(!gate.ok){
+    renderBanner({text:'⚠ '+gate.error, warn:true});
+    return;
+  }
+  renderBanner({text:'ℹ 应用模式下文本附件会随本轮消息发送（与落盘一致）；图片暂不支持（Web 未接 Files）。', warn:false});
 });
 
 // v0.13.0 U3-1：历史协议块的「引用 ↔ 来源」定位——点编号/定位：展开所在 details、滚到目标、短暂高亮。

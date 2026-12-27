@@ -174,9 +174,10 @@ function runStream(frames, opts = {}) {
   ok(app.includes('else if (ev?.streamSeq != null) return;'), 'ignore 只跳过有 streamSeq 的重复帧（无 streamSeq 帧业务照常）');
   ok(app.includes("msg._traj.push({kind:'tool', seq:ev.seq") && app.includes('runningTools.delete(ev.seq)'), '工具配对仍用既有 seq（不得被 streamSeq 顶替）');
   ok(app.includes("else if (gate.action === 'resync') { beginResync(gate.gap, ev.streamSeq); return; }"), 'resync 走 beginResync(gap, atSeq)，不继续渲染当前帧');
-  ok(app.includes('resyncPlan({ gap, hasSession: !!currentSession })'), '按 resyncPlan 决定救援方式');
+  // v0.13.2 H-07：resync 的 file 归属改读本轮 turnContext（turn.session），不再读全局 currentSession。
+  ok(app.includes('resyncPlan({ gap, hasSession: !!turn.session })'), '按 resyncPlan 决定救援方式');
   ok(
-    /plan\.mode === 'snapshot'[\s\S]{0,200}await loadSession\(currentSession\)/.test(app),
+    /plan\.mode === 'snapshot'[\s\S]{0,200}await loadSession\(turn\.session\)/.test(app),
     'snapshot 复用 loadSession 整窗重渲染'
   );
   ok(!app.includes("fetch('/api/events?file='"), 'B1 客户端不消费 /api/events（会话事件→UI 投影属 B2）');

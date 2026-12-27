@@ -193,3 +193,93 @@ export function platformLimits(platform) {
 export function platformLimitSearchText(platform) {
   return platformLimits(platform).join(' ') + ' 平台 限制 沙箱 Linux bubblewrap 应用模式 API Key';
 }
+
+// ===========================================================================
+// v0.13.2 U6：能力「四态」验证矩阵（报告1 §8.3：沿用现有 9 项能力矩阵，增加
+// 「代码支持／本地测试／线上已验证／真机已验证」四态，避免一个"支持"涵盖所有含义）。
+//
+// 诚实性口径（必须与 docs/MANUAL-ACCEPTANCE.md 一致——未验证就写未验证）：
+//   · 代码支持：由能力行的 cli||webui 派生（源码证据见 CAPABILITY_ROWS 的 evidence）；
+//   · 本地测试：有自动化断言（localTests 列出可复查的测试文件）；
+//   · 线上已验证：只有 docs/LIVE-ACCEPTANCE-0.13.2.md 里**真实跑过 PASS** 的 4 项打 ✓
+//     （联网搜索 / 文件输入 Files / ASR / TTS）；其它一律「未验证」，不拿 mock 冒充；
+//   · 真机已验证：docs/MANUAL-ACCEPTANCE.md 记录真机/读屏验收**未完成** → 9 行全部「未验证」。
+// 任何单测通过都不升级这两列；台账有真机结论后才改这里。
+// ===========================================================================
+
+export const CAPABILITY_VERIFY_COLUMNS = Object.freeze(['能力', '代码支持', '本地测试', '线上已验证', '真机已验证']);
+
+/** 四态图例（渲染在表格上方 / 搜索关键字也带上）。 */
+export const VERIFY_LEGEND =
+  '四态：代码支持（源码证据）/ 本地测试（自动化断言）/ 线上已验证（真实账号实跑 PASS）/ 真机已验证（真机人工验收）。' +
+  '「未验证」不等于不支持，也不等于已失败——只是本轮没有证据。';
+
+/**
+ * 每行的验证状态（单一真源；不写进 HTML）。live 只列 2026-12-27 实跑的 4 项：
+ * 见 docs/LIVE-ACCEPTANCE-0.13.2.md 的第 2/3/4/5 项（search / files / tts / asr）。
+ * @type {Record<string, {localTests: string[], live: boolean}>}
+ */
+const VERIFY_META = {
+  联网搜索: { localTests: ['test/app-mode.js', 'test/deepseek-app-contract.js'], live: true },
+  深度思考搜索: { localTests: ['test/app-mode.js', 'test/deepseek-app-contract.js'], live: false },
+  阅读链接: { localTests: ['test/app-mode-roundtrip.js', 'test/deepseek-app-contract.js'], live: false },
+  '文件输入（Files）': { localTests: ['test/app-command.js', 'test/deepseek-app-contract.js'], live: true },
+  安全校验: { localTests: ['test/app-mode.js', 'test/deepseek-app-contract.js'], live: false },
+  会话标题: { localTests: ['test/app-mode-roundtrip.js', 'test/smoke.js'], live: false },
+  latest_reminder: { localTests: ['test/app-mode-roundtrip.js', 'test/deepseek-app-contract.js'], live: false },
+  语音识别ASR: { localTests: ['test/app-command.js', 'test/deepseek-app-contract.js'], live: true },
+  语音合成TTS: { localTests: ['test/app-command.js', 'test/deepseek-app-contract.js'], live: true },
+};
+
+/**
+ * 四态验证行（与 CAPABILITY_ROWS 一一对应、同序）。
+ * @type {ReadonlyArray<Readonly<{name: string, code: boolean, local: boolean, live: 'verified'|'unverified', device: 'verified'|'unverified', localTests: readonly string[], liveEvidence: string}>>}
+ */
+export const CAPABILITY_VERIFY_ROWS = Object.freeze(
+  CAPABILITY_ROWS.map((r) => {
+    // 「语音识别 ASR」在数据里的 name 带空格；VERIFY_META 用无空格键更稳，这里两种都认。
+    const m = VERIFY_META[r.name] || VERIFY_META[String(r.name).replace(/\s+/g, '')] || { localTests: [], live: false };
+    return Object.freeze({
+      name: r.name,
+      // 代码支持：CLI 或 WebUI 至少一侧有源码证据（两侧都没有才 false）。
+      code: r.cli === true || r.webui === true,
+      local: m.localTests.length > 0,
+      live: m.live ? 'verified' : 'unverified',
+      // 真机：MANUAL-ACCEPTANCE.md（2026-12-27）无真机/读屏验收记录 → 全部未验证。
+      device: 'unverified',
+      localTests: Object.freeze([...m.localTests]),
+      liveEvidence: m.live ? 'docs/LIVE-ACCEPTANCE-0.13.2.md' : '',
+    });
+  })
+);
+
+/**
+ * 四态单元格显示：
+ *   true / 'verified' → ✓；false / 'unsupported' → —；'unverified'（或缺省）→ 未验证。
+ * @param {unknown} state
+ * @returns {string}
+ */
+export function verifyCell(state) {
+  if (state === true || state === 'verified') return '✓';
+  if (state === false || state === 'unsupported') return '—';
+  return '未验证';
+}
+
+/**
+ * 四态行的搜索关键字（设置搜索按它过滤；用户搜「已验证 / 未验证 / 真机 / 本地测试」都能命中）。
+ * @param {any} row
+ * @returns {string}
+ */
+export function verifyRowSearchText(row) {
+  const r = row || {};
+  const parts = [
+    r.name || '',
+    '代码支持', r.code === true ? '代码支持 支持' : '代码支持 不支持',
+    '本地测试', r.local === true ? '本地测试 已测' : '本地测试 未测',
+    '线上已验证', r.live === 'verified' ? '线上已验证 已验证' : '线上已验证 未验证',
+    '真机已验证', r.device === 'verified' ? '真机已验证 已验证' : '真机已验证 未验证',
+    ...(Array.isArray(r.localTests) ? r.localTests : []),
+    r.liveEvidence || '',
+  ];
+  return parts.join(' ');
+}

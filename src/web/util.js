@@ -2,6 +2,8 @@
 // v0.12.6（MDH-M-002）：应用模式历史协议块投影的 HTML 渲染（投影纯函数在 app-projection.js；
 // 那里不依赖本文件，避免把被 tsconfig exclude 的 util.js 拉进 Node 端类型检查）。
 import { projectAppContent } from './app-projection.js';
+// v0.13.2 U6：Markdown 行内/表格规则与交付物预览（preview.js）共享同一实现。
+import { inlineMarkdown, isTableStart, markdownTableHtml, tableCells } from './markdown-core.js';
 // 从 app.js 拆分（v0.2.8 C2）：这些函数被消息渲染/轨迹/设置等多处复用，独立成模块便于维护与测试。
 
 export const $ = (s) => document.querySelector(s);
@@ -84,17 +86,10 @@ export function renderMarkdown(text) {
       list = null;
     }
   };
-  // 行内元素（审计 P1-3：内容与 codeLang 均经 esc 转义防 XSS）
-  const inline = (l) => {
-    let s = esc(l);
-    s = s
-      .replace(/`([^`]+)`/g, '<code>$1</code>')
-      .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
-      .replace(/\*([^*\s][^*]*)\*/g, '<i>$1</i>')
-      .replace(/\[([^\]]+)\]\((https?:\/\/[^\s'"<>)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
-    return s;
-  };
-  for (const line of lines) {
+  // 行内元素（审计 P1-3：内容与 codeLang 均经 esc 转义防 XSS）——规则共享自 markdown-core.js。
+  const inline = (l) => inlineMarkdown(esc(l));
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
     const t = line.trim();
     if (t.startsWith('```')) {
       if (code === null) {
@@ -112,6 +107,21 @@ export function renderMarkdown(text) {
     if (t === '') {
       flushList();
       flushPara();
+      continue;
+    }
+    // v0.13.2 U6：表格支持与 preview.js 共用同一识别/渲染（此前只有预览能渲染表格）。
+    if (isTableStart(lines, i)) {
+      flushList();
+      flushPara();
+      const head = tableCells(t).map((c) => inline(c));
+      const rows = [];
+      i += 2;
+      while (i < lines.length && lines[i].trim().includes('|') && lines[i].trim() !== '') {
+        rows.push(tableCells(lines[i]).map((c) => inline(c)));
+        i += 1;
+      }
+      i -= 1;
+      out += markdownTableHtml(head, rows);
       continue;
     }
     const h = t.match(/^(#{1,6})\s+(.*)$/);
@@ -148,7 +158,7 @@ export function renderMarkdown(text) {
       out += '<blockquote>' + inline(t.replace(/^>\s?/, '')) + '</blockquote>';
       continue;
     }
-    if (/^(-{3,}|\*{3,})$/.test(t)) {
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(t)) {
       flushList();
       flushPara();
       out += '<hr>';

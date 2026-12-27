@@ -37,7 +37,7 @@ function healthyNodes() {
   for (const sel of V.PROBE_SELECTORS) {
     nodes[sel] = { present: true, count: 1, visible: true, children: 1, rect: { x: 0, y: 0, width: 10, height: 10, right: 10, bottom: 10 }, text: '' };
   }
-  nodes['.cfg-nav-btn'].count = 11;
+  nodes['.cfg-nav-btn'].count = 6; // v0.13.2 U6：设置导航 11 组 → 6 组
   nodes['#paletteList'].children = 5;
   nodes['#chat .msg-user'].count = 1;
   nodes['#chat .msg-ai'].count = 1;

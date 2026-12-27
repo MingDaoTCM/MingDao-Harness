@@ -346,12 +346,21 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
       draft.sync = draft.sync || {};
       draft.sync.auto = body.syncAuto === true || body.syncAuto === 'on';
     }
+    // v0.13.2（用户反馈）：设置面板直接开关应用模式总闸 appApi.enabled——不用手改 config.json、不用重启。
+    // 只接受 strict boolean（避免 "false" 字符串/其它真值被误当开启）；先在副本上改，persist 成功后才 commit。
+    if (body.appApiEnabled !== undefined) {
+      if (typeof body.appApiEnabled !== 'boolean') {
+        return json(res, 400, { error: 'appApiEnabled 必须是 true 或 false（应用模式总开关）' });
+      }
+      draft.appApi = { ...(draft.appApi && typeof draft.appApi === 'object' ? draft.appApi : {}), enabled: body.appApiEnabled };
+      next.appApiEnabled = body.appApiEnabled;
+    }
     draft.model = next.model;
     draft.permission = next.permission;
     // v0.10.1（报告2 M-07）：写盘失败必须如实 500 + ok:false，绝不能仍回 200（磁盘满/只读时用户会以为生效）。
     // v0.11.0（#8）：写盘失败时也**不得**让进程内 cfg 生效——落盘成功后才把副本提交回内存。
     if (!(await persistConfig(draft))) return true;
-    for (const k of ['model', 'permission', 'sandbox', 'routing', 'contextBudget', 'timeout', 'reasoningByModel', 'notify', 'sync']) {
+    for (const k of ['model', 'permission', 'sandbox', 'routing', 'contextBudget', 'timeout', 'reasoningByModel', 'notify', 'sync', 'appApi']) {
       if (draft[k] === undefined) delete cfg[k];
       else cfg[k] = draft[k];
     }
@@ -365,7 +374,7 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
     }
     // 超时在 createProvider 时按 cfg 固化进实例，改后清缓存让新值即时生效（否则要重启）
     if (timeoutChanged) dropProviderCache('timeout');
-    json(res, 200, { ok: true, model: state.modelName, permission: cfg.permission, sandbox: cfg.sandbox, routing: cfg.routing?.enabled, contextBudget: cfg.contextBudget, reasoningEffort: cfg.reasoningByModel?.[state.modelName] ?? cfg.reasoningEffort, autostart: autostartDesired !== null ? autostartStatus() : undefined, notify: cfg.notify !== false });
+    json(res, 200, { ok: true, model: state.modelName, permission: cfg.permission, sandbox: cfg.sandbox, routing: cfg.routing?.enabled, contextBudget: cfg.contextBudget, reasoningEffort: cfg.reasoningByModel?.[state.modelName] ?? cfg.reasoningEffort, autostart: autostartDesired !== null ? autostartStatus() : undefined, notify: cfg.notify !== false, appApiEnabled: cfg.appApi?.enabled === true, appMode: cfg.appApi?.enabled === true });
     return true;
   }
 

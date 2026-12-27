@@ -1,6 +1,6 @@
 # MingDao-Harness 架构设计
 
-> 版本口径：v0.13.2（新增 `token-budget.js`，模块数 +1；v0.13.0 的 `web/permission-gate.js`、`providers/guarded-fetch.js` 已含）。本文档覆盖 `src/` 全部 **107** 个模块（`find src -name '*.js' | wc -l` = 107），
+> 版本口径：v0.13.2（新增 `token-budget.js` 与 `web/markdown-core.js`，模块数 +2；v0.13.0 的 `web/permission-gate.js`、`providers/guarded-fetch.js` 已含）。本文档覆盖 `src/` 全部 **108** 个模块（`find src -name '*.js' | wc -l` = 108），
 > 按层给出每个模块的职责与它守住的那条不变量；判定以文件头注释与实际实现为准，不做推断性描述。
 >
 > 阅读顺序建议：§2 模块索引（查「某件事归谁管」）→ §3 数据流（看一次回合怎么走）→ §4 已知边界（看它**保证不了**什么）。
@@ -147,6 +147,7 @@ MingDao 是一个「模型循环 + 工具 + 权限」内核，纯 Node.js ≥ 18
 - `web/viewmodel.js`（v0.7.0 §1.2）—— 前端的**纯计算层**：`sideNavLayout`（三档断点下的左栏形态）、`errCardParts`（错误卡文案分解）、`runStripView`（状态条六字段）、`traceRoundView`（轨迹一轮的视图模型）以及它们依赖的格式化助手。**不读 DOM、不读全局**，因此可以被 node 直测；`app.js` 只负责把结果渲染到 DOM。
   为什么抽出来：此前 `app.js` 3252 行、可执行覆盖 0%，只靠源码正则守卫——UI 改动的"绿"等于"文本没变"。
 - `web/preview.js`（v0.11.2，UI v2 §13.3/§13.1）—— 交付物预览与「编辑重发」的**纯计算层**：`artifactKindOf`/`extOf`/`artifactMime`（类型判定与服务端 `/api/artifact` 共用同一份扩展名表，`.svg` 归文本）、`csvPreview`（引号/逗号/换行/CRLF/BOM）、`markdownMini`（**先转义再转换**，标题/列表/粗体/行内代码/代码块/表格/链接，XSS 安全）、`previewLines`/`codeLines`（200 行截断与行号数据）、`truncateKeepFor`（UI 用户消息次序 → 会话 messages 下标 = truncate 的 keep）、`artifactRowView`/`fmtBytes`/`fmtArtifactTime`（列表行）。**不读 DOM、不读全局、不 import util.js**（util.js 依赖 document，且被 tsconfig.full 排除），因此可被 node 直测、也可被服务端 import。
+- `web/markdown-core.js`（v0.13.2 U6）—— 聊天正文（`util.js#renderMarkdown`）与交付物预览（`preview.js#markdownMini`）**共享的 Markdown 规则单一实现**：`escapeHtml` / `safeHref` / `inlineMarkdown`（code·粗体·斜体·仅 http(s) 链接）/ `tableCells` / `isTableSep` / `isTableStart` / `markdownTableHtml`。修掉两套解析器漂移：有序列表 `<ol>`（预览此前总出 `<ul>`）、表格（此前只有预览支持）、行内/链接/XSS 口径。块级输出形态仍各归调用方（聊天带高亮+复制按钮、预览逐行 span）。零 DOM、零全局，可 node 直测。
 - `web/app-projection.js`（v0.12.6，MDH-M-002 / 报告3 H-04）—— 应用模式历史协议块的**展示投影**（纯函数，零 IO）：`projectAppContent` 把存储的 Anthropic 原始块数组投影为安全展示模型（text/thinking/searches/fetches/citations/refusals/unknown），`appContentToText` 给检索索引用；**绝不 `String(array)`、不修改传入 content、纯文本会话原样直通**。
 - `web/capability-matrix.js`（v0.11.2，UI v2 §4.8 / M3）—— 设置 ›「能力与平台」9 行矩阵的**单一真源**：`CAPABILITY_ROWS`（能力 / CLI / WebUI / 说明 + `evidence` 源码证据）/ `CAPABILITY_COLUMNS` / `cellMark` / `rowSearchText`（设置搜索的 `data-kw`）/ `platformLimits`（平台限制文案，随平台名变化、模块内不写死平台）/ `currentPlatform`（node 取 `process.platform`，浏览器无 `process` 时按 UA 归一到同名集合）。**不读 DOM**：`app.js#renderCapabilityMatrix` 只负责渲染；`test/capability-matrix.js` 用 `readFileSync` 断言每个 CLI ✓ 的参数/接线真实存在（矩阵不得变成宣传），WebUI — 只做弱断言（前端无该入口字面量）。
 - `web/util.js` / `web/app.js` —— 前端：`util.js` 是零状态工具（选择器/转义/Markdown/格式化），`app.js` 是页面主脚本（消息渲染与轨迹、设置面板、自绘气泡与模态框）—— 地址带 `?token=` 时记入 `sessionStorage` 并从地址栏移除，此后请求统一附加 `X-MingDao-Token`。
@@ -190,8 +191,8 @@ MingDao 是一个「模型循环 + 工具 + 权限」内核，纯 Node.js ≥ 18
 - `help.js` —— 帮助文本的唯一来源：CLI 与 REPL 各用 `variant` 声明自己多出来的那几行 —— 两个入口的差异必须是显式的，不允许各存一份正文。
 - `index.js` —— 库公共 API：导出 `@stable`（minor 内向后兼容）与 `@experimental` 两组能力，契约与示例见 DEVELOPER.md。
 
-模块计数核对：以 `find src -name '*.js' | wc -l` 实测 **107** 个为准（v0.13.2 新增 `token-budget.js`；v0.13.0 新增 `web/permission-gate.js`、`providers/guarded-fetch.js`）；其中 §2.7 的
-`web/util.js` / `web/app.js` 一条覆盖 2 个文件、`web/viewmodel.js` / `web/preview.js` / `web/capability-matrix.js` / `web/app-projection.js` / `web/permission-gate.js` 单列，故条目覆盖 **107** 个 `src/**/*.js`（每版本以 `find` 实测为准）。
+模块计数核对：以 `find src -name '*.js' | wc -l` 实测 **108** 个为准（v0.13.2 新增 `token-budget.js`、`web/markdown-core.js`；v0.13.0 新增 `web/permission-gate.js`、`providers/guarded-fetch.js`）；其中 §2.7 的
+`web/util.js` / `web/app.js` 一条覆盖 2 个文件、`web/viewmodel.js` / `web/preview.js` / `web/markdown-core.js` / `web/capability-matrix.js` / `web/app-projection.js` / `web/permission-gate.js` 单列，故条目覆盖 **108** 个 `src/**/*.js`（每版本以 `find` 实测为准）。
 
 ## 3. 数据流：一次 `runTurn` 的关键路径
 

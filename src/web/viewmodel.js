@@ -1155,7 +1155,7 @@ export function appDestView(p) {
   let reason = '';
   if (!enabled) {
     segments.push({ k: '数据去向', v: '未启用（不会调用 DeepSeek 应用接口）', kind: 'muted' });
-    reason = '本轮开关已禁用：全局配置 appApi.enabled=false（硬总开关）——在 config.json 里设为 true 并重启服务后才能启用。';
+    reason = '本轮开关已禁用：全局配置 appApi.enabled=false（硬总开关）——可在 设置 → 应用模式 中开启（保存后立即生效，无需重启）。';
   } else if (!keyReady) {
     segments.push({ k: '数据去向', v: '缺 API Key，暂不会发送', kind: 'warn' });
     reason = '未配置 DeepSeek API Key：请到「设置 › 模型与端点」填入 Key；未配置时应用模式请求会以缺 Key 失败。';
@@ -1163,7 +1163,8 @@ export function appDestView(p) {
     segments.push({ k: '数据去向', v: '数据将发送至 ' + recipient, kind: 'muted' });
     if (fellBack) reason = '配置的 ' + (configured || '原模型') + ' 不支持应用工具，实际模型已回落为 ' + model + '；可在回落 banner 点「恢复原模型」。';
   }
-  const attachHint = on ? '应用模式下附件不会上传：Web 尚未接入 Files，请关闭应用模式后再用附件。' : '';
+  // v0.13.2 M-08：文本附件随本轮消息发送（与落盘一致）；图片需 Files API（Web 未接）→ 明确不支持。
+  const attachHint = on ? '应用模式下文本附件会随消息发送；图片暂不支持（Web 未接 Files），请关闭应用模式后再发图片。' : '';
   return { state, segments, recipient, reason, attachHint };
 }
 
@@ -1339,4 +1340,113 @@ export function scrollChipView(p) {
     text: unread ? '有新内容 ↓' : '↓',
     label: unread ? '有新内容，回到最新消息' : '回到最新消息',
   };
+}
+
+// ===========================================================================
+// v0.13.2 H-07：生成中切换会话 / 新建的回合上下文隔离（审计 H-07）
+//
+// 背景：发请求、done 回写都读同一个全局 currentSession；A 会话生成中切到 B 后，A 的 done
+// 会把全局 currentSession 改回 A，界面却还显示 B —— 随后在 B 发送，消息就写进了 A。
+//
+// 修法（本节的纯函数是单一真源，app.js 只做 DOM 接线）：
+//   · 每轮在 send() 里建一个**冻结**的 turnContext = { session, msg, abortController, viewEpoch }；
+//     本轮所有请求/恢复/回写都只读它，不再重新读全局 currentSession。
+//   · viewEpoch 是"会话视图代次"：每次真正切换/新建/重载会话 +1。缓存它即可判断
+//     "当前视图还是本轮发起时的那个视图吗"（新对话的第一轮 session=null，只能靠 epoch 判别）。
+//   · 生成中切换/新建必须先确认「停止并切换」，abort 并等回合收尾后才切；不确认不切。
+// ===========================================================================
+
+/**
+ * 建一轮的不可变上下文。缺字段归一为 null / 0，冻结后任何人都改不了它。
+ * @param {{session?: any, msg?: any, abortController?: any, viewEpoch?: any}} [p]
+ */
+export function createTurnContext(p) {
+  const t = p || {};
+  const epoch = Number(t.viewEpoch);
+  return Object.freeze({
+    session: t.session == null || t.session === '' ? null : String(t.session),
+    msg: t.msg || null,
+    abortController: t.abortController || null,
+    viewEpoch: Number.isFinite(epoch) ? epoch : 0,
+  });
+}
+
+/**
+ * 当前视图是否仍是本轮发起时的那个视图（决定流式帧/进度是否还能往 DOM 里写）。
+ * 注意：切到 B 再切回 A 时 epoch 已变（视图是新载入的快照），旧轮不再向它渲染增量。
+ * @param {any} turn
+ * @param {{viewEpoch?: any}} [view]
+ */
+export function turnViewIsCurrent(turn, view) {
+  if (!turn) return false;
+  return Number(view && view.viewEpoch) === turn.viewEpoch;
+}
+
+/**
+ * done 晚到时的唯一判定：要不要渲染/更新这个视图？currentSession 应该写什么？
+ *   - 视图仍是本轮视图 → 渲染；currentSession 取 done 的 session（新会话拿到文件名、自动改名生效）。
+ *   - 已切到别的会话 → **不渲染、不改 currentSession**（只记日志）。
+ *   - 用户切回了**本轮所属的同一个会话**（当前视图就是它）→ 允许更新文件名（自动标题改名）；
+ *     正文已由服务端先落盘，切回时 loadSession 快照可见。
+ *   - 新对话（turn.session=null）切走后已无从判定"切回"→ 一律不渲染、不改。
+ * @param {any} turn
+ * @param {any} evSession done 事件里的 session（可为空）
+ * @param {{currentSession?: any, viewEpoch?: any}} [state]
+ * @returns {{render: boolean, currentView: boolean, session: string|null}}
+ */
+export function turnDonePlan(turn, evSession, state) {
+  const s = state || {};
+  const cur = s.currentSession == null || s.currentSession === '' ? null : String(s.currentSession);
+  const next = evSession == null || evSession === '' ? null : String(evSession);
+  const currentView = turnViewIsCurrent(turn, { viewEpoch: s.viewEpoch });
+  const backOnTurnSession = Boolean(turn && turn.session && cur === turn.session);
+  const render = currentView || backOnTurnSession;
+  return {
+    render,
+    currentView,
+    session: render && next != null ? next : cur,
+  };
+}
+
+/**
+ * 生成中切换 / 新建会话的确认决策。
+ *   - 未生成 → 直接切；
+ *   - 生成中 → 必须确认「停止并切换」；
+ *   - 已在停止中 → 不弹第二次确认，提示稍候（避免把"停止中"误当成"已停止"直接切）。
+ * @param {{generating?: any, stopping?: any}} [p]
+ * @returns {{action: 'switch'|'confirm'|'blocked', title: string, message: string}}
+ */
+export function switchGuardDecision(p) {
+  const x = p || {};
+  if (!x.generating) return { action: 'switch', title: '', message: '' };
+  if (x.stopping) {
+    return { action: 'blocked', title: '', message: '本轮正在停止中，请稍候再切换会话（停止完成后可再点一次）。' };
+  }
+  return {
+    action: 'confirm',
+    title: '停止并切换',
+    message:
+      '本轮仍在生成。停止当前回合并切换到所选会话？\n' +
+      '停止后，已输出的内容会保留；未完成的部分不再继续（可回到原会话发送「继续」）。',
+  };
+}
+
+/**
+ * M-08：应用模式附件闸门（UI 侧，发送前拦住图片；文本附件允许并随本轮消息发送）。
+ * 服务端 app-mode-run.js 有同口径兜底（应用模式暂不支持图片附件（Web 未接 Files））。
+ * @param {any[]} [attachments]
+ * @returns {{ok: boolean, images: number, texts: number, error: string}}
+ */
+export function appModeAttachmentGate(attachments) {
+  const list = Array.isArray(attachments) ? attachments : [];
+  const images = list.filter((a) => a && a.type === 'image').length;
+  if (images > 0) {
+    return {
+      ok: false,
+      images,
+      texts: list.length - images,
+      error: '应用模式暂不支持图片附件（Web 未接 Files）：请移除图片，或关闭应用模式后再发送。文本附件会随本轮消息发送。',
+    };
+  }
+  return { ok: true, images: 0, texts: list.length, error: '' };
 }

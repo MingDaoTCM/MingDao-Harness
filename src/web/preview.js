@@ -8,6 +8,10 @@
 //     语法高亮由 app.js 在 DOM 层用 util.js 的 highlight() 做；
 //   · 服务端 `web/routes/domains/workspace.js#/api/artifact` 也 import 本模块的类型判定，
 //     重画一份扩展名表就会出现「服务端说 image、前端按 text 渲染」的漂移。
+//   · v0.13.2 U6：Markdown 的行内/表格规则改从 `markdown-core.js` 共享（与 util.js#renderMarkdown
+//     同一实现）——本文件只保留预览特有的块级输出形态（逐行 `<span class="md-line">`）。
+
+import { escapeHtml, inlineMarkdown, isTableStart, markdownTableHtml, tableCells } from './markdown-core.js';
 
 /** 交付物单文件体积上限（8MB）：超过不读、不预览。 */
 export const ARTIFACT_MAX_BYTES = 8 * 1024 * 1024;
@@ -181,68 +185,22 @@ export function codeLines(text) {
 }
 
 /**
- * URL 是否可作 `href`：只放行 http(s)。`javascript:` / `data:` / `vbscript:` 一律不当链接。
- * @param {unknown} url
- * @returns {boolean}
- */
-function safeHref(url) {
-  return /^https?:\/\//i.test(String(url ?? ''));
-}
-
-/**
- * HTML 转义（本模块**唯一**的转义实现；任何用户内容进 innerHTML 之前都必须过它）。
+ * HTML 转义：共享实现见 `markdown-core.js#escapeHtml`（本模块继续导出同名函数，既有调用方不变）。
+ * 任何用户内容进 innerHTML 之前都必须过它。
  * @param {unknown} s
  * @returns {string}
  */
 export function escHtml(s) {
-  return String(s ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+  return escapeHtml(s);
 }
 
 /**
- * 行内元素：**入参必须已经是转义后的文本**（顺序：先 esc 再转换，禁止把原文直插 HTML）。
- * 支持 `code` / **bold** / *italic* / [text](https?://url)。
+ * 行内元素：**入参必须已经是转义后的文本**（先 esc 再转换）。规则共享自 `markdown-core.js`。
  * @param {string} escaped
  * @returns {string}
  */
 function inlineMd(escaped) {
-  return escaped
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
-    .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<i>$2</i>')
-    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, label, url) => {
-      // url 已转义（`&` → `&amp;`）；只认 http(s)，其余原样返回文字（不造锚点）。
-      const raw = String(url).replace(/&amp;/g, '&');
-      if (!safeHref(raw)) return m;
-      return '<a href="' + String(url) + '" target="_blank" rel="noopener">' + label + '</a>';
-    });
-}
-
-/**
- * 表格行切分：`| a | b |` → ['a','b']（保留转义前的原文；调用方再 esc 每格）。
- * @param {string} line
- * @returns {string[]}
- */
-function tableCells(line) {
-  let s = line.trim();
-  if (s.startsWith('|')) s = s.slice(1);
-  if (s.endsWith('|')) s = s.slice(0, -1);
-  return s.split('|').map((c) => c.trim());
-}
-
-/**
- * 是否是表格分隔行：`| --- | :--: |` 之类。
- * @param {string} line
- * @returns {boolean}
- */
-function isTableSep(line) {
-  const t = line.trim();
-  if (!t.includes('|')) return false;
-  return tableCells(t).every((c) => /^:?-{3,}:?$/.test(c) || c === '');
+  return inlineMarkdown(escaped);
 }
 
 /**
@@ -290,7 +248,8 @@ export function markdownMini(text, opts) {
   };
   const flushList = () => {
     if (!list) return;
-    out.push('<ul>' + list.items.map((i) => '<li>' + i + '</li>').join('') + '</ul>');
+    // v0.13.2 U6：按 list.type 输出 <ol>/<ul>（此前总输出 <ul>，有序列表被错误渲染成无序）。
+    out.push('<' + list.type + '>' + list.items.map((i) => '<li>' + i + '</li>').join('') + '</' + list.type + '>');
     list = null;
   };
   const flushAll = () => {
@@ -323,7 +282,7 @@ export function markdownMini(text, opts) {
       continue;
     }
     // 表格：表头行 + 下一行是分隔行
-    if (t.includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+    if (isTableStart(lines, i)) {
       flushList();
       flushPara();
       const head = tableCells(t).map((c) => inlineMd(escHtml(c)));
@@ -334,13 +293,7 @@ export function markdownMini(text, opts) {
         i += 1;
       }
       i -= 1;
-      out.push(
-        '<div class="md-table-wrap"><table class="md-table"><thead><tr>' +
-          head.map((c) => '<th>' + c + '</th>').join('') +
-          '</tr></thead><tbody>' +
-          rows.map((r) => '<tr>' + r.map((c) => '<td>' + c + '</td>').join('') + '</tr>').join('') +
-          '</tbody></table></div>'
-      );
+      out.push(markdownTableHtml(head, rows));
       continue;
     }
     // 分割线
@@ -371,6 +324,7 @@ export function markdownMini(text, opts) {
     const ul = t.match(/^[-*+]\s+(.*)$/);
     if (ul) {
       flushPara();
+      if (list && list.type !== 'ul') flushList();
       if (!list) list = { type: 'ul', items: [] };
       list.items.push(inlineMd(escHtml(ul[1])));
       continue;

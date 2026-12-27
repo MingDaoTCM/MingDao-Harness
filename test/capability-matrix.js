@@ -176,8 +176,9 @@ try {
 
   // ---------- ⑥ 设置页接线：导航按钮 / 面板 / 单一真源渲染 / 搜索可过滤 ----------
   {
-    assert.ok(/<button class="cfg-nav-btn"[^>]*data-panel="capability" data-group="capability"[^>]*>📊 能力与平台<\/button>/.test(html),
-      '设置左侧导航必须有「📊 能力与平台」按钮（data-panel/data-group=capability）');
+    // v0.13.2 U6：设置导航 11 组 → 6 组；能力与平台并入「外观与能力」组（data-sections 含 capability）。
+    assert.ok(/<button class="cfg-nav-btn"[^>]*data-sections="appearance,capability"[^>]*>🎨 外观与能力<\/button>/.test(html),
+      '设置左侧导航必须有「🎨 外观与能力」按钮（data-sections 含 capability）');
     assert.ok(/<section class="cfg-panel" data-panel="capability">/.test(html), '设置必须有 data-panel="capability" 面板');
     assert.ok(/id="capHeadRow"/.test(html) && /id="capBody"/.test(html) && /id="capLimits"/.test(html), '面板必须有矩阵表头/表体/限制行三个挂载点');
     // 单一真源：9 行数据不得硬编码在面板 HTML 里（否则模块与页面会各说各话）。

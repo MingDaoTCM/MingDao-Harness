@@ -114,11 +114,11 @@ M.mutate({
 
 // ⑧ 导航按钮删除（用户找不到能力与平台页）
 M.mutate({
-  name: '⑧ 删除「📊 能力与平台」设置导航按钮',
+  name: '⑧ 删除「🎨 外观与能力」设置导航按钮（能力与平台失去入口）',
   file: 'src/web/index.html',
-  from: '      <button class="cfg-nav-btn" data-panel="capability" data-group="capability">📊 能力与平台</button>\n',
+  from: '      <button class="cfg-nav-btn" data-panel="appearance" data-group="appearance" data-sections="appearance,capability">🎨 外观与能力</button>\n',
   to: '',
-  expect: ['设置左侧导航必须有「📊 能力与平台」按钮'],
+  expect: ['设置左侧导航必须有「🎨 外观与能力」按钮'],
   run: CAP_TEST,
 });
 

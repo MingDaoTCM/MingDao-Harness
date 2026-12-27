@@ -25,6 +25,39 @@ import { recordUsageAsync } from '../cachestats.js';
 import { checkCostGuard } from '../cost-guard.js';
 import { APP_REFUSAL_MESSAGE, appServerToolUseCounts, appUsageRecord } from '../app-protocol.js';
 
+/** 应用模式（Web 未接 Files）不支持图片附件时的固定提示（UI 与服务端同口径）。 */
+export const APP_MODE_IMAGE_UNSUPPORTED =
+  '应用模式暂不支持图片附件（Web 未接 Files）：请移除图片附件，或关闭应用模式后再发送；文本附件会随本轮消息发送。';
+
+/**
+ * M-08：应用模式首轮发给模型的用户正文（纯函数，便于直测）。
+ *   · built.persistText 与落盘逐字一致，优先用它（文本附件已拼进正文，见 attachments.js#buildUserContent）；
+ *   · built.content 是数组（含 image_url 图片 part）→ 应用模式没有 Files API 路径，**明确拒绝**，
+ *     绝不能只用 userMessage 建消息而把附件静默丢掉；
+ *   · 无 built / 旧调用方 → 退回 userMessage（无附件行为不变）。
+ * @param {any} built
+ * @param {any} userMessage
+ * @returns {{ok: boolean, text: string, error: string}}
+ */
+export function appModeUserText(built, userMessage) {
+  const b = built && typeof built === 'object' ? built : {};
+  const content = b.content;
+  if (Array.isArray(content)) {
+    const hasImage = content.some((p) => p && (p.type === 'image_url' || p.type === 'image' || p.type === 'input_image'));
+    if (hasImage) return { ok: false, text: '', error: APP_MODE_IMAGE_UNSUPPORTED };
+  }
+  if (typeof b.persistText === 'string' && b.persistText.trim()) return { ok: true, text: b.persistText, error: '' };
+  if (typeof content === 'string' && content.trim()) return { ok: true, text: content, error: '' };
+  if (Array.isArray(content)) {
+    const joined = content
+      .map((p) => (p && p.type === 'text' && typeof p.text === 'string' ? p.text : ''))
+      .filter(Boolean)
+      .join('\n\n');
+    if (joined.trim()) return { ok: true, text: joined, error: '' };
+  }
+  return { ok: true, text: String(userMessage ?? ''), error: '' };
+}
+
 /**
  * 执行一轮 WebUI 应用模式对话。调用方（handleChat）负责：已通过 `body.appMode === true &&
  * appModeEnabled(cfg)` 双闸门、已占用会话 claim 并注册好幂等收尾 finishChat。
@@ -50,6 +83,17 @@ export async function runAppModeChat(deps) {
     chatFailure, finishChat,
   } = deps;
   try {
+    // v0.13.2（M-08）：首轮附件必须进入应用请求，且必须与落盘一致（文本用 built.persistText，
+    // 即已拼入附件内容的正文）；图片无 Files API 路径 → 明确报错，不静默丢弃。
+    const appUser = appModeUserText(built, userMessage);
+    if (!appUser.ok) {
+      entry.status = 'failed';
+      entry.durationMs = Date.now() - entry.startedAt;
+      srvlog(`chat 应用模式附件被拒绝 ${taskId} ${appUser.error}`);
+      send({ type: 'error', message: appUser.error });
+      finishChat(chatFailure(appUser.error, ''));
+      return;
+    }
     // 审计 M-9（v0.11.1）：`resolveAppModel` 会静默把不支持的模型换成 flash；这里拿到回落事实，
     // 用户可见地披露（banner 帧 + done 帧 model 字段），不再只写 srvlog。
     const modelInfo = appModelInfoOf(cfg);
@@ -113,16 +157,17 @@ export async function runAppModeChat(deps) {
       } catch {}
     });
     srvlog(`chat 应用模式 ${taskId} model=${appModel} search=${body.search === true} think=${body.think === true}`);
-    // 历史裁剪：服务端工具路径只发文本消息（tool/system/附件数组一律不进 Messages 请求）。
+    // 历史裁剪：服务端工具路径只发文本消息（tool/system 不进 Messages 请求；文本附件已拼进
+    // 首轮正文，图片附件在应用模式被明确拒绝——见上 appModeUserText）。
     // v0.8.2（T04）：assistant 的协议原始块（数组 content）原样深拷贝回传，按完整回合原子裁剪。
     // 审计 H-4（v0.11.1）：官方 latest_reminder 是**一条独立消息**（不是 system 前缀），必须紧贴
-    // 本轮 user 之后——`withLatestReminder` 幂等注入，日期取本地时区，地点可选（MINGDAO_APP_LOCATION）。
+    // 本轮 user 之前——`withLatestReminder` 幂等注入，日期取本地时区，地点可选（MINGDAO_APP_LOCATION）。
     // v0.12.1：platform 只接受 App/Web（桌面壳与 CLI = App，浏览器 = Web），由前端 body.platform 指明；
     // 非法/缺失回落 Web。地点仍只取 MINGDAO_APP_LOCATION（绝不猜城市）。
     const reminderChannel = body.platform === 'App' ? 'App' : 'Web';
     const reminder = appLatestReminder({ channel: reminderChannel });
     const appMessages = withLatestReminder(
-      buildAppMessages(session.messages, userMessage, { maxTurns: 8 }),
+      buildAppMessages(session.messages, appUser.text, { maxTurns: 8 }),
       reminder,
     );
     // 用量入账（v0.8.2 应用模式记账）：锚定**请求发起时刻**，与 recordUsage 的峰谷价口径一致。
@@ -198,7 +243,8 @@ export async function runAppModeChat(deps) {
     if (r.ok) {
       // 成功才把「user + assistant」两条落进会话（与 agent 路径同一把锁 / 同一个写入口）。
       /** @type {any} */
-      const persistUser = { role: 'user', content: built.persistText };
+      // M-08：落盘必须与**实际发送**的首轮正文逐字一致（文本附件已含在内）。
+      const persistUser = { role: 'user', content: appUser.text };
       // 审计 C-1（v0.11.1）：落盘必须是**原始协议块数组**（server_tool_use / web_*_tool_result /
       // thinking / text，含 id / tool_use_id / kind / signature），否则下一轮回放拿不到上一轮读过的
       // 网页内容（官方：丢 server_tool_calls 不报错，但页面静默丢失）。无原始块时才退回纯文本。

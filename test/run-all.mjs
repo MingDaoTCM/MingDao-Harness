@@ -162,6 +162,17 @@ const SUITES = [
   // 桌面：H-01/M-04 精确 origin + IPC 发送方 + 可信 root
   ['desktop-origin-ipc', 'node', ['test/desktop-origin-ipc.js']],
   ['desktop-update-guard', 'node', ['test/desktop-update-guard.js']],
+  ['ui-u4', 'node', ['test/ui-u4.js']],
+  // v0.13.2 Wave2：H-07 生成中切会话 / M-08 应用模式附件 / U6 收口（设置 6 组·Markdown 合并·四态矩阵）
+  ['ui-h07-session-switch', 'node', ['test/ui-h07-session-switch.js']],
+  ['ui-app-attach', 'node', ['test/ui-app-attach.js']],
+  ['ui-u6-consistency', 'node', ['test/ui-u6-consistency.js']],
+  ['ui-appmode-setting', 'node', ['test/ui-appmode-setting.js']],
+  ['agent-budget-outcome', 'node', ['test/agent-budget-outcome.js']],
+  ['verify-npm-tarball', 'node', ['test/verify-npm-tarball.js']],
+  ['release-gates-0.13.2', 'node', ['test/release-gates-0.13.2.js']],
+  ['live-contract-logic', 'node', ['test/live-contract-logic.js']],
+  ['install-sh-supply-chain', 'node', ['test/install-sh-supply-chain.js']],
   // 发布/依赖/变异判定：H-06 postversion、H-01 依赖审计门禁、M-11 判定、MDH-L-004 发布状态
   ['release-scripts', 'node', ['test/release-scripts.js']],
   ['dependency-audit', 'node', ['test/dependency-audit.js']],

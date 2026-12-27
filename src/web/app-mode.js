@@ -213,7 +213,7 @@ export function resolveAppGate(cfg, body, runModel) {
   // 先判硬总开关：状态接口即使 requested=false 也要拿到「为什么没开」的可读原因。
   if (!enabled) {
     code = 'config-disabled';
-    reason = '应用模式未开启：配置总开关 appApi.enabled 未设为 true（硬总开关）。请在 config.json 里把 appApi.enabled 设为 true 后重试，或关闭本轮「应用模式」开关；本轮未调用应用接口，也没有回退到 Agent。';
+    reason = '应用模式未开启：配置总开关 appApi.enabled 未开启（硬总开关）。可在 设置 → 应用模式 中开启（保存后立即生效，无需重启）；或关闭本轮「应用模式」开关；本轮未调用应用接口，也没有回退到 Agent。';
   } else if (!requested) code = 'not-requested';
   else if (!modelSupported) {
     // 防御分支：appModelInfoOf 已把不支持的模型回落为 deepseek-flash，正常不会走到这里。

@@ -222,9 +222,9 @@ const CASES = [
   {
     name: "㉖ 应用模式开启时附件按钮不再提示限制",
     file: "src/web/app.js",
-    from: "  at.title='上传图片或文本文件（图片需支持视觉的模型）'+(on?' · 应用模式下附件不会上传到 DeepSeek（Web 尚未接入 Files），请关闭应用模式后再用附件':'');",
+    from: "  at.title='上传图片或文本文件（图片需支持视觉的模型）'+(on?' · 应用模式下文本附件会随消息发送；图片暂不支持（Web 未接 Files），请关闭应用模式后再发图片':'');",
     to: "  at.title='上传图片或文本文件';",
-    expect: ["应用模式开时附件按钮 title/aria-label 必须写明不会上传"],
+    expect: ["应用模式开时附件按钮 title/aria-label 必须写明文本随发/图片不支持"],
     run: APPUI,
   },
   {
