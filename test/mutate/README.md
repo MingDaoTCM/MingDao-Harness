@@ -31,7 +31,7 @@ node test/mutate/run.mjs batch12    # 只跑某一批
 
 ## 变异总数
 
-变异总数：1288（由 `scripts/doc-lint.mjs` 守卫：文档里的数字必须等于各 `batch*.mjs` 里真实的 `name:` 条数，漂移即 CI 红）。
+变异总数：1452（由 `scripts/doc-lint.mjs` 守卫：文档里的数字必须等于各 `batch*.mjs` 里真实的 `name:` 条数，漂移即 CI 红）。
 
 > v2 M2（UI v2 主界面重排：工具行 / 消息节奏 / 流式增量 / 内联确认卡）：在既有
 > `batch45-visual` 上追加 §165 的 9 条——⑩ 工具行成功默认展开（折叠策略失效）/
@@ -92,6 +92,14 @@ adapter 识别、系统安装器优先、manual(immutable)、kind 标记、安�
 > `batch120-readonly-fetch`（12 条）——H-08 只读子代理 allowed 集从 READONLY_TOOLS 派生（不含 fetch/NET_TOOLS）。
 > `batch121-security-medium`（20 条）——M-03 权限匹配器 / M-04 运行时 SSRF 钉扎 / M-06 Pack 符号链接指纹 / M-07 旧 sha256 口令升级。
 > `batch122-desktop-hotfix`（19 条）——v0.13.1：A 6 条（系统安装器以用户身份运行、不套 pkexec；回退 pkexec dpkg）+ B 13 条（缺 app-update.yml 时跳过自动更新 / 提示开发构建）。
+> `batch123-ui-u4`（19 条）——U4 虚拟化 / SSE 断流补偿 / 80ms 节流 / 回底胶囊 / 设置保存契约。
+> `batch124-core-m11-13`（20 条）——M-11 tools 预算 / M-12 长回合增量落盘 / M-13 结局单源。
+> `batch125-desktop-toctou-gate`（28 条）——M-05 更新 TOCTOU（autoInstallOnAppQuit 状态机 + pkexec root 侧 sha512 复验）/ M-15 tag 树=main / tarball 全文件。
+> `batch126-live-contract`（14 条）——MDH-M-007 live 契约编排逻辑。
+> `batch127-mutation-gaps`（16 条）——0 变异模块补位（tokenizer / compact / ui）+ L-01。
+> `batch128-h07-m08-u6`（32 条）——H-07 生成中切会话 / M-08 应用模式附件 / U6 设置分组·Markdown 合并·四态矩阵 / appApi 设置面板开关 / markdown-core 白名单。
+> `batch129-web-async-io`（14 条）——M-14 事件批写 / 异步读 / 分页。
+> `batch130-residual-low`（21 条）——L-03 TTFT / MDH-L-007 LRU / MDH-L-005 计时 / M-07 同步事务回滚。
 
 > v0.11.2（UI v2 §13.1，编辑用户消息后重发 —— 服务端原子截断 + 可撤销恢复）：新增
 > `batch102-session-edit`（9 条）——① `file` 不校验路径字符（`../x.jsonl` 被 `path.basename`
@@ -296,7 +304,7 @@ node test/mutate/run.mjs --changed HEAD~1 --select-only   # 只看会跑哪些�
 | --- | --- | --- |
 | **提交前**（2 秒，只查结构） | `npm run preflight` | **0.03 秒** |
 | **日常迭代**（只跑受影响的批次） | `npm run mutate:changed` | 1–6 分钟（6–17/70 批） |
-| **发版前**（全量，必须） | `node test/mutate/run.mjs`（95 批 1288 条） | ~25 分钟 |
+| **发版前**（全量，必须） | `node test/mutate/run.mjs`（103 批 1452 条） | ~25 分钟 |
 | **发版前（推荐，并行）** | `npm run mutate:shard`（默认 4 片） | **约 8 分钟**（实测 73 批全中） |
 
 `shard.mjs` 的做法：按批次体积做 LPT 分桶 → 每片一个 **独立 `git worktree`**（HEAD）+ 独立

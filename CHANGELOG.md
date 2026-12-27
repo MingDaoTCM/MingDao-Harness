@@ -25,6 +25,59 @@
 >   `batch107` ③ 重新锚定（cmd 改回 pkexec + pkexec 形态 args）；`batch122` ② **反向**（`[p]` → `[installer, p]` 的回归变异，19/19 抓到）。
 > - 未验证：UOS 20 真机（待用户）；其余同 v0.13.1。
 
+## v0.13.2（2026-12-27）— UOS 20 argv 修复 + v0.13.0 计划剩余项（U4 / H-07 / M-08 / U6 / M-11..14 / M-05 / M-15 / M-17 / M-01 / 真实契约）
+
+> patch。**① UOS 20 应用内更新仍退出码 1 的根因修复**（v0.13.1 的 argv 形态 bug）；
+> **② 把 v0.13.0 计划里未做的部分一并做完**（用户要求）。
+>
+> **真机修复**
+> - **UOS 20 安装器 argv**：v0.13.1 把 cmd 从 pkexec 改成 installer 时 args 仍留 `[installer, p]` → Node `spawn(cmd,args)` 组成
+>   `argv=[installer,installer,deb]` → 安装器把自身当待装文件 → 退出码 1（手动双击正常）。修：`args:[p]`；测试加 argv 形态断言；`batch107`/`batch122` 变异改锚/反向。
+> - **设置面板可开关 `appApi.enabled`（用户反馈）**：`POST /api/config appApiEnabled`（draft→persist→commit）→ `/api/state.appMode` 立即反映；
+>   `#cfgModal` 新增 `#appApiEnabledChk` 开关（保存后刷新 🔍 与勾选，无需刷新/重启）；三处旧「config.json+重启」文案改「设置 → 应用模式」。
+>
+> **U4 长流 / 长会话 / 恢复**
+> - 消息窗口虚拟化（末 60 条 + 「加载更早」60/批，滚动锚点；1000 条 → 60 节点）；
+> - SSE 断流补偿：退避 400–6400ms（≤5 次）→ `/api/events` seq 重放 + 快照；运行条/读屏「重连中… / 已恢复 / 可能缺少中间步骤」；token 仅走 `X-MingDao-Token`；
+> - rAF + 80ms 节流；`document.hidden` 暂停 `/api/tasks`、`/api/cache-stats` 轮询；预览限 300 行；
+> - 上滚不抢滚 + 「有新内容 ↓」胶囊（90px 内自动跟随）；
+> - 设置保存契约：脏检查、await 保存、失败不关弹窗 + 行内 `#cfgSaveMsg`、成功才关。
+>
+> **H-07 / M-08 / U6（wave2）**
+> - **H-07**：每轮冻结 `turnContext`（session/msg/abort/viewEpoch）；请求/恢复/done 只读 `turn.session`（`turnDonePlan` 单源）；
+>   生成中切换/新建先确认「停止并切换」；viewEpoch 晚到帧不渲染；生成中删当前会话被挡。
+> - **M-08**：应用模式首轮 user = `appModeUserText(built)`（persistText 优先；发送=落盘）；图片明确 error（不发上游/不落盘）；UI 闸门。
+> - **U6**：新 `web/markdown-core.js` 共享（预览有序列表修复 / 聊天正文表格）；设置 **11→6 组**（保留 11 面板 / 全部 id / 深链）；
+>   四态能力矩阵（代码支持/本地测试/线上已验证/真机已验证）；`api.js` 同源白名单补 `markdown-core.js`。
+>
+> **核心 M-11 / M-12 / M-13**
+> - **M-11**：新 `src/token-budget.js`（schema hash + 计数器缓存）→ `toolsTokens` 并入 promptTokens / prefill / trim-compact 预算 / 费用预检。
+> - **M-12**：`onMessagesCommitted` 在 tool-batch / step-start / finally await；Web `createIncrementalMessageCommitter` + persisted 游标幂等补齐（含 onCompact）；崩溃后已成功工具结果仍在。
+> - **M-13**：17 个出口统一 `settled(outcome)` 带 `status/capHit/truncated/aborted`（4 处护栏出口 `blocked`）；`turn.end`/`entry.status`/`done.status` 直接取 `r.status`。
+>
+> **M-14**：`appendEvents` 批写（一批一锁/fsync/回读，torn 补换行）+ `appendEventsAsync`；`loadSessionAsync` 全链路；`/api/chat` `/api/session` `/api/events` 异步；`limit=N` 分页。
+>
+> **M-05 / M-15**
+> - **M-05**：`update-downloaded` 入口（首个 await 前）置 `autoInstallOnAppQuit=false`，状态机 `autoInstallOnAppQuitForState` 只有 verified→confirmed 才 true；
+>   pkexec 分支改 **root 侧 sha512 复验**（feed 的 hex，`/bin/sh -c` argv 数组，root 副本验后才 dpkg -i 同一副本；失败 90/91/92）。
+> - **M-15**：desktop.yml 加「tag 树 = main」机器断言（merge-base + 发布路径 diff 空）；`verify-npm-tarball` 升级**全文件 sha256**（0.13.1 实测 170/170）；
+>   未做：npm OIDC/provenance、tag 签名、禁移 tag（文档写明）。
+>
+> **M-17 / M-01 / L-01 / L-03 / 低项**
+> - `install-sh-supply-chain` 进 run-all；`batch127` 补 0 变异模块（tokenizer/compact/ui）；coverage 环境对比提示；
+>   **Node 24 CI 腿**（ubuntu-latest/node24/shard1；shards [0,1,2,3,1,0] 覆盖 4 片）；**L-01** Gitee token 改 `Authorization: token` 头；
+> - **L-03** TTFT 请求级计时（不再负值）；**MDH-L-007** messageCountCache LRU; **MDH-L-005** 计时阈值采样；**M-07（报告3）** 同步多文件事务回滚；
+>   **L-002** 注释修正；ARCHITECTURE sha256 漂移。
+>
+> **真实验收 / 安装链**
+> - `scripts/live-contract.mjs`（opt-in，无 `--live` 即 SKIP）：**真 key 实跑 5 PASS / 0 FAIL / 0 SKIP**（chat / search / files 上传→引用→DELETE / tts / asr；7 请求，max_tokens 64）；
+>   `docs/LIVE-ACCEPTANCE-0.13.2.md`、`docs/MANUAL-ACCEPTANCE.md`（真机台账）、`docs/INSTALL-SUPPLY-CHAIN.md`；
+> - **install.sh pin**：`MINGDAO_VERSION` 默认 `v0.13.2`（env 可覆盖）→ 三平台 tag 归档 URL、clone `--branch <tag>`；已有 repo 改 fetch tag + detach；
+> - 未做：无 sha256/签名清单（install 脚本）；README 引导 URL 仍 main（边界）。
+>
+> **门禁**：run-all **114 套**（106 + 4 + 4）；变异 **1452 条 / 103 批**（1288 + batch128 32 + 129 14 + 130 21 + 123 19 + 124 20 + 125 28 + 126 14 + 127 16）；
+> **未做/延期**：结构拆分（app.js / createAgent）→ v0.14；npm OIDC/provenance、tag 签名 → 运维；H-07 真浏览器 e2e、术语/Intl 时间未做；真机 UOS 0.13.2 待用户。
+
 ## v0.13.1（2026-12-27）— 桌面热修：UOS 20 安装器 as user（不套 pkexec）+ 开发构建更新守卫 + 视觉 flake 重试
 
 > patch。修 v0.13.0 真机反馈的两处失败（UOS 20 应用内 deb 更新 exit 1；macOS 本机 `--dir` 构建更新 ENOENT）。

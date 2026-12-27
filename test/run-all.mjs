@@ -173,6 +173,10 @@ const SUITES = [
   ['release-gates-0.13.2', 'node', ['test/release-gates-0.13.2.js']],
   ['live-contract-logic', 'node', ['test/live-contract-logic.js']],
   ['install-sh-supply-chain', 'node', ['test/install-sh-supply-chain.js']],
+  ['web-async-io', 'node', ['test/web-async-io.js']],
+  ['agent-ttft-request', 'node', ['test/agent-ttft-request.js']],
+  ['session-message-cache', 'node', ['test/session-message-cache.js']],
+  ['sync-transaction', 'node', ['test/sync-transaction.js']],
   // 发布/依赖/变异判定：H-06 postversion、H-01 依赖审计门禁、M-11 判定、MDH-L-004 发布状态
   ['release-scripts', 'node', ['test/release-scripts.js']],
   ['dependency-audit', 'node', ['test/dependency-audit.js']],
