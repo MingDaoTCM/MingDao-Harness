@@ -97,13 +97,13 @@ M.mutate({
   file: 'src/web/server.js',
   from: [
     '      {',
-    '        const tail = messages.slice(persistedBefore);',
+    '        const tail = messages.slice(persisted.n);',
     '        await withSessionLock(session.file, () => appendMessages(session.file, tail));',
     '      }',
   ].join('\n'),
   to: [
     '      {',
-    '        const tail = messages.slice(persistedBefore);',
+    '        const tail = messages.slice(persisted.n);',
     "        for (const m of tail) fs.appendFileSync(session.file, JSON.stringify(m) + '\\n');",
     '      }',
   ].join('\n'),

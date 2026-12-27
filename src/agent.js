@@ -8,6 +8,8 @@
 import path from 'node:path';
 import { trimMessages, messageTokens, approxTokens, sanitizeReasoningContent, wireMessages } from './context.js';
 import { compactConversation } from './compact.js';
+// v0.13.2（报告1 M-11）：请求同时发 tools——schema token 必须并进预算/压缩/费用预检/prefill 预估。
+import { toolsSchemaTokens } from './token-budget.js';
 // 审计 M-1 §2.1 第 4 条（Pack 反向提权）：`makeToolCtx` 把内核 ctx 剪成"工具面向的 ctx"并冻结。
 // 两个对象从此分开：内核 ctx（makeCtx() 的产物）只在循环内用；工具只拿到 makeToolCtx() 的白名单对象。
 import { buildToolSchemas, dispatch, makeToolCtx, READONLY_TOOLS, NET_TOOLS } from './tools/index.js';
@@ -351,15 +353,92 @@ function fillInterruptedToolCalls(messages) {
 }
 
 /**
+ * v0.13.2（报告1 M-12）：step 边界**增量落盘**钩子。
+ *
+ * 在 assistant/tool 消息进入内存历史之后、下一步模型请求之前调用（await），由调用方把
+ * 尚未落盘的后缀写进会话文件（Web 的 /api/chat 用它 + 末尾 tail 幂等补齐）。这样长回合
+ * 在工具已执行、进程被 kill/OOM 时，已完成的 assistant/tool 消息仍在会话里可恢复。
+ * 钩子失败只可见告警、绝不改变回合结局：调用方末尾的 tail 落盘会再兜一次。
+ * @param {any} hook @param {any[]} messages @param {{step:number, round:number, reason:string}} info @param {any} io
+ * @returns {Promise<void>}
+ */
+async function notifyMessagesCommitted(hook, messages, info, io) {
+  if (typeof hook !== 'function') return;
+  try {
+    await hook(messages, info);
+  } catch (err) {
+    try {
+      io?.print?.(style(`⚠ 消息增量落盘失败（${String(/** @type {any} */ (err)?.message ?? err)}），将在回合收尾重试`, C.yellow));
+    } catch {}
+  }
+}
+
+/**
+ * v0.13.2（报告1 M-11/12/13 结构回落）：把 runTurnInner 里的 applyOutputConstraints 逐字抽成
+ * 模块级工厂（行为零变化）。只为把结构基线压回：巨函数新增接线后「只许降不许升」。
+ * @param {{ constraints: any, auditConstraint: (ev: any) => Promise<void>, io: any }} deps
+ * @returns {(text: any, ctxRun: any) => Promise<{text: any, note: any}>}
+ */
+function makeOutputConstraintApplier({ constraints, auditConstraint, io }) {
+  return async (/** @type {any} */ text, /** @type {any} */ ctxRun) => {
+    if (!constraints.active || !text) return { text, note: null };
+    const hit = checkOutput(constraints, text);
+    if (!hit) return { text, note: null };
+    await auditConstraint(hit.event);
+    const cid = hit.constraint?.id || '领域红线';
+    if (hit.action === 'warn') {
+      try { io.print(style(`⚠ 领域约束「${cid}」提示：${hit.reason}`, C.yellow)); } catch {}
+      return { text, note: `⚠ 领域约束「${cid}」：${hit.reason}（已放行，请自行复核）` };
+    }
+    if (hit.action === 'block-and-rewrite') {
+      try {
+        io.print(style(`⛔ 领域约束「${cid}」命中，正在自动改写…`, C.yellow));
+        const sys = ctxRun.messages.find((/** @type {any} */ m) => m.role === 'system');
+        const fix = await ctxRun.provider.chat({
+          model: ctxRun.activeModel,
+          messages: [
+            ...(sys ? [sys] : []),
+            {
+              role: 'user',
+              content: `下面这段回复命中了领域红线（${hit.reason}）。请在不改变事实内容的前提下改写成**不含该措辞**的表述，只输出改写后的正文：\n\n${text}`,
+            },
+          ],
+          tools: [],
+          temperature: ctxRun.temperature,
+          maxTokens: Math.min(ctxRun.maxOutput, 2048),
+          signal: ctxRun.signal,
+        });
+        if (fix?.usage) {
+          ctxRun.usage.prompt_tokens += fix.usage.prompt_tokens || 0;
+          ctxRun.usage.completion_tokens += fix.usage.completion_tokens || 0;
+        }
+        const fixed = String(fix?.text || '').trim();
+        if (fixed) {
+          const re = checkOutput(constraints, fixed);
+          if (!re) return { text: fixed, note: `⛔ 领域约束「${cid}」命中，已自动改写` };
+          await auditConstraint(re.event);
+          return { text: blockedOutputText(re), note: `⛔ 领域约束「${re.constraint?.id || cid}」改写后仍命中，已拦截` };
+        }
+      } catch {
+        // 改写失败：回落到拦截（fail-closed）
+      }
+      return { text: blockedOutputText(hit), note: `⛔ 领域约束「${cid}」命中，已拦截` };
+    }
+    return { text: blockedOutputText(hit), note: `⛔ 领域约束「${cid}」命中，已拦截` };
+  };
+}
+
+/**
  * 创建 Agent 循环（调用方只需传 provider/permission/io/modelName/workingDir，其余可选）
  * @param {{ provider: any, permission: any, io: any, modelName: any, workingDir: any,
  *   cfg?: any, undoStore?: any, maxSteps?: number, mcp?: any, onCompact?: any, sessionRef?: any,
  *   onUsage?: (modelName: string, usage: any) => void,
+ *   onMessagesCommitted?: (messages: any[], info: { step: number, round: number, reason: string }) => any,
  *   constraints?: any[],
  *   steering?: { drain?: () => any } }} params
  */
 
-export function createAgent({ provider, permission, io, modelName, workingDir, cfg = {}, undoStore, maxSteps, mcp, onCompact, sessionRef, onUsage, constraints: rawConstraints, steering }) {
+export function createAgent({ provider, permission, io, modelName, workingDir, cfg = {}, undoStore, maxSteps, mcp, onCompact, sessionRef, onUsage, onMessagesCommitted, constraints: rawConstraints, steering }) {
   const preset = modelPreset(modelName) || {};
   // v0.3.2 模型自适应：预算按模型上下文窗口推导（留输出余量 + 75% 舒适区），
   // 自定义/本地小模型不再套 128000 默认撑爆窗口；prompt 永不逼近窗口边缘（prefill 不爆炸）。
@@ -797,6 +876,9 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
       outcome.status = status;
       Object.assign(outcome, extra);
     };
+    // v0.13.2（报告1 M-13）：**所有** return 出口都从同一个 outcome 取 status/capHit/truncated/aborted
+    // （此前 507/截断等路径的返回对象漏 status/capHit，runTurn 只能靠 r.capHit 猜 → 事件流记成 done）。
+    const settled = (/** @type {any} */ r) => ({ ...r, status: outcome.status, capHit: outcome.capHit, truncated: outcome.truncated, aborted: outcome.aborted, stalled: outcome.status === 'stalled' });
     // v0.3.1 自动续跑（长程执行）：跑满 stepLimit 步后不再直接中断，而是注入进度摘要再续跑，
     // 最多 maxRounds 轮（默认 3，可用 cfg.maxRounds 调）；审计/重构等大任务不再「一步中断」。
     const maxRounds = Math.max(1, Number(cfg.maxRounds) || 3);
@@ -1084,58 +1166,7 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
     //     （dispatch 内还会按"内置 / 第三方"分档再收紧一次，见 src/tools/index.js 的注释）。
     const ctx = makeCtx();
     const toolCtx = makeToolCtx(ctx);
-    /**
-   * v0.5.0 A3 ③：输出前领域约束（正文禁用措辞）。
-   * 无约束时零开销（constraints.active=false 直接返回原文）；有约束时按 action 处理：
-   *   warn → 放行并附提示；block → 替换为合规说明；block-and-rewrite → 请求一次改写，仍命中则拦截。
-   * 改写请求计入本回合 usage（费用归属当前模型），并写约束审计事件。
-   */
-  const applyOutputConstraints = async (/** @type {any} */ text, /** @type {any} */ ctxRun) => {
-    if (!constraints.active || !text) return { text, note: null };
-    const hit = checkOutput(constraints, text);
-    if (!hit) return { text, note: null };
-    await auditConstraint(hit.event);
-    const cid = hit.constraint?.id || '领域红线';
-    if (hit.action === 'warn') {
-      try { io.print(style(`⚠ 领域约束「${cid}」提示：${hit.reason}`, C.yellow)); } catch {}
-      return { text, note: `⚠ 领域约束「${cid}」：${hit.reason}（已放行，请自行复核）` };
-    }
-    if (hit.action === 'block-and-rewrite') {
-      try {
-        io.print(style(`⛔ 领域约束「${cid}」命中，正在自动改写…`, C.yellow));
-        const sys = ctxRun.messages.find((/** @type {any} */ m) => m.role === 'system');
-        const fix = await ctxRun.provider.chat({
-          model: ctxRun.activeModel,
-          messages: [
-            ...(sys ? [sys] : []),
-            {
-              role: 'user',
-              content: `下面这段回复命中了领域红线（${hit.reason}）。请在不改变事实内容的前提下改写成**不含该措辞**的表述，只输出改写后的正文：\n\n${text}`,
-            },
-          ],
-          tools: [],
-          temperature: ctxRun.temperature,
-          maxTokens: Math.min(ctxRun.maxOutput, 2048),
-          signal: ctxRun.signal,
-        });
-        if (fix?.usage) {
-          ctxRun.usage.prompt_tokens += fix.usage.prompt_tokens || 0;
-          ctxRun.usage.completion_tokens += fix.usage.completion_tokens || 0;
-        }
-        const fixed = String(fix?.text || '').trim();
-        if (fixed) {
-          const re = checkOutput(constraints, fixed);
-          if (!re) return { text: fixed, note: `⛔ 领域约束「${cid}」命中，已自动改写` };
-          await auditConstraint(re.event);
-          return { text: blockedOutputText(re), note: `⛔ 领域约束「${re.constraint?.id || cid}」改写后仍命中，已拦截` };
-        }
-      } catch {
-        // 改写失败：回落到拦截（fail-closed）
-      }
-      return { text: blockedOutputText(hit), note: `⛔ 领域约束「${cid}」命中，已拦截` };
-    }
-    return { text: blockedOutputText(hit), note: `⛔ 领域约束「${cid}」命中，已拦截` };
-  };
+  const applyOutputConstraints = makeOutputConstraintApplier({ constraints, auditConstraint, io });
 
   /** 安全解析工具结果字符串（约束引擎需要结构化对象） */
   const safeParse = (/** @type {any} */ v) => {
@@ -1196,22 +1227,28 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
         // v0.6.13（A）：无进展看门狗触发——如实报告，而不是当作"正常结束"或"用户中断"。
         if (noProgressFired) {
           markOutcome('stalled');
-          return {
+          return settled({
             text: null, reasoning: '', usage, steps, finish, truncated: false, aborted: false, stalled: true,
             note: turnProgress.note || noProgressNotice({ waitedMs: Date.now() - turnProgress.lastProgressAt, toolCalls: turnProgress.toolCalls, modelRounds: turnProgress.modelRounds }),
             durationMs: Date.now() - startedAt, perf: perf(),
-          };
+          });
         }
         // v0.8.2（自审 S-1）：中断出口此前不写 outcome，账本会把 Ctrl+C 记成 status='done'——合规不可信。
         markOutcome('aborted', { aborted: true });
-        return {
+        return settled({
           text: null, reasoning: '', usage, steps, finish, truncated: false, aborted: true,
           note: '已按 Ctrl+C 中断（工具执行期间收到中断信号），本回合未再发出请求。',
           durationMs: Date.now() - startedAt, perf: perf(),
-        };
+        });
       }
       // 接线点①（v0.6.40）：每个 step 边界全量取走插话；放在中止检查之后 = 停止优先。
       drainSteeringInto(steering, messages, io);
+      // v0.13.2（报告1 M-12）：step 边界把上一步已完成的 assistant/tool 消息增量落盘（崩溃可恢复）。
+      await notifyMessagesCommitted(onMessagesCommitted, messages, { step: steps, round, reason: 'step-start' }, io);
+      // v0.13.2（报告1 M-11）：请求同时发 tools schema——预算/压缩/费用预检/prefill 预估都必须把它算进去。
+      const requestTools = toolsFor(readOnlyPhase, turnStrippedSet);
+      const toolsTokens = toolsSchemaTokens(requestTools, count);
+      const messageBudget = Math.max(0, turnBudget - toolsTokens);
       // 本轮的 AbortController 提到压缩之前创建（审计 BUG-037）：压缩是一次**大开销的真实请求**
       // （30K 输入 × executor 模型），此前它在 `ac` 创建之前发生、拿不到任何 signal，
       // 于是压缩期间 Ctrl+C 只能等它返回（远程 600s / 本地 1800s，且还有一次重试）。
@@ -1224,7 +1261,7 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
           if (turnProgress.phase !== '已中止（无进展）') turnProgress.phase = '压缩上下文';
           const compacted = await compactConversation({
             messages,
-            budget: turnBudget,
+            budget: messageBudget,
             count,
             provider,
             executorModel: subagentModel(cfg, modelName),
@@ -1267,7 +1304,7 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
           }
         } catch {}
       }
-      const trimmed = trimMessages(messages, turnBudget, count);
+      const trimmed = trimMessages(messages, messageBudget, count);
 
       // reasoning 回填防护（Kimi P0 修正）：带 tool_calls 的 assistant 消息必须「完整」回传
       // reasoning_content（DeepSeek thinking_mode 官方要求：后续请求含 tools 时缺/截断即 400，
@@ -1278,7 +1315,7 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
 
       // v0.8.0 性能（审计报告A M-5）：`sanitized` 本步内不再变，token 总数只遍历一次。
       // 此前成本护栏与 prefill 预告各遍历一遍（每步 2 次 O(n)），长会话下是纯浪费。
-      let promptTokens = 0;
+      let promptTokens = toolsTokens;
       for (const m of sanitized) promptTokens += messageTokens(m, count);
 
       // 护栏前置预估（Kimi P2-E）：发送前按本轮最坏成本估算（trimmed prompt × 未命中输入价
@@ -1294,12 +1331,13 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
           // 统计不可读 / 无价格数据时判据返回 null（不误拦、也不静默放行——主检查会告警）。
           const msg = preflightBlockMessage(g.dailyLimitYuan, usedTodayWithInflight(), worst);
           if (msg) {
+            markOutcome('blocked');
             finishTurn();
-            return {
+            return settled({
               text: null, reasoning: '', usage, steps, finish, truncated: false, aborted: false,
               note: msg,
               durationMs: Date.now() - startedAt, perf: perf(),
-            };
+            });
           }
         }
       }
@@ -1320,19 +1358,21 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
           DEFAULT_MODEL
         );
         if (d.action === 'block') {
+          markOutcome('blocked');
           finishTurn();
-          return {
+          return settled({
             text: null, reasoning: '', usage, steps, finish, truncated: false, aborted: false,
             note: d.message, durationMs: Date.now() - startedAt, perf: perf(),
-          };
+          });
         }
         if (d.action === 'already-cheapest') {
+          markOutcome('blocked');
           finishTurn();
-          return {
+          return settled({
             text: null, reasoning: '', usage, steps, finish, truncated: false, aborted: false,
             note: `今日费用已达上限（实际 ¥${String((todayCost() ?? 0).toFixed(4))}），且已在最便宜模型上执行，已暂停——调整 config.costGuard 或明天自动恢复。`,
             durationMs: Date.now() - startedAt, perf: perf(),
-          };
+          });
         }
         if (d.action === 'try-downgrade') {
           const target = String(d.model);
@@ -1346,12 +1386,13 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
             downgraded = true;
             io.print(style(d.message, C.yellow));
           } else {
+            markOutcome('blocked');
             finishTurn();
-            return {
+            return settled({
               text: null, reasoning: '', usage, steps, finish, truncated: false, aborted: false,
               note: `费用护栏想降级到 ${target}，但它与当前服务商不一致或缺少 API Key——已暂停执行。请把 config.costGuard.downgradeModel 改为与当前模型同服务商（当前：${curPc.name}）的模型名，或调高 dailyLimitYuan。`,
               durationMs: Date.now() - startedAt, perf: perf(),
-            };
+            });
           }
         } else if (d.action === 'warn') {
           io.print(style(d.message, C.yellow));
@@ -1412,7 +1453,7 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
           // 上线形态只保留协议字段：本地时间戳等专有字段不出门（否则「发送时」与「下回合读回」
           // 的消息字节不同，缓存前缀是否命中就取决于端点的宽容度了）。
           messages: wireMessages(sanitized),
-          tools: toolsFor(readOnlyPhase, turnStrippedSet),
+          tools: requestTools,
           temperature,
           maxTokens: turnMaxOutput,
           // v0.6.26 §3.91：把本回合**实际生效**的 prompt 预算一并传给 provider。
@@ -1513,16 +1554,16 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
         if (noProgressFired) {
           finishTurn();
           markOutcome('stalled');
-          return {
+          return settled({
             text: null, reasoning: '', usage, steps, finish, truncated: false, aborted: false, stalled: true,
             note: turnProgress.note || noProgressNotice({ waitedMs: Date.now() - turnProgress.lastProgressAt, toolCalls: turnProgress.toolCalls, modelRounds: turnProgress.modelRounds }),
             durationMs: Date.now() - startedAt, perf: perf(),
-          };
+          });
         }
         if (aborted) {
           finishTurn();
           markOutcome('aborted', { aborted: true });
-          return { text: null, reasoning: '', usage, steps, finish, truncated: false, aborted: outcome.aborted, upstreamTruncated, durationMs: Date.now() - startedAt, perf: perf() };
+          return settled({ text: null, reasoning: '', usage, steps, finish, truncated: false, aborted: outcome.aborted, upstreamTruncated, durationMs: Date.now() - startedAt, perf: perf() });
         }
         // MacBook 本地 507 memory_refusal 根因（v0.4.5）：服务端内存拒绝不是「空输出」——
         // 直接终结合合并透出降级提示，不计入空轮、不注入续写重试（内存未释放必再 507，空烧请求）。
@@ -1645,7 +1686,7 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
           // 真实结局是**失败**，账本却记 status='done'（与 v0.7.1 修的 aborted/capped 同类：
           // 账本与返回值分裂）。三口径必须同源：账本/事件/返回值都按 error 记。
           markOutcome('error');
-          return {
+          return settled({
             text: null,
             reasoning: '',
             usage,
@@ -1657,7 +1698,7 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
             note: '本地模型内存不足（507 memory_refusal）——请压缩上下文（减小 config.contextBudget 或 /compact）、减少并发子任务，或重启模型服务释放内存后再继续。',
             durationMs: Date.now() - startedAt,
             perf: perf(),
-          };
+          });
         }
         // v0.6.13（A）：**上游/引擎错误必须透出且可操作**。
         // 此前这里直接 `throw err`：原文（400 的模板报错、引擎的 memory_refusal、内核自己的三类超时）
@@ -1761,7 +1802,7 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
             messages.push({ role: 'assistant', content: ap.text });
             // 步数已耗尽：**末轮**才按 capped 收尾（与下方 `break` 同口径）；非末轮只保留正文后跳出，
             // 交给自动续跑——此前无条件 return 会把剩余轮次预算整体吞掉，长任务被提前判「完成」（自审 S-2）。
-            if (round === maxRounds - 1) { markOutcome('capped', { capHit: true }); return { text: ap.text, reasoning: res.reasoning || '', usage, steps, finish, truncated: false, aborted: false, capHit: outcome.capHit, upstreamTruncated, note: ap.note || undefined, durationMs: Date.now() - startedAt, perf: perf() }; }
+            if (round === maxRounds - 1) { markOutcome('capped', { capHit: true }); return settled({ text: ap.text, reasoning: res.reasoning || '', usage, steps, finish, truncated: false, aborted: false, capHit: outcome.capHit, upstreamTruncated, note: ap.note || undefined, durationMs: Date.now() - startedAt, perf: perf() }); }
           }
           break;
         }
@@ -2081,11 +2122,11 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
             // 否则中断会把"已经跑完的工具"变成"未执行"占位，账实不符。
             flushToolMessages();
             finishTurn(); markOutcome('aborted', { aborted: true });
-            return {
+            return settled({
               text: null, reasoning: '', usage, steps, finish, truncated: false, aborted: true,
               note: '已按 Ctrl+C 中断（工具执行期间收到中断信号），本回合未再发出请求。',
               durationMs: Date.now() - startedAt, perf: perf(),
-            };
+            });
           }
           // 收集批次：连续且可并行的只读工具成批；首个非并行项（写入类/被拒/MCP）结束批次
           const batch = []; // {prep, batchable}
@@ -2134,6 +2175,8 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
         // v0.6.29（H-02）：整批结束后按 `tool_calls` 原序一次性回填，保证
         // assistant.tool_calls 与 tool 消息逐项对齐（拒绝项不再抢在成功项前面）。
         flushToolMessages();
+        // v0.13.2（报告1 M-12）：工具批次刚完成就增量落盘（assistant+tool 已配对）；崩溃/中断可恢复。
+        await notifyMessagesCommitted(onMessagesCommitted, messages, { step: steps, round, reason: 'tool-batch' }, io);
         // v0.2.8 步数预留收尾（对齐 DSH）：仅「最后一轮」的末步追加收尾指令，
         // 让模型在末轮输出总结；中间轮不注入（交给自动续跑继续干活，而非提前收尾中断）。
         if (steps === stepLimit - 1 && round === maxRounds - 1) {
@@ -2167,7 +2210,7 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
           if (emptyRounds >= maxEmptyRounds) {
             finishTurn();
             markOutcome('capped', { truncated: true }); // 截断续写也是「预算用尽」：账本/返回值/事件流三口径必须一致（审计报告1 S-1/H-2）
-            return {
+            return settled({
               text: res.text || null,
               reasoning: res.reasoning || '',
               usage,
@@ -2178,7 +2221,7 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
               note: `模型连续 ${maxEmptyRounds} 轮输出被截断，已停止续写——请换用更长输出的模型或拆分任务（maxEmptyRounds 可调）。`,
               durationMs: Date.now() - startedAt,
               perf: perf(),
-            };
+            });
           }
           messages.push({
             role: 'user',
@@ -2191,7 +2234,7 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
           emptyRounds += 1;
           if (emptyRounds >= maxEmptyRounds) {
             markOutcome('done');
-            return {
+            return settled({
               text: null,
               reasoning: res.reasoning || '',
               usage,
@@ -2203,7 +2246,7 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
               note: '模型本轮没有输出正文。',
               durationMs: Date.now() - startedAt,
               perf: perf(),
-            };
+            });
           }
           messages.push({
             role: 'user',
@@ -2232,7 +2275,7 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
         const steeredNow = drainSteeringInto(steering, messages, io);
         if (shouldContinueAfterModel({ steer: steeredNow, aborted, stalled: noProgressFired })) continue;
         markOutcome(finish === 'length' ? 'capped' : 'done', { capHit: false, truncated: finish === 'length' });
-        return {
+        return settled({
           text: finalText,
           reasoning: res.reasoning || '',
           usage,
@@ -2244,7 +2287,7 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
           note: outputNote || undefined,
           durationMs: Date.now() - startedAt,
           perf: perf(),
-        };
+        });
       }
     }
     // v0.3.1 自动续跑（长程执行）：还有剩余轮次且未中断 → 注入进度摘要直接续跑，不落收尾总结
@@ -2349,7 +2392,7 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
         if (wrapApplied.text) messages.push({ role: 'assistant', content: wrapApplied.text });
         // capHit：本轮因步数上限被迫收尾（任务可能未真正完成）→ 供上层落检查点续跑
         markOutcome('capped', { capHit: true });
-        return { text: wrapApplied.text || null, reasoning: wrapRes.reasoning || '', usage, steps, finish, truncated: false, aborted: false, capHit: outcome.capHit, upstreamTruncated, note: wrapApplied.note || undefined, durationMs: Date.now() - startedAt, perf: perf() };
+        return settled({ text: wrapApplied.text || null, reasoning: wrapRes.reasoning || '', usage, steps, finish, truncated: false, aborted: false, capHit: outcome.capHit, upstreamTruncated, note: wrapApplied.note || undefined, durationMs: Date.now() - startedAt, perf: perf() });
       } catch (/** @type {any} */ err) {
         // v0.4.1：不再静默吞异常——总结失败原因透出，便于定位（此前用户只见「输出截断/无反馈」）
         try { io.print(style(`⚠ 兜底总结失败：${String(err?.message || err)}`, C.yellow)); } catch {}
@@ -2357,19 +2400,19 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
     }
     // v0.6.13（A）：看门狗触发时以 'stalled' 收尾（不是 capped：不是预算用尽，是"零进展"）
     markOutcome(noProgressFired ? 'stalled' : 'capped', { capHit: !noProgressFired, truncated: !noProgressFired });
-    return {
+    return settled({
       text: null, reasoning: '', usage, steps, finish, truncated: outcome.truncated, aborted: false,
       capHit: outcome.capHit, upstreamTruncated, ...(noProgressFired ? { stalled: true, note: turnProgress.note || undefined } : {}),
       durationMs: Date.now() - startedAt, perf: perf(),
-    };
+    });
     }
     // 理论不可达（for 循环末轮必 return）；给 tsc 一个兜底，保证 runTurn 恒有返回值
     markOutcome(noProgressFired ? 'stalled' : 'capped', { capHit: !noProgressFired, truncated: !noProgressFired });
-    return {
+    return settled({
       text: null, reasoning: '', usage, steps, finish, truncated: outcome.truncated, aborted: false,
       capHit: outcome.capHit, upstreamTruncated, ...(noProgressFired ? { stalled: true, note: turnProgress.note || undefined } : {}),
       durationMs: Date.now() - startedAt, perf: perf(),
-    };
+    });
     } catch (/** @type {any} */ err) {
       // 审计 P2-6（v0.4.2）：工具管线异常（hooks.pre / permission.check / prepTool 等）沿大 try 上抛时，
       // assistant tool_calls 已 push 进 messages 却无对应 tool 回填——会话恢复后 API 因孤儿 tool_call_id 400。
@@ -2381,6 +2424,8 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
       throw err;
     } finally {
       // v0.6.29（C-01）：最后一道保险——所有出口（正常/中断/预算/异常）都做一次配对补齐。
+      // v0.13.2（报告1 M-12）：所有出口（正常/中断/预算/异常）在 finally 里再提交一次（含配对补齐的消息）。
+      await notifyMessagesCommitted(onMessagesCommitted, messages, { step: steps, round, reason: 'turn-finally' }, io);
       // 显式调用点仍保留：它们让"返回前历史已经完整"，这里兜住任何新增的 early return。
       flushToolMessages();
       finishTurn();
@@ -2515,9 +2560,10 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
       currentTurnMaxOutput = null;
     }
     // 收尾：最后一个 step 也要有 step.end（事件流里不留下永远不结束的 step），再写 turn.end。
-    closeStep(r?.aborted ? 'aborted' : r?.stalled ? 'stalled' : 'completed');
+    closeStep(r?.status === 'aborted' ? 'aborted' : r?.status === 'stalled' ? 'stalled' : 'completed');
     emitEvent('turn.end', {
-      status: r?.stalled ? 'stalled' : r?.aborted ? 'aborted' : r?.capHit ? 'capped' : 'done',
+      // v0.13.2（报告1 M-13）：结局单一来源 = 返回值 r.status（由 runTurnInner 的 settled/markOutcome 取）。
+      status: String(r?.status || 'done'),
       steps: Number(r?.perf?.steps) || 0,
       usage: r?.usage ?? null,
       aborted: Boolean(r?.aborted),

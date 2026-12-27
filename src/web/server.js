@@ -520,6 +520,28 @@ export function createSteering({ tasks, srvlog }) {
   return { state, handleSteer, drain, clear };
 }
 
+/**
+ * v0.13.2（报告1 M-12）：`/api/chat` 的**增量消息提交器**。
+ *
+ * agent 在 step 边界（工具批次完成 / 下一步之前）调用它 → 把 `messages[cursor.n..]` 追加进会话
+ * 文件（`appendMessages` 同步双写 message.append 事件）；游标只在**落盘成功后**前移。
+ * 与 `onCompact` / 回合末尾的 tail 追加共用同一个 cursor，所以正常回合末尾是幂等空操作，
+ * 崩溃时则已留下已完成的 assistant/tool 消息（重启可从会话文件恢复）。
+ * @param {any} sessionFile
+ * @param {(file: any, fn: any) => Promise<any>} withSessionLock
+ * @param {(file: any, messages: any[]) => void} appendMessages
+ * @param {{ n: number }} cursor
+ * @returns {(messages: any[]) => Promise<void>}
+ */
+export function createIncrementalMessageCommitter(sessionFile, withSessionLock, appendMessages, cursor) {
+  return async (/** @type {any[]} */ messages) => {
+    if (!Array.isArray(messages) || messages.length <= cursor.n) return;
+    const delta = messages.slice(cursor.n);
+    await withSessionLock(sessionFile, () => appendMessages(sessionFile, delta));
+    cursor.n = messages.length;
+  };
+}
+
 /** @param {{ host?: string, port?: number, authToken?: string|null, onBusy?: (busy: boolean) => void, [key: string]: any }} [opts] */
 export async function runWebServer({ host = '127.0.0.1', port = 3820, authToken, onBusy } = {}) {
   // v0.6.2：常驻服务**不能**因日志管道断开而自杀——重新安装为「静默吞掉 EPIPE」策略。
@@ -1100,7 +1122,7 @@ export async function runWebServer({ host = '127.0.0.1', port = 3820, authToken,
       const lastUserMsg = messages[messages.length - 1];
       if (lastUserMsg && typeof lastUserMsg === 'object' && !lastUserMsg.ts && persistUser.ts) lastUserMsg.ts = persistUser.ts;
     }
-    let persistedBefore = messages.length;
+    const persisted = { n: messages.length }; // v0.13.2（M-12）：增量提交游标——step 边界钩子 / onCompact / 末尾 tail 共用
 
     // 权限/选择类交互：发 ask 事件（带 taskId），等待 POST /api/permission 应答
     const askHandler = (/** @type {any} */ { question, hidden, options, label, confirm }) =>
@@ -1238,11 +1260,11 @@ export async function runWebServer({ host = '127.0.0.1', port = 3820, authToken,
       // 自动压缩后重写会话文件（否则每次加载历史都会重新触发压缩），并同步落盘游标
       onCompact: (/** @type {any} */ msgs) => {
         withSessionLock(session.file, () => rewriteSession(session.file, msgs)).catch(() => {}); // onCompact 为同步回调：入队串行即可
-        persistedBefore = msgs.length;
+        persisted.n = msgs.length;
       },
       // 每轮结束回调本轮增量 usage → 逐轮入账（长任务期间「今日费用」实时累计）
       onUsage,
-      // 审计记录归入当前会话（P3-5）
+      onMessagesCommitted: createIncrementalMessageCommitter(session.file, withSessionLock, appendMessages, persisted), // v0.13.2（M-12）：step 边界增量落盘
       sessionRef: { name: path.basename(session.file) },
     });
 
@@ -1264,7 +1286,7 @@ export async function runWebServer({ host = '127.0.0.1', port = 3820, authToken,
       // v0.6.23（§3.87）：本回合新增的 assistant/tool 消息由 appendMessages 就地补 ts，
       // 内存数组随之带上时间戳——之后自动压缩整文件重写保留这些时间（历史消息不动）。
       {
-        const tail = messages.slice(persistedBefore);
+        const tail = messages.slice(persisted.n);
         await withSessionLock(session.file, () => appendMessages(session.file, tail));
       }
       io.printUsageLine({ modelName: runModel, usage: r.usage, durationMs: r.durationMs });
@@ -1322,7 +1344,7 @@ export async function runWebServer({ host = '127.0.0.1', port = 3820, authToken,
       // 这里用 'capped'（前端按非 done 渲染成警示色 + 未完成任务横幅），worker 侧维持其既有词表
       // 里的 'failed'（任务状态机 status 取值受 task-state/schedule 依赖判定约束，不新增取值）。
       // v0.6.13（A）：无进展中止是**独立结局**（不是 done、也不是 capped）——前端按非 done 呈现
-      entry.status = r.aborted ? 'aborted' : r.stalled ? 'stalled' : r.capHit ? 'capped' : 'done';
+      entry.status = String(r.status || 'done'); // v0.13.2（M-13）：与返回值/账本/事件同一来源
       notifyBusy();
       entry.durationMs = Date.now() - entry.startedAt;
       srvlog('chat 发送 done ' + taskId + ' status=' + entry.status + ' 总耗时=' + entry.durationMs + 'ms');
@@ -1365,7 +1387,7 @@ export async function runWebServer({ host = '127.0.0.1', port = 3820, authToken,
       send({
         type: 'done',
         budget: budgetInfo,
-        ok: true,
+        ok: true, status: r.status,
         text: r.text,
         usage: r.usage,
         durationMs: r.durationMs,

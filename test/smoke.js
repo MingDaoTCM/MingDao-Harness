@@ -11662,10 +11662,10 @@ if (typeof tmp !== 'undefined') safeRmSync(tmp, { recursive: true, force: true }
       // Web 侧的 capHit→capped 已**行为化**（§145）：桩 provider 连发 24 次工具调用、
       // maxRounds=1 跑满步数，然后从 web-server.log 读 `chat 发送 done … status=capped`
       // ——"标成什么"必须看真实结局，而不是源码里有没有那个三元表达式。
-      // 第二道（文本绊线）：既有 batch13⑩ 的 `expect` 关键词锚在这一行原文上；删掉会让
-      // 全量变异"假绿"，故保留原文作第二道。主判据仍是 §145 的行为断言。
+      // 第二道（文本绊线）：v0.13.2（报告1 M-13）起 Web 任务状态直接取 r.status（单一来源，
+      // 与返回值/账本/turn.end 同源）；「capHit/capped 不得标成 done」的主判据仍是 §145 行为断言。
       const webSrc127 = strip(fs.readFileSync(path.join(srcDir, 'web', 'server.js'), 'utf8'));
-      assert.ok(/r\.capHit \? 'capped' : 'done'/.test(webSrc127), 'Web 侧 capHit 不得再标成 done（与 worker 口径统一为「不算完成」）——文本绊线，主判据见 §145');
+      assert.ok(/entry\.status = String\(r\.status \|\| 'done'\)/.test(webSrc127), 'Web 侧任务状态必须直接取 r.status（单一来源；capHit 不得再标成 done）——文本绊线，主判据见 §145');
       const wkSrc = strip(fs.readFileSync(path.join(srcDir, 'tasks', 'worker.js'), 'utf8'));
       assert.ok(/res\.capHit \? 'failed'/.test(wkSrc), 'worker 侧 capHit 仍按「不算完成」处理');
     }
@@ -16124,7 +16124,9 @@ process.exit(0);
     permission: 'auto',
     autoTitle: false,
     maxRounds: 1,
-    customModels: { mock146: { label: 'Mock146', baseUrl: `http://127.0.0.1:${mock146.address().port}/v1`, contextWindow: 8192, key: 'sk-mock', ...(vision ? { vision: true } : {}) } },
+    // v0.13.2（报告1 M-11）：tools schema token 计入预算后，8k 窗口连「system+图片(2048)+tools(≈1.1k)」都放不下
+    // （图片会被尾部截断丢掉）——本用例只需证明视觉门控把 image_url 送到上游，窗口加大到 32k 保持原断言不变。
+    customModels: { mock146: { label: 'Mock146', baseUrl: `http://127.0.0.1:${mock146.address().port}/v1`, contextWindow: 32768, key: 'sk-mock', ...(vision ? { vision: true } : {}) } },
   });
   saveConfig(cfg146(true));
   // v0.6.19（§3.76）：临时端口；重启后的第二个实例同样重新取端口（不再写死 45999）。

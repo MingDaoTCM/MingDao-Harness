@@ -18,8 +18,9 @@ M.mutate({
 M.mutate({
   name: '② 兜底总结出口不再收敛结局（返回值 capHit 与账本不符）',
   file: 'src/agent.js',
-  from: "        markOutcome('capped', { capHit: true });\n        return { text: wrapApplied.text || null,",
-  to: "        return { text: wrapApplied.text || null,",
+  // v0.13.2（报告1 M-13）：return 统一走 settled(outcome) 后这一行形状变了——锚点同步，变异语义不变。
+  from: "        markOutcome('capped', { capHit: true });\n        return settled({ text: wrapApplied.text || null,",
+  to: "        return settled({ text: wrapApplied.text || null,",
   // 注意：这条变异下"返回值与账本仍然一致"（都变成 done/false）——单源让它们不会分裂，
   // 但**语义**错了（跑满步数被当成正常完成）。所以抓它的是前置断言，不是一致性断言。
   expect: ['跑满步数应标记 capHit'],
@@ -104,11 +105,11 @@ M.mutate({
 M.mutate({
   name: '⑩ Web 侧 capHit 退回标成 done',
   file: 'src/web/server.js',
-  // v0.6.13：这一行的形状变了（中间插入了 stalled 分支）——锚点同步更新，变异语义不变：
-  // 「capHit 退回标成 done」仍然是把 capped 这一档从状态映射里拿掉。
-  from: "      entry.status = r.aborted ? 'aborted' : r.stalled ? 'stalled' : r.capHit ? 'capped' : 'done';",
-  to: "      entry.status = r.aborted ? 'aborted' : r.stalled ? 'stalled' : 'done';",
-  expect: ['Web 侧 capHit 不得再标成 done'],
+  // v0.13.2（报告1 M-13）：Web 任务状态改为直接取 r.status（单一来源）——锚点同步，变异语义不变：
+  // 「capHit 退回标成 done」= 把 capped 这一档从状态映射里拿掉（旧三元式已删）。
+  from: "      entry.status = String(r.status || 'done'); // v0.13.2（M-13）：与返回值/账本/事件同一来源",
+  to: "      entry.status = r.status === 'capped' ? 'done' : String(r.status || 'done'); // 变异：capHit 冒充 done",
+  expect: ['Web 侧任务状态必须直接取 r.status', 'Web 侧 capHit 不得再标成 done'],
   run: SEC,
 });
 

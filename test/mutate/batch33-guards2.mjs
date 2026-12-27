@@ -162,8 +162,9 @@ M.mutate({
 M.mutate({
   name: '⑯ §127 Web 侧 capHit 又标成 done → §145 跑满步数后 status=done',
   file: 'src/web/server.js',
-  from: '      entry.status = r.aborted ? \'aborted\' : r.stalled ? \'stalled\' : r.capHit ? \'capped\' : \'done\';',
-  to: '      entry.status = r.aborted ? \'aborted\' : r.stalled ? \'stalled\' : \'done\'; // 变异：capHit 冒充 done',
+  // v0.13.2（报告1 M-13）：状态来源改为 r.status 单一来源——锚点同步，变异语义不变。
+  from: '      entry.status = String(r.status || \'done\'); // v0.13.2（M-13）：与返回值/账本/事件同一来源',
+  to: '      entry.status = r.status === \'capped\' ? \'done\' : String(r.status || \'done\'); // 变异：capHit 冒充 done',
   expect: ['Web 侧 capHit 不得再标成 done'],
   run: SEC('145'),
 });
@@ -171,8 +172,8 @@ M.mutate({
 M.mutate({
   name: '⑰ §139 无进展中止的任务状态冒充 done（stalled 分支被删）→ §145 status=done',
   file: 'src/web/server.js',
-  from: '      entry.status = r.aborted ? \'aborted\' : r.stalled ? \'stalled\' : r.capHit ? \'capped\' : \'done\';',
-  to: '      entry.status = r.aborted ? \'aborted\' : r.capHit ? \'capped\' : \'done\'; // 变异：stalled 冒充 done',
+  from: '      entry.status = String(r.status || \'done\'); // v0.13.2（M-13）：与返回值/账本/事件同一来源',
+  to: '      entry.status = r.status === \'stalled\' ? \'done\' : String(r.status || \'done\'); // 变异：stalled 冒充 done',
   expect: ['无进展中止的任务状态必须是 stalled'],
   run: SEC('145'),
 });
