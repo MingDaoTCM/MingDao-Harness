@@ -1,6 +1,6 @@
 # MingDao Harness v0.13.1 发布说明
 
-> 状态：**已发布**（tag `v0.13.1`）
+> 状态：**已验证**（tag `v0.13.1`）
 > 主题：**桌面热修** —— UOS 20 deb 更新「安装器 as user（不套 pkexec）」+ macOS 开发构建 `app-update.yml` 守卫 + 视觉门禁 flake 重试
 > 性质：**patch**
 > 背景：v0.13.0 真机反馈（UOS 20 应用内更新 exit 1；macOS 本机 dev 构建更新 ENOENT）
@@ -75,3 +75,4 @@
 ## 状态记录
 
 - 2026-12-27T02:56:28.735Z | 状态：已发布 | commit：bba415392dd83293f0200e8c86fdf9c59e1a053c | runner：local/darwin/node24 | by：agent-60 | note：v0.13.1 版本 bump 提交 bba4153；tag v0.13.1 随此树打
+- 2026-12-27T03:45:56.300Z | 状态：已验证 | commit：c960dc33b33a8cae3e6ef4f56a5d61190d8a7117 | runner：local/darwin/node24 | by：verify-release | note：verify-release：四平台/feed/npm 一致性校验通过
