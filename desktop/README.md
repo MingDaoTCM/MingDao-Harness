@@ -62,7 +62,11 @@ npm run dist:mac          # dmg（macOS 上运行）
 - 每次发版需把新安装包与对应 latest*.yml 一并上传（发版清单见根 README）；
 - **deb 安装形态**（`/opt/MingDao Harness/`）不走 electron-updater（它只支持 AppImage / NSIS / dmg+zip），
   改由 `deb-update.js` 走**独立 feed** `latest-linux-deb.yml`：
-  检测新版 → 下载 `.deb` → **sha512 + 来源签名双校验** → `pkexec dpkg -i`（弹一次管理员授权）→ 提示重启；
+  检测新版 → 下载 `.deb` → **sha512 + 来源签名双校验** → 安装（弹一次管理员授权）→ 提示重启；
+  没有系统安装器时走 `pkexec /bin/sh -c <脚本> sh <deb> <feed 的 sha512> <dpkg>`：root 侧先把 `.deb` 复制到
+  root 专属 `/tmp/mingdao-deb-verify.*` 目录、对**副本**算 sha512 与 feed 的期望值比对，通过才对**同一副本**
+  `dpkg -i`（v0.13.2 / 审计 M-05(b)：`pkexec` 授权等待期间同用户进程替换 `/tmp` 文件不再能装进替换包）；
+  有系统安装器（UOS 20 等）则仍以当前用户直接运行安装器，由安装器自己授权/读取（该路径不经过 root 复验脚本）。
   校验任一不过即删除文件并拒绝安装；提权失败/用户取消会给出可复制的 `sudo dpkg -i <path>` 与安装包路径。
   系统**没有 `pkexec`**（精简发行版）时不再卡在 spawn 错误里：先 `which pkexec` 探测，没有就直接弹
   「手动安装」对话框（安装包路径 + `sudo dpkg -i` + 下载页），并可用「打开日志」把证据带回。

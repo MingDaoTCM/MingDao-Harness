@@ -192,4 +192,118 @@ const chkSlice = mainCode.slice(chkStart, chkEnd);
   ok('⑨ 守卫范围：只在两处；deb 分支不受影响；正式包继续走 electron-updater');
 }
 
-console.log(`\n桌面更新配置守卫（v0.13.1）：${passed} 项通过`);
+// ─────────────────────────────────────────────────────────────────────────────
+// v0.13.2（审计 M-05(a)）：`autoInstallOnAppQuit` 的 TOCTOU —— 验签 await 期间退出可装未验签包。
+//
+// 旧实现：update-downloaded → await verifyDownloadedUpdate(info)（取 .sig 联网，可能几秒）→
+// 只在"验签失败"分支才 autoInstallOnAppQuit=false。等待期间 autoInstallOnAppQuit 仍是
+// electron-updater 的默认 true → 用户退出即安装**尚未验签**的包。
+// 修：入口、任何 await 之前立刻置 false；只有用户点了「立即重启安装」才允许 true。
+// 状态机单源在 update-verify.js（autoInstallOnAppQuitForState / nextUpdateInstallState）。
+// ─────────────────────────────────────────────────────────────────────────────
+
+const UV = await import(pathToFileURL(path.join(root, 'desktop', 'update-verify.js')).href);
+const dlStart = mainCode.indexOf("autoUpdater.on('update-downloaded', async (info) => {");
+const dlEnd = mainCode.indexOf('autoUpdater.checkForUpdates().catch', dlStart);
+assert.ok(dlStart >= 0 && dlEnd > dlStart, '（前置）应能定位 setupAutoUpdate 的 update-downloaded 处理器');
+const dlSlice = mainCode.slice(dlStart, dlEnd);
+
+// ⑩ 纯函数状态机：只有 confirmed 允许 true；遍历所有转移，只有 verified --confirm--> confirmed。
+{
+  const states = [...UV.UPDATE_INSTALL_GATE_STATES];
+  assert.deepEqual(states, ['idle', 'entered', 'verified', 'rejected', 'cancelled', 'confirmed'], '状态集合必须完整且稳定');
+  assert.equal(UV.autoInstallOnAppQuitForState('confirmed'), true, '只有 confirmed（用户已确认）才允许退出时安装');
+  for (const s of states.filter((x) => x !== 'confirmed')) {
+    assert.equal(UV.autoInstallOnAppQuitForState(s), false, `非 confirmed 状态 ${s} 必须不允许退出时安装（fail-closed）`);
+  }
+  for (const s of ['', null, undefined, 'CONFIRMED', 'confirmed ', 'other', 0, {}]) {
+    assert.equal(UV.autoInstallOnAppQuitForState(/** @type {any} */ (s)), false, `未知/变形状态必须 false：${String(s)}`);
+  }
+
+  // 正常路径：等待验签（entered）与"验签通过等用户点"（verified）都必须 false；确认后才 true。
+  let s = 'idle';
+  s = UV.nextUpdateInstallState(s, 'download-complete');
+  assert.equal(s, 'entered', '收到 update-downloaded → entered');
+  assert.equal(UV.autoInstallOnAppQuitForState(s), false, 'await 验签期间（entered）必须 false——这正是旧实现漏掉的窗口');
+  s = UV.nextUpdateInstallState(s, 'verify-pass');
+  assert.equal(s, 'verified');
+  assert.equal(UV.autoInstallOnAppQuitForState(s), false, '验签通过但用户未确认（verified）仍必须 false');
+  s = UV.nextUpdateInstallState(s, 'confirm');
+  assert.equal(s, 'confirmed', '用户确认 → confirmed');
+  assert.equal(UV.autoInstallOnAppQuitForState(s), true, '用户确认后才允许 true');
+  assert.equal(UV.nextUpdateInstallState(s, 'cancel'), 'confirmed', 'confirmed 是终态（之后的 cancel 不能把它改回去）');
+
+  // 拒绝 / 取消 / 绕过尝试：都不能到 confirmed。
+  assert.equal(UV.nextUpdateInstallState('entered', 'verify-reject'), 'rejected', '验签失败 → rejected');
+  assert.equal(UV.nextUpdateInstallState('verified', 'cancel'), 'cancelled', '用户点「稍后」→ cancelled');
+  assert.equal(UV.nextUpdateInstallState('entered', 'cancel'), 'cancelled', '验签期间取消 → cancelled');
+  for (const from of states) {
+    assert.equal(UV.nextUpdateInstallState(from, 'confirm'), from === 'verified' ? 'confirmed' : from, `${from} + confirm 只有 verified 能到 confirmed`);
+  }
+  assert.equal(UV.nextUpdateInstallState('rejected', 'confirm'), 'rejected', 'rejected + confirm 不得放行');
+  assert.equal(UV.nextUpdateInstallState('cancelled', 'confirm'), 'cancelled', 'cancelled + confirm 不得放行');
+  assert.equal(UV.nextUpdateInstallState('entered', 'confirm'), 'entered', 'entered + confirm 不得跳过验签');
+  assert.equal(UV.nextUpdateInstallState('idle', 'confirm'), 'idle', 'idle + confirm 不得放行');
+  assert.equal(UV.nextUpdateInstallState('verified', 'download-complete'), 'verified', '未定义事件不改变状态');
+
+  // 穷举：任何 (state,event) 组合，落到 confirmed 当且仅当 verified + confirm；否则 autoInstall 必为 false。
+  const events = ['download-complete', 'verify-pass', 'verify-reject', 'confirm', 'cancel', '', 'unknown', 'CONFIRM'];
+  for (const from of states) {
+    for (const ev of events) {
+      const to = UV.nextUpdateInstallState(from, ev);
+      assert.ok(states.includes(to), `转移结果必须是合法状态：${from}+${ev} → ${to}`);
+      if (to === 'confirmed') {
+        assert.ok((from === 'verified' && ev === 'confirm') || from === 'confirmed', `只有 verified+confirm 能**进入** confirmed，confirmed 为终态（实际 ${from}+${ev}）`);
+      }
+      if (UV.autoInstallOnAppQuitForState(to)) assert.equal(to, 'confirmed', 'true 只属于 confirmed');
+    }
+  }
+  for (const ev of events) {
+    assert.equal(UV.nextUpdateInstallState('garbage', ev), 'garbage', '未知状态 + 任意事件都不改变状态（绝不默认放行）');
+    assert.equal(UV.nextUpdateInstallState('', ev), '', '空状态 + 任意事件都不改变状态（绝不默认放行）');
+    assert.equal(UV.autoInstallOnAppQuitForState('garbage'), false, '未知状态的 autoInstall 必为 false');
+  }
+  ok('⑩ M-05(a) 状态机（纯函数）：entered/verified 均 false、只有 verified--confirm-->confirmed 才 true；拒绝/取消/跳过验签都到不了 confirmed');
+}
+
+// ⑪ 源码顺序：入口、任何 await 之前就置 false（fail-closed 的窗口必须为 0）。
+{
+  assert.match(mainCode, /import\s*\{[^}]*autoInstallOnAppQuitForState[^}]*nextUpdateInstallState[^}]*\}\s*from\s*'\.\/update-verify\.js'/, 'main.js 必须从 update-verify.js 导入状态机（单源）');
+  assert.ok(dlSlice.length > 0);
+  const letState = dlSlice.indexOf("let installGateState = nextUpdateInstallState('idle', 'download-complete')");
+  const entryAssign = dlSlice.indexOf('autoUpdater.autoInstallOnAppQuit = autoInstallOnAppQuitForState(installGateState)');
+  const firstAwait = dlSlice.indexOf('await ');
+  const verifyCall = dlSlice.indexOf('await verifyDownloadedUpdate(info)');
+  assert.ok(letState >= 0, 'update-downloaded 入口必须初始化门禁状态（idle + download-complete → entered）');
+  assert.ok(entryAssign > letState, '入口必须立刻用状态机把 autoInstallOnAppQuit 置为 entered 的值（false）');
+  assert.ok(firstAwait > entryAssign, 'autoInstallOnAppQuit=false 必须发生在**任何 await 之前**（旧实现先 await verifyDownloadedUpdate 再关 → 窗口）');
+  assert.ok(verifyCall > entryAssign, '验签调用必须在入口关闭 autoInstallOnAppQuit 之后');
+  const gateState = dlSlice.indexOf("installGateState = nextUpdateInstallState(installGateState, gate.allowInstall === false ? 'verify-reject' : 'verify-pass')");
+  assert.ok(gateState > verifyCall, '验签结果必须经状态机转移（verify-reject / verify-pass）');
+  assert.ok(dlSlice.indexOf('autoUpdater.autoInstallOnAppQuit = autoInstallOnAppQuitForState(installGateState)', gateState) > gateState, '验签后必须按状态机重新赋值（verified 仍 false）');
+  // 拒绝分支仍显式写 false（独立于入口顺序；也是 smoke §135 的既有守卫）。
+  assert.ok(/if \(gate\.allowInstall === false\) \{[\s\S]{0,500}autoUpdater\.autoInstallOnAppQuit = false;/.test(dlSlice), '拒绝分支必须显式关掉 autoInstallOnAppQuit');
+  assert.equal(dlSlice.includes('autoInstallOnAppQuit = true'), false, '不得再出现无条件的 autoInstallOnAppQuit = true（只能经状态机 confirmed）');
+  ok('⑪ M-05(a) 源码顺序：update-downloaded 入口（首个 await 之前）已置 false；验签后才转移状态；拒绝分支显式 false；无裸 true');
+}
+
+// ⑫ 放行路径：只有用户点「立即重启安装」（response 0）后，经状态机 confirm 才置 true，紧接 quitAndInstall。
+{
+  const confirmState = dlSlice.indexOf("installGateState = nextUpdateInstallState(installGateState, 'confirm')");
+  const confirmAssign = dlSlice.indexOf('autoUpdater.autoInstallOnAppQuit = autoInstallOnAppQuitForState(installGateState)', confirmState);
+  const quitAt = dlSlice.indexOf('autoUpdater.quitAndInstall()');
+  assert.ok(confirmState > 0, '用户确认后必须经状态机 confirm 转移');
+  assert.ok(confirmAssign > confirmState, 'confirm 之后必须按状态机把 autoInstallOnAppQuit 置 true');
+  assert.ok(quitAt > confirmAssign, '置 true 必须在 quitAndInstall 之前、且只在用户确认后的分支里');
+  // 取消分支（response !== 0）必须先转移状态再 return —— 不得把 true 留给"稍后"。
+  const cancelIdx = dlSlice.indexOf('if (r.response !== 0) {');
+  assert.ok(cancelIdx > 0, '就绪弹窗必须有"非 0 响应 → 不安装"的早退分支');
+  const cancelBlock = dlSlice.slice(cancelIdx, dlSlice.indexOf('\n            }', cancelIdx) + 14);
+  assert.ok(cancelBlock.includes("nextUpdateInstallState(installGateState, 'cancel')"), '用户点「稍后」必须转移为 cancelled');
+  assert.ok(cancelBlock.includes('autoInstallOnAppQuitForState(installGateState)'), '取消分支必须按状态机赋值（cancelled → false）');
+  assert.ok(cancelBlock.includes('return;'), '取消分支必须 return（不得继续到 quitAndInstall）');
+  assert.ok(cancelIdx < confirmState, '取消早退必须排在确认放行之前');
+  ok('⑫ M-05(a) 放行路径：仅 response 0 经 confirm 才 true + quitAndInstall；取消分支转 cancelled 并 return');
+}
+
+console.log(`\n桌面更新配置守卫（v0.13.1 + v0.13.2 M-05(a)）：${passed} 项通过`);

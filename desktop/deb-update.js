@@ -177,6 +177,99 @@ export function verifySha512Base64(bytes, expectedBase64) {
 }
 
 /**
+ * v0.13.2（审计 M-05(b)）：把 feed 里的 sha512（base64）转成 `sha512sum` 的十六进制输出格式。
+ *
+ * 为什么在 JS 里转而不是在 root 侧 shell 里转：`base64 -d | xxd -p` 之类依赖不是每个发行版都齐；
+ * 转换是**纯格式**操作（可信的是 feed 里的原值；root 侧 `sha512sum` 输出 hex，两边同一表示才能比较）。
+ * 解码后必须恰为 64 字节（sha512 恒 512 bit），且必须是标准 base64（与 `verifySha512Base64`
+ * 的字符串比较同一口径）——否则返回 ''，调用方必须 fail-closed（绝不生成不验 hash 的安装命令）。
+ * @param {string} expectedBase64 feed 清单的 sha512（base64）
+ * @returns {string} 128 位小写 hex；不可用返回 ''
+ */
+export function sha512Base64ToHex(expectedBase64) {
+  const s = typeof expectedBase64 === 'string' ? expectedBase64.trim() : '';
+  if (!s || !/^[A-Za-z0-9+/]+={0,2}$/.test(s)) return '';
+  /** @type {Buffer} */
+  let buf;
+  try {
+    buf = Buffer.from(s, 'base64');
+  } catch {
+    return '';
+  }
+  if (buf.length !== 64) return '';
+  if (buf.toString('base64') !== s) return '';
+  return buf.toString('hex');
+}
+
+/** v0.13.2（M-05(b)）：特权侧（root）复验脚本的专属退出码——与 dpkg 自己的退出码区分开。 */
+export const PRIVILEGED_VERIFY_EXIT = Object.freeze({
+  /** root 侧对**副本**算出的 sha512 与 feed 期望值不一致 → 未执行 dpkg */
+  MISMATCH: 90,
+  /** 缺少 sha512sum / 无法创建 root 专属临时副本 / 复制或算 hash 失败 → 未执行 dpkg */
+  UNAVAILABLE: 91,
+  /** 传进来的期望 sha512 不是 128 位 hex → 未执行 dpkg */
+  BAD_EXPECTED: 92,
+});
+
+/**
+ * v0.13.2（审计 M-05(b)）：**特权侧复验 + 安装**脚本。
+ *
+ * 漏洞窗口：v0.11.0 只在 spawn 前由父进程 readFile 复验；复验通过 → `pkexec` 弹密码框的几十秒里，
+ * 同用户进程可以把 /tmp 下的 .deb 换掉 → root 的 `dpkg -i` 装的是替换包。
+ *
+ * 修法（方案 1：特权侧复验，hash 来自 **feed** 而不是本地可变文件）：
+ *   `pkexec /bin/sh -c <本脚本> sh <deb路径> <feed 的 sha512 hex> <dpkg 绝对路径>`
+ *   · 三个参数走 **argv**（spawn 数组），脚本正文里没有任何路径插值 → 路径含空格/`$`/`'` 也不会被 shell 解释；
+ *   · root 侧先 `cp` **到 root 专属临时目录**（`mktemp -d /tmp/...` 0700、root 所有；不用 $TMPDIR——
+ *     那是调用方环境可影响的路径），对**副本**算 `sha512sum`，与 argv 里 feed 的期望值比较；
+ *   · 通过后才对**同一份 root 副本** `dpkg -i`：同用户进程改不了副本，也不存在"校验 A、安装 B"的二次读取。
+ *     （复制途中被换 → 副本 hash 不符 → exit 90，不执行 dpkg。）
+ *   · 失败全部非零退出并在 stderr 说明（main.js 捕获后进日志与失败弹窗，见 explainInstallExit 的 90/91/92）。
+ *
+ * 边界：系统 deb 安装器路径（UOS 20：`cmd=installer`，以当前用户运行、由安装器自己提权）**不经过**
+ * 本脚本——安装器读的仍是 /tmp 下那个用户可写的 .deb；它的授权/读取/校验由**系统安装器**负责。
+ * 那是 v0.13.1 真机验证过的唯一可行路径（pkexec 清 GUI 环境），本版不改变它。
+ */
+export const PRIVILEGED_VERIFY_INSTALL_SCRIPT = [
+  'set -eu',
+  'deb=${1:-}',
+  'want=${2:-}',
+  'dpkgbin=${3:-}',
+  'if [ -z "$want" ] || [ ${#want} -ne 128 ]; then',
+  '  echo "mingdao-update: 期望的 sha512 缺失或格式不对，拒绝安装" >&2',
+  '  exit 92',
+  'fi',
+  'case "$dpkgbin" in',
+  '  /*) ;;',
+  '  *) echo "mingdao-update: dpkg 路径不是绝对路径（${dpkgbin}），拒绝安装" >&2; exit 127 ;;',
+  'esac',
+  'if [ ! -x "$dpkgbin" ]; then',
+  '  echo "mingdao-update: dpkg 不可执行：$dpkgbin" >&2',
+  '  exit 127',
+  'fi',
+  'if ! command -v sha512sum >/dev/null 2>&1; then',
+  '  echo "mingdao-update: 系统缺少 sha512sum，无法在特权侧复验，拒绝安装" >&2',
+  '  exit 91',
+  'fi',
+  // 固定用 /tmp（root 创建 0700 目录，sticky 位下同用户无法替换/改名）；不信任 TMPDIR。
+  'd=$(mktemp -d /tmp/mingdao-deb-verify.XXXXXX) || { echo "mingdao-update: 无法创建 root 临时目录，拒绝安装" >&2; exit 91; }',
+  'trap \'rm -rf -- "$d"\' EXIT HUP INT TERM',
+  'copy="$d/update.deb"',
+  'if ! cp -- "$deb" "$copy"; then',
+  '  echo "mingdao-update: 无法把安装包复制到 root 专属目录，拒绝安装" >&2',
+  '  exit 91',
+  'fi',
+  'got=$(sha512sum -- "$copy") || { echo "mingdao-update: sha512sum 计算失败，拒绝安装" >&2; exit 91; }',
+  'got=${got%% *}',
+  'if [ "$got" != "$want" ]; then',
+  '  echo "mingdao-update: 特权侧复验失败：安装包 sha512 与更新清单不一致（授权等待期间可能已被替换），已停止安装" >&2',
+  '  exit 90',
+  'fi',
+  'echo "mingdao-update: 特权侧复验通过，开始安装" >&2',
+  '"$dpkgbin" -i "$copy"',
+].join('\n');
+
+/**
  * 安装计划（纯数据，便于单测与日志；main.js 只负责 spawn）。
  *
  * 为什么是 `pkexec dpkg -i` 而不是 `apt`：
@@ -189,7 +282,11 @@ export function verifySha512Base64(bytes, expectedBase64) {
  * v0.9.2（用户实测：精简发行版没有 pkexec 时"卡在 spawn 错误里"）：`pkexecAvailable` 允许
  * 调用方**先探测**（`which pkexec`）再决定——没有 pkexec 时返回 `manual: true`，main.js
  * 直接弹"手动安装"对话框（路径 + `sudo dpkg -i` + 官网链接），不再 spawn 一个必然 ENOENT 的命令。
- * @param {{filePath?: string, pkexecAvailable?: boolean, pkexecPath?: string, dpkgAvailable?: boolean, dpkgPath?: string, dpkgRealPath?: string, immutable?: boolean, systemInstaller?: string}} input
+ * v0.13.2（审计 M-05(b)）：pkexec 分支不再直接 `pkexec <dpkg> -i <deb>`，而是 `pkexec /bin/sh -c <特权侧复验脚本>
+ * sh <deb> <feed 的 sha512 hex> <dpkg>`——root 侧先按 feed 的 sha512 复验 root 专属副本再安装。
+ * `expectedSha512`（feed 里的 base64）是 pkexec **自动安装**的必填项：缺/不可解析 → 抛 TypeError
+ * （fail-closed，不生成一条不验 hash 的 root 安装命令）；manual 分支不 spawn，不强制。
+ * @param {{filePath?: string, pkexecAvailable?: boolean, pkexecPath?: string, dpkgAvailable?: boolean, dpkgPath?: string, dpkgRealPath?: string, immutable?: boolean, systemInstaller?: string, expectedSha512?: string}} input
  * @returns {{cmd: string, args: string[], fallbackHint: string, manual: boolean, reason: string, kind: string}}
  */
 export function installPlan({
@@ -201,6 +298,7 @@ export function installPlan({
   dpkgRealPath = '',
   immutable = false,
   systemInstaller = '',
+  expectedSha512 = '',
 } = {}) {
   const p = typeof filePath === 'string' ? filePath.trim() : '';
   if (!p) throw new TypeError('installPlan 需要 filePath（已下载并通过校验的 .deb 路径）');
@@ -268,12 +366,20 @@ export function installPlan({
       kind: 'immutable',
     };
   }
-  // ③ 没有安装器：回退 pkexec dpkg -i（绝对路径优先；缺 pkexec/缺 dpkg → manual 原语义）。
+  // ③ 没有安装器：回退 pkexec（**root 侧按 feed 的 sha512 复验 root 专属副本，再 dpkg -i 该副本**）。
+  //    v0.13.2（审计 M-05(b)）：hash 来自**更新清单 feed**（经 pkexec argv 传入，父进程在授权等待期间
+  //    改不了它），不是本地可变的 .deb；详见 PRIVILEGED_VERIFY_INSTALL_SCRIPT 的注释。
   const reason = !hasPkexec ? 'no-pkexec' : (!hasDpkg ? 'no-dpkg' : '');
   const manual = reason !== '';
+  const shaHex = sha512Base64ToHex(expectedSha512);
+  if (!manual && !shaHex) {
+    throw new TypeError(
+      'installPlan 需要 expectedSha512（更新清单 feed 里的 sha512 base64）——没有期望哈希就无法在特权侧复验，拒绝生成安装命令',
+    );
+  }
   return {
     cmd: pk || 'pkexec',
-    args: [dpkgArg, '-i', p],
+    args: ['/bin/sh', '-c', PRIVILEGED_VERIFY_INSTALL_SCRIPT, 'sh', p, shaHex || '', dpkgArg],
     fallbackHint: 'sudo ' + dpkgArg + ' -i ' + p,
     manual,
     reason,
@@ -296,6 +402,8 @@ export function isImmutableDpkg(realPath) {
  *
  * pkexec 的语义：**126 = 授权失败/被取消**，**127 = 找不到要执行的程序**（常见于系统里没有 dpkg，
  * 或 pkexec 的 PATH 看不到 dpkg）。这两类用户的下一步完全不同，不能合并成一句"安装未完成"。
+ * v0.13.2（审计 M-05(b)）：90/91/92 = **root 侧复验脚本**自己的退出码（90 sha512 不一致 /
+ * 91 复验无法完成 / 92 期望 sha512 不可用）——都发生在 `dpkg -i` 之前，所以必须明确写"未执行 dpkg"。
  * @param {number | null | undefined} code
  * @returns {{ok: boolean, title: string, message: string, hint: string}}
  */
@@ -307,6 +415,31 @@ export function explainInstallExit(code, kind = 'pkexec') {
       return { ok: true, handedOff: true, title: '已交给系统安装器', message: '已用系统 deb 安装器打开更新包，请在系统安装器里按提示完成安装', hint: '' };
     }
     return { ok: true, title: '安装完成', message: '安装完成，重启后生效', hint: '' };
+  }
+  // v0.13.2（审计 M-05(b)）：特权侧（root）复验专属退出码。只属于 pkexec 分支。
+  if (kind === 'pkexec' && n === PRIVILEGED_VERIFY_EXIT.MISMATCH) {
+    return {
+      ok: false,
+      title: '安装前复验失败',
+      message: '特权侧复验发现安装包与更新清单的 sha512 不一致，已停止安装（未执行 dpkg）',
+      hint: '安装包可能在管理员授权等待期间被替换（或下载已损坏）。请重新检查更新后重试；若反复出现，请到官网手动下载安装包。',
+    };
+  }
+  if (kind === 'pkexec' && n === PRIVILEGED_VERIFY_EXIT.UNAVAILABLE) {
+    return {
+      ok: false,
+      title: '无法完成特权侧复验',
+      message: '提权后的复验步骤未能完成（缺少 sha512sum、无法创建 root 临时副本，或复制/计算校验和失败），已停止安装（未执行 dpkg）',
+      hint: '请确认系统已装 coreutils（提供 sha512sum）且 /tmp 有空间与写权限后重试；也可到官网手动下载安装包。',
+    };
+  }
+  if (kind === 'pkexec' && n === PRIVILEGED_VERIFY_EXIT.BAD_EXPECTED) {
+    return {
+      ok: false,
+      title: '更新清单校验值不可用',
+      message: '更新清单里的 sha512 无法用于特权侧复验，已停止安装（未执行 dpkg）',
+      hint: '请稍后重试；若持续出现，请到官网手动下载安装包。',
+    };
   }
   if (kind === 'system-installer') {
     return {

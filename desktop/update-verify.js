@@ -486,6 +486,64 @@ export function evaluateUpdate({
   };
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// v0.13.2（审计 M-05(a)）：`autoInstallOnAppQuit` 的状态机（纯函数，main.js 只做赋值）。
+//
+// 漏洞窗口：electron-updater 的 `autoInstallOnAppQuit` **默认 true**。旧实现在 `update-downloaded`
+// 里先 `await verifyDownloadedUpdate(info)`（取 `.sig` 要联网，可能几秒），只在**验签失败**分支
+// 才把它置 false —— 验签等待期间用户退出，electron-updater 会按默认行为把**尚未验签**的包装上。
+//
+// 修法：在 `update-downloaded` 入口、**任何 await 之前**立刻置 false（state=entered），
+// 之后只有用户点了「立即重启安装」（state=confirmed）才允许 true。其它任何状态都 false（fail-closed）。
+// 状态机与"是否允许退出时安装"的唯一映射就是 `autoInstallOnAppQuitForState`——main.js 不自己写
+// 第二个判据，测试直接走完整状态转移表（见 test/desktop-update-guard.js ⑩）。
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * 「下载完成 → 安装」门禁状态（v0.13.2 / M-05(a)）。
+ *   idle      还没收到 update-downloaded
+ *   entered   刚进 update-downloaded、任何 await 之前（验签尚未完成）
+ *   verified  来源验签通过、等待用户在就绪弹窗里确认
+ *   rejected  来源验签拒绝（或安装前任何失败）
+ *   cancelled 用户在就绪弹窗点了「稍后」/ 关掉弹窗
+ *   confirmed 用户点了「立即重启安装」——**唯一**允许 `autoInstallOnAppQuit = true` 的状态
+ */
+export const UPDATE_INSTALL_GATE_STATES = Object.freeze(['idle', 'entered', 'verified', 'rejected', 'cancelled', 'confirmed']);
+
+/**
+ * 状态 → 是否允许 `autoInstallOnAppQuit`。**只有 confirmed 为 true**；未知/空状态一律 false。
+ * @param {string} state
+ * @returns {boolean}
+ */
+export function autoInstallOnAppQuitForState(state) {
+  return state === 'confirmed';
+}
+
+/**
+ * 状态转移（纯函数，未定义的事件不改变状态——绝不"默认放行"）。
+ * 关键不变量：从任何非 confirmed 状态，只有 `verified --confirm--> confirmed` 这一条路能到 true；
+ * `entered --confirm-->` 仍是 entered（验签没回来之前不能确认）；`rejected/cancelled/confirmed` 是终态。
+ * @param {string} state
+ * @param {string} event download-complete | verify-pass | verify-reject | confirm | cancel
+ * @returns {string}
+ */
+export function nextUpdateInstallState(state, event) {
+  const s = String(state ?? '');
+  const e = String(event ?? '');
+  if (s === 'idle' && e === 'download-complete') return 'entered';
+  if (s === 'entered') {
+    if (e === 'verify-pass') return 'verified';
+    if (e === 'verify-reject') return 'rejected';
+    if (e === 'cancel') return 'cancelled';
+  }
+  if (s === 'verified') {
+    if (e === 'confirm') return 'confirmed';
+    if (e === 'cancel') return 'cancelled';
+    if (e === 'verify-reject') return 'rejected';
+  }
+  return s;
+}
+
 /**
  * @param {unknown} err
  * @returns {string}

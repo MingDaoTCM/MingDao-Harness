@@ -131,6 +131,10 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # v0.13.2（审计 M-15）：下面的「tag 树 = main」门禁要 `git merge-base --is-ancestor` 与
+          # `git diff origin/main..<tag>` 对比历史；默认 fetch-depth: 1 的浅克隆没有共同祖先 → 断言会假失败。
+          fetch-depth: 0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
@@ -153,6 +157,33 @@ jobs:
             echo "::error title=tag/version 不一致::tag=$TAG 但 package.json version=$VERSION（应为 v$VERSION）；拒绝发布"
             exit 1
           fi
+      # v0.13.2（审计报告1 M-15）：tag 树必须 = main 上已通过 CI 的那棵发布树。
+      # ci.yml 以"tag 树 = 已在 main 通过 CI 的树"为由取消 tag 全量 CI（ci.yml:8-14），但工作流里
+      # 从来没有对应断言；旧 tag 门禁又只校验 tag == v${package.version} → 推一个**不在 main 上**的
+      # 提交打 tag 也能发桌面版。这里补两条机器断言（失败 → test job 红 → publish 不发布）：
+      #   ① tag commit 必须是 origin/main 的祖先（在 main 上）；
+      #   ② src/test/packs/scripts 在 origin/main 与 tag 之间零差异（main 后来改过这些路径 → tag 树
+      #      已不是 main 的发布树，拒绝发）。
+      # 只比发布路径：tag 之后 main 上的纯文档提交（CHANGELOG/发布状态等）不算漂移。
+      # 需要完整历史 → 本 job 的 checkout 已设 fetch-depth: 0。
+      - name: 断言 tag 树 = main（tag 在 main 上 + 发布路径零差异）
+        shell: bash
+        env:
+          TAG_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          MAIN_SHA="$(git rev-parse origin/main)"
+          echo "tag SHA=$TAG_SHA origin/main=$MAIN_SHA"
+          if ! git merge-base --is-ancestor "$TAG_SHA" origin/main; then
+            echo "::error title=tag 不在 main 上::tag $TAG_SHA 不是 origin/main ($MAIN_SHA) 的祖先；拒绝发布——请把 tag 打在已进 main 的提交上"
+            exit 1
+          fi
+          if ! git diff --exit-code origin/main.."$TAG_SHA" -- src test packs scripts; then
+            echo "::error title=tag 树与 main 不一致::origin/main ($MAIN_SHA) 与 tag ($TAG_SHA) 在 src/test/packs/scripts 有差异；拒绝发布——tag 必须与 main 的发布树一致"
+            exit 1
+          fi
+          echo "✓ tag 是 origin/main 的祖先，且 src/test/packs/scripts 与 origin/main 零差异"
       # v0.12.6（H-01 / MDH-H-002-A）：tag 发布前重跑桌面依赖审计门禁（与 .github/workflows/dependency-audit.yml 同一脚本）。
       # production 必须 0 条；dev/build 的每条公告必须在 desktop/dependency-exceptions.json 内且未到期。
       # 这一步失败 → test job 红 → publish（needs: test）不会发布。
@@ -389,4 +420,3 @@ jobs:
           gh release edit "$TAG" -R "$REPO" --title "$TITLE" --notes '桌面版安装包（Windows / macOS / Linux）直接在本页下方附件下载；国内直连极速镜像与校验值见官网：https://harness.mingdao.ai/#downloads —— 本 Release 附件长期保留，不再清理。'
           echo "已改写 $TAG 的正文与标题："
           gh release view "$TAG" -R "$REPO" --json name,body -q '.name, .body'
-

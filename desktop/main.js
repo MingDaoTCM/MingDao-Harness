@@ -14,7 +14,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 // 更新包**来源签名**校验（审计 K-8）：纯函数 + 内置公钥常量，判据/文案/取舍见该模块文件头。
 // electron-updater 自带的 sha512 只防传输损坏，不防"换了发布源 / 被投毒的 feed"——这一步补的是来源。
-import { collectUpdateSignature, evaluateUpdate, keyIdOf, resolveUpdateSignaturePolicy, verifyArtifactSignatureWithKeyring, UPDATE_PUBLIC_KEYS } from './update-verify.js';
+import { autoInstallOnAppQuitForState, collectUpdateSignature, evaluateUpdate, keyIdOf, nextUpdateInstallState, resolveUpdateSignaturePolicy, verifyArtifactSignatureWithKeyring, UPDATE_PUBLIC_KEYS } from './update-verify.js';
 // v0.8.3：deb 安装形态（无 $APPIMAGE）的独立更新通道——feed 解析 / 版本比较 / sha512 / 安装计划
 // 都在这个纯函数模块里（可单测）；本文件只负责 https 下载、对话框与 spawn 安装。
 import { DEB_FEED_FILE, explainInstallExit, installPlan, isDebianFamily, isImmutableDpkg, isNewer, parseDebFeed, parseOsRelease, parseSigFile, sigUrlCandidates, verifySha512Base64 } from './deb-update.js';
@@ -1327,8 +1327,13 @@ async function runDebUpdateFlow({ fromMenu = false } = {}) {
       dpkgRealPath,
       immutable,
       systemInstaller,
+      // v0.13.2（审计 M-05(b)）：期望 sha512 来自 **feed**（不是本地 .deb）→ 传给 root 侧复验脚本。
+      expectedSha512: feed.sha512,
     });
-    updLog(`stage=install 安装计划 kind=${plan.kind} cmd=${plan.cmd} manual=${plan.manual}${plan.reason ? ' reason=' + plan.reason : ''}`);
+    updLog(
+      `stage=install 安装计划 kind=${plan.kind} cmd=${plan.cmd} manual=${plan.manual}${plan.reason ? ' reason=' + plan.reason : ''}` +
+        (plan.kind === 'pkexec' ? '（root 侧按 feed 的 sha512 复验 root 专属副本后再 dpkg -i 该副本）' : '')
+    );
 
     // ⑦ 校验通过后再谈安装 / 确认
     const go = await showBox({
@@ -1386,6 +1391,9 @@ async function runDebUpdateFlow({ fromMenu = false } = {}) {
     // 旧实现只验内存里的 bytes；从"下载完成校验"到"用户输入管理员密码"之间隔着授权对话框，
     // 同用户进程可以把磁盘上的 .deb 换掉 → `pkexec dpkg -i` 装的是任意包（root 权限）。
     // 这里在 spawn 之前重新 readFile，对**磁盘字节**重跑 sha512 + 来源签名；任一失败即删文件、不安装。
+    // v0.13.2（审计 M-05(b)）：这一步只挡到 spawn；pkexec 弹密码框的几十秒里文件仍可被替换 →
+    // pkexec 分支改由 **root 侧脚本**按 feed 的 sha512 复验 root 专属副本再安装（见 installPlan）。
+    // 系统安装器 as user 分支不经过 root 脚本（安装器自己负责授权与读取；边界见 RELEASE-GATES-0.13.2）。
     stage = 'reverify';
     /** @type {Buffer | null} */
     let diskBytes = null;
@@ -1422,16 +1430,23 @@ async function runDebUpdateFlow({ fromMenu = false } = {}) {
     }
     updLog(`stage=reverify 磁盘文件复验通过（sha512=ok，sig=${sigSource || 'ok'}，keyId=${diskSig.keyId ?? '?'}）`);
 
+    // v0.13.2（M-05(b)）：捕获 root 侧复验脚本的 stderr（失败原因：sha512 不一致 / 缺 sha512sum / …），
+    // 写进 desktop.log 与失败弹窗——退出码 90/91/92 经 explainInstallExit 给可行动文案。
+    /** @type {string} */
+    let installStderr = '';
     const exitCode = await new Promise((resolve) => {
       /** @type {import('node:child_process').ChildProcess} */
       let child;
       try {
-        child = spawn(plan.cmd, plan.args, { stdio: 'ignore' });
+        child = spawn(plan.cmd, plan.args, { stdio: ['ignore', 'ignore', 'pipe'] });
       } catch (err) {
         updLog('stage=install spawn 失败：' + errText(err));
         resolve(-1);
         return;
       }
+      child.stderr?.on('data', (/** @type {Buffer} */ chunk) => {
+        if (installStderr.length < 8192) installStderr += String(chunk);
+      });
       let settled = false;
       const finish = (/** @type {number | null} */ code) => {
         if (settled) return;
@@ -1445,6 +1460,9 @@ async function runDebUpdateFlow({ fromMenu = false } = {}) {
       child.on('close', (code) => finish(code));
     });
     updLog(`stage=install 安装进程退出码 ${exitCode}`);
+    if (installStderr.trim()) {
+      updLog('stage=install 特权侧输出：' + installStderr.trim().replace(/\s+/g, ' ').slice(0, 600));
+    }
     const explain = explainInstallExit(exitCode, plan.kind);
     if (exitCode === 0) {
       // v0.12.4：系统 deb 安装器是 GUI —— 它接受文件后可能立刻退出 0，不代表已经装完。
@@ -1491,6 +1509,8 @@ async function runDebUpdateFlow({ fromMenu = false } = {}) {
       message: explain.message,
       detail:
         explain.hint + '\n\n' +
+        // v0.13.2（M-05(b)）：root 侧复验脚本的 stderr（失败原因）——用户与日志都能看到明确报错。
+        (installStderr.trim() ? '特权侧输出：\n' + installStderr.trim().slice(0, 600) + '\n\n' : '') +
         // v0.13.1（UOS 20 真机）：只要探到系统安装器，失败时额外给一条**不套 pkexec** 的可复制命令
         // （官方用法：普通用户直接跑安装器，安装器自己走 polkit 授权），并提示可双击 .deb。
         (systemInstaller
@@ -1758,15 +1778,26 @@ function setupAutoUpdate() {
       });
       autoUpdater.on('download-progress', (p) => updLog('stage=download updater 进度 ' + Math.round(Number(p?.percent) || 0) + '%'));
       autoUpdater.on('update-downloaded', async (info) => {
+        // v0.13.2（审计 M-05(a)）：**入口、任何 await 之前**立刻关闭 autoInstallOnAppQuit。
+        // electron-updater 默认 autoInstallOnAppQuit=true；旧实现先 await verifyDownloadedUpdate(info)
+        // （取 .sig 要联网，可能几秒），只在"验签失败"分支才把它关掉 → 等待期间用户退出，
+        // electron-updater 会按默认行为把**尚未验签**的包安装。状态机单源在 update-verify.js：
+        // 只有 confirmed（用户点了「立即重启安装」）才允许 true；entered/verified/rejected/cancelled 全 false。
+        let installGateState = nextUpdateInstallState('idle', 'download-complete');
+        autoUpdater.autoInstallOnAppQuit = autoInstallOnAppQuitForState(installGateState);
+        updLog('update-downloaded 入口已置 autoInstallOnAppQuit=false（验签完成前退出也不得安装）');
         downloaded = true;
         const v = String(info?.version ?? app.getVersion());
         updLog('stage=download updater 下载完成 ' + v);
         // —— 来源签名门禁（审计 K-8）：下载完成 → 安装之间必须过这一关 ——
         const gate = await verifyDownloadedUpdate(info);
+        installGateState = nextUpdateInstallState(installGateState, gate.allowInstall === false ? 'verify-reject' : 'verify-pass');
+        autoUpdater.autoInstallOnAppQuit = autoInstallOnAppQuitForState(installGateState);
         updLog('stage=verify ' + gate.logLine);
         if (gate.allowInstall === false) {
           // 拒绝就要**彻底**拒绝：autoInstallOnAppQuit 默认为 true，不关掉的话退出应用时
           // electron-updater 照样会把这个已被拒的包装上——"拒绝"必须覆盖"退出时安装"这条路径。
+          // （入口已置 false；这里显式再置一次，拒绝分支的语义不依赖入口顺序。）
           autoUpdater.autoInstallOnAppQuit = false;
           updLog('已关闭 autoInstallOnAppQuit：被拒绝的更新不得在退出时安装');
           updLog('更新包来源不可信，已拒绝；请从官网手动下载：' + updateDownloadPage());
@@ -1795,7 +1826,11 @@ function setupAutoUpdate() {
         // （三态 = 验签通过 / 未验证来源签名 / 拒绝安装，避免"同一结论两处措辞"）
         showBox(gate.notice)
           .then((r) => {
-            if (r.response !== 0) return;
+            if (r.response !== 0) {
+              installGateState = nextUpdateInstallState(installGateState, 'cancel');
+              autoUpdater.autoInstallOnAppQuit = autoInstallOnAppQuitForState(installGateState);
+              return;
+            }
             // Linux AppImage：安装前确认当前文件仍在（用户可能已手动移动/删除 → 历史 ENOENT 事故）
             if (process.platform === 'linux' && process.env.APPIMAGE && !fs.existsSync(process.env.APPIMAGE)) {
               showUpdateFailure({
@@ -1811,7 +1846,9 @@ function setupAutoUpdate() {
             //   调 install() 而不 app.quit() → 运行中的 .app 无法被替换；② 托盘 close 处理器会把窗口
             //   hide 而非 close（quitting 未置位时）。这里在放行分支显式置位两处，再 quitAndInstall，
             //   保证"重启安装"一定先真正退出应用。
-            autoUpdater.autoInstallOnAppQuit = true;
+            // v0.13.2（M-05(a)）：只有走到这里（验签通过 + 用户点了安装）才允许退出时安装。
+            installGateState = nextUpdateInstallState(installGateState, 'confirm');
+            autoUpdater.autoInstallOnAppQuit = autoInstallOnAppQuitForState(installGateState);
             quitting = true;
             updLog('stage=install 用户确认安装更新，退出并安装（' + v + '）');
             autoUpdater.quitAndInstall();

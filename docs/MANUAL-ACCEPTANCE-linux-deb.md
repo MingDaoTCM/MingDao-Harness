@@ -187,3 +187,48 @@ grep -E 'stage=install 安装计划|探测工具链' ~/.mingdao/logs/desktop.log
 # kind=system-installer + cmd=/usr/bin/deepin-deb-installer → as user 安装器（不套 pkexec）
 # kind=pkexec + cmd=/usr/bin/pkexec           → 无安装器，回退 pkexec dpkg -i
 ```
+
+---
+
+## v0.13.2 新增：更新 TOCTOU（审计 M-05）——pkexec 路径的 root 侧复验；autoInstallOnAppQuit 入口关闭
+
+> 代码：`desktop/deb-update.js` 的 `PRIVILEGED_VERIFY_INSTALL_SCRIPT` / `explainInstallExit`（90/91/92）+
+> `desktop/main.js` 的 spawn（argv 数组 + stderr 捕获）+ `desktop/update-verify.js` 的 `autoInstallOnAppQuitForState`。
+> 自动回归：`test/deb-update.js` ⑪g–⑪i/⑰、`test/desktop-update-guard.js` ⑩–⑫。
+
+### A. 没有系统安装器的 Debian/Ubuntu（回退 `pkexec` 的路径）
+
+**规则变化（v0.13.2）**：`pkexec` 不再直接 `dpkg -i`。命令是
+`pkexec /bin/sh -c <root 侧复验脚本> sh <deb 路径> <feed 的 sha512 hex> <dpkg 绝对路径>`：
+root 侧把 `.deb` 复制到 root 专属 `/tmp/mingdao-deb-verify.*`，对**副本**算 `sha512sum` 与 feed 的期望值比对，
+通过后才对**同一副本** `dpkg -i`；sha 不一致 → exit 90（**不执行 dpkg**）；缺 sha512sum → 91；期望 hash 非法 → 92。
+
+| 步骤 | 期望 | 实测 | 结论 |
+| --- | --- | --- | --- |
+| 点「立即安装」 | 弹 polkit 密码框（`pkexec` 的授权仍在） | | |
+| 授权后日志 | `stage=install 特权侧输出：mingdao-update: 特权侧复验通过，开始安装`，随后 `安装进程退出码 0` | | |
+| 安装完成 | 弹出「安装完成，重启后生效」（不是"已交给系统安装器"） | | |
+| **替换攻击（关键）**：密码框等待期间，用另一份字节替换 `/tmp/mingdao-update-*/mingdao-update-<ver>.deb` | 授权后**不安装**：弹窗标题「安装前复验失败」、正文含「sha512 不一致」「未执行 dpkg」；日志 `安装进程退出码 90` 与 `特权侧输出：… sha512 与更新清单不一致（授权等待期间可能已被替换），已停止安装`；版本未变 | | |
+| 手动复验 | `sudo sha512sum /tmp/mingdao-update-*/mingdao-update-<ver>.deb` 与 feed 的 sha512 不符（说明文件确被换过） | | |
+
+**怎么确认走的是 root 侧脚本**：
+
+```bash
+grep -E 'stage=install 安装计划|stage=install 特权侧输出|安装进程退出码' ~/.mingdao/logs/desktop.log | tail -8
+# 安装计划 kind=pkexec cmd=/usr/bin/pkexec …（root 侧按 feed 的 sha512 复验 root 专属副本后再 dpkg -i 该副本）
+```
+
+### B. 有系统安装器的机器（UOS 20 等）：**边界**
+
+系统安装器分支（`cmd=<安装器>`、`args=[deb]`，以当前用户直接运行、安装器自己授权）**不经过 root 复验脚本**：
+安装器读的仍是 `/tmp` 下用户可写的 `.deb`，它的授权/校验/读取由**系统安装器**负责，本仓代码没有插入点。
+v0.13.1/0.13.2 真机验证了「as user 安装器」是唯一可行路径（`pkexec` 清 GUI 环境 → 退出码 1），本版不改变它。
+**未验证**系统安装器自身对"授权等待期间替换文件"的防护；该路径的 TOCTOU 属已知边界（见 `docs/RELEASE-GATES-0.13.2.md` §1.2）。
+
+### C. `autoInstallOnAppQuit`（electron-updater 路径：AppImage / macOS / Windows）
+
+1. 让更新下载完成、**就绪弹窗出现**，点**「稍后」**；退出应用 → **不应安装**该更新（v0.13.2 起行为变化：
+   旧版"稍后"后退出仍会装）。下次启动会重新检查更新。
+2. 点了**「立即重启安装」** → 应用退出并安装（与旧版一致）。
+3. 验签等待窗口无法在真机稳定复现（需网络延迟）：由 `test/desktop-update-guard.js` ⑩–⑫ 的状态机/源码顺序
+   与 `batch125` 变异守卫覆盖；真机只验「稍后→退出不装 / 立即安装→装」。

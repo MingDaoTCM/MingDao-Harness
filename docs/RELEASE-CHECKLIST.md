@@ -515,7 +515,7 @@ MINGDAO_GITEE_TOKEN=xxx MINGDAO_GITCODE_TOKEN=yyy \
 ## npm 发布后核对（强制，2026-11-15 事故后加）
 
 ```bash
-node scripts/verify-npm-tarball.mjs <版本>   # 从 registry 拉 tarball，与 tag 树逐字节比对关键文件
+node scripts/verify-npm-tarball.mjs <版本>   # 从 registry 拉 tarball，与 tag 树**全文件**逐字节（sha256）比对
 ```
 
 **为什么必须做**：v0.9.0 发布时 tag 被重打过两次（修 pack 引擎窗口 / 补打包白名单），而 `npm publish`
@@ -523,9 +523,38 @@ node scripts/verify-npm-tarball.mjs <版本>   # 从 registry 拉 tarball，与 
 **恰好排除了 0.9.0 自己**（`mingdao pack install example-hello` 会拒绝加载）。
 所有既有门禁都没发现，因为它们检查的是**工作树**，不是"用户实际拿到的东西"。
 
-判据：tarball 里 `package.json` / `packs/example-hello/pack.json` / `packs/example-hello/pack.mjs` /
-`src/deepseek-app.js` / `src/app-protocol.js` 必须与 tag **sha256 逐字一致**，版本号必须等于目标版本。
-不一致 → **不要移动 tag**，改发一个修正版本（patch）。
+判据（v0.13.2 / 审计 M-15 起升级为**全文件**）：期望清单 = tag 树（`git archive`，不是工作树）上
+`npm pack --dry-run --json --ignore-scripts` 的完整文件清单；实际清单 = registry tarball 解包后的全部文件。
+**每个**文件都要 sha256 一致；tarball 少一个、多一个、内容差一个字节都 exit 1（旧的 5 个关键文件清单
+`package.json` / `packs/example-hello/pack.json` / `packs/example-hello/pack.mjs` / `src/deepseek-app.js` /
+`src/app-protocol.js` 保留为额外断言）。版本号必须等于目标版本。不一致 → **不要移动 tag**，改发一个修正版本（patch）。
+（2026-12-27 实测 0.13.1：170/170 文件一致，exit 0。）
+
+---
+
+## 发布门禁机器化：做到哪、还差什么（v0.13.2）
+
+> 完整版见 [RELEASE-GATES-0.13.2.md](RELEASE-GATES-0.13.2.md)。这里只列发版时必须知道的。
+
+**已机器化（失败即红，发版必须过）**：
+
+- **tag 树 = main**：`desktop.yml` 的 `test` job（`publish` needs 它）新增「断言 tag 树 = main」：
+  `git fetch --no-tags origin main` → `merge-base --is-ancestor <tag> origin/main`（tag 必须在 main 上）→
+  `git diff --exit-code origin/main..<tag> -- src test packs scripts` 为空（发布路径零差异；只比这四类路径，
+  tag 之后 main 上的纯文档提交不算漂移）。该 job 的 checkout 设 `fetch-depth: 0`（浅克隆无法 merge-base）。
+  旧 tag 门禁只校验 `tag == v${version}`；现在 tag 不在 main / main 改了发布路径都会在 publish 前被拒。
+  回归：`test/release-gates-0.13.2.js`（YAML 源码绊线 + 把那段 shell 在临时 git 仓库跑 5 个场景）。
+- **npm tarball 全文件比对**：发布后强制 `node scripts/verify-npm-tarball.mjs <版本>` 必须 exit 0（见上）。
+  回归：`test/verify-npm-tarball.js`。
+
+**未做 / 仍需外部条件（不要当成已有）**：
+
+- **npm OIDC trusted publishing / `--provenance`：未做**。需 npmjs.com 侧配置 Trusted Publisher + 一个带
+  `id-token: write` 的 CI 发布作业；当前没有 npm publish workflow（人工 `npm publish`）。未配好前不盲加 `--provenance`。
+- **tag 签名：未做**。现状是 annotated tag 但**未签名**；需要签名密钥与 `git tag -s` + workflow `git verify-tag` 流程。
+- **禁止移动已发布 tag：仅流程约定**（无机器记录比对）；已发布 tag 不改，有问题发修正版本。
+- **`prepublishOnly` 仍只跑三套测试**（smoke/e2e-local/e2e-schedule）——未改；发布前全门禁仍按 §一 + tag 门禁。
+- `ci.yml` 未改（其「tag 树 = 已在 main 通过 CI 的树」前提由上面的 `desktop.yml` 断言兜住）。
 
 
 ---
@@ -539,13 +568,14 @@ node scripts/verify-npm-tarball.mjs <版本>   # 从 registry 拉 tarball，与 
 | 本地门禁 | 本机 | ~25 min | typecheck/strict/preflight/doc-lint/smoke/run-all/mutate:shard |
 | CI 先行（main） | `ci.yml` 5 腿 | **~20 min** | 变异按 `shard 0..3` 分到 5 条腿，每条腿只跑一片 |
 | tag | `github` | 秒级 | **不再触发全量 CI**（`ci.yml` 无 tag trigger） |
-| tag 门禁 | `desktop.yml` test + mutate | **~12 min**（与 build 并行） | test：tag==version/preflight/smoke/strict/doc-lint/run-all；mutate：4 片矩阵全量变异；publish needs 二者 |
+| tag 门禁 | `desktop.yml` test + mutate | **~12 min**（与 build 并行） | test：tag==version/**tag 树=main**/preflight/smoke/strict/doc-lint/run-all；mutate：4 片矩阵全量变异；publish needs 二者 |
 | Desktop 构建 | `desktop.yml` build 4 台 | ~5 min | mac/win/linux 打包 |
 | OSS 直传 | `mirror-sync.yml` | ~1 min | **release published 自动触发**，无需人工派发 |
 | npm / 签名 / feed / 官网 / 深圳镜像 / verify | 发布清单 | ~15 min | 各步 1–3 min |
 
-**硬不变式（打 tag 前必须成立）**：
-`git diff <main>..<tag> -- src test packs` 为空（只允许版本号两处）；这是"tag 不再跑全量 CI"的依据。
+**硬不变式（打 tag 前必须成立；v0.13.2 起由 `desktop.yml` 的「断言 tag 树 = main」机器检查）**：
+`git diff <main>..<tag> -- src test packs scripts` 为空（只允许版本号两处），且 tag 必须在 `origin/main` 上；
+这是"tag 不再跑全量 CI"的依据。main 只前进了纯文档时仍放行；动了 src/test/packs/scripts 就拒发。
 
 **出问题时先看哪里**：
 1. CI 变异红 → 日志里 `本腿 shard i/4：N 批`，本地 `node test/mutate/shard.mjs --print-shard i/4` 复现清单；

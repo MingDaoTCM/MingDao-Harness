@@ -20,7 +20,9 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -178,15 +180,28 @@ const FEED_OK = [
 
 // ---------- ⑪ 安装计划 ----------
 {
-  const plan = D.installPlan({ filePath: '/tmp/mingdao-update-0.8.3.deb' });
+  // v0.13.2（审计 M-05(b)）：pkexec 分支改为「root 侧按 feed 的 sha512 复验 root 专属副本，再 dpkg -i 该副本」。
+  const shaB64 = crypto.createHash('sha512').update('deb-bytes').digest('base64');
+  const shaHex = crypto.createHash('sha512').update('deb-bytes').digest('hex');
+  const plan = D.installPlan({ filePath: '/tmp/mingdao-update-0.8.3.deb', expectedSha512: shaB64 });
   assert.equal(plan.cmd, 'pkexec', '必须走 pkexec（图形会话里弹系统密码框）');
-  assert.deepEqual(plan.args, ['dpkg', '-i', '/tmp/mingdao-update-0.8.3.deb'], '必须 dpkg -i 本地文件，不得用 apt（会拉网络）');
+  assert.equal(plan.args[0], '/bin/sh', 'pkexec 的 program 必须是 /bin/sh（绝对路径；pkexec 的 PATH 不参与）');
+  assert.equal(plan.args[1], '-c', '必须用 sh -c 跑特权侧复验脚本');
+  assert.equal(plan.args[2], D.PRIVILEGED_VERIFY_INSTALL_SCRIPT, '脚本正文必须是单源常量（测试与实现同一份）');
+  assert.equal(plan.args[3], 'sh', 'sh -c 的第 0 个参数必须是 sh（这样 $1 才是 .deb 路径）');
+  assert.equal(plan.args[4], '/tmp/mingdao-update-0.8.3.deb', '.deb 路径必须是 argv 的 $1（绝不拼进 shell 文本）');
+  assert.equal(plan.args[5], shaHex, '期望 sha512 必须是 feed 值的 128 位 hex（$2）');
+  assert.equal(plan.args[6], 'dpkg', 'dpkg 路径必须是 $3（未探测到时为 dpkg；此时 manual 分支不会 spawn）');
+  assert.equal(plan.args.length, 7, 'pkexec args 恰 7 项：sh -c <script> sh <deb> <sha> <dpkg>');
   assert.equal(plan.fallbackHint, 'sudo dpkg -i /tmp/mingdao-update-0.8.3.deb', '回落提示必须带真实路径，用户可直接复制执行');
   assert.equal(plan.args.includes('apt'), false, '安装计划不得出现 apt');
   assert.equal(plan.manual, false, '默认（有 pkexec）必须是自动安装，不能误判成手动');
   assert.throws(() => D.installPlan({}), /filePath/, '缺路径必须抛错（不能生成一条装空路径的命令）');
   assert.throws(() => D.installPlan({ filePath: '   ' }), /filePath/, '空白路径必须抛错');
-  ok('⑪ installPlan：pkexec dpkg -i 形状 / fallbackHint 带路径 / 拒绝空路径 / 默认非手动');
+  // v0.13.2（M-05(b)）：没有 feed 的期望 sha512 就不给自动 pkexec 安装（fail-closed，绝不静默跳过复验）。
+  assert.throws(() => D.installPlan({ filePath: '/tmp/x.deb' }), /expectedSha512/, '自动 pkexec 安装缺 expectedSha512 必须抛错');
+  assert.throws(() => D.installPlan({ filePath: '/tmp/x.deb', expectedSha512: 'not-a-sha' }), /expectedSha512/, 'expectedSha512 非法必须抛错');
+  ok('⑪ installPlan：pkexec→root 侧 sh 复验脚本 argv 形状（sh -c script sh <deb> <sha> <dpkg>）/ fallbackHint / 缺 expectedSha512 fail-closed');
 }
 
 // ---------- ⑪b 没有 pkexec 的精简发行版（v0.9.2） ----------
@@ -195,18 +210,29 @@ const FEED_OK = [
   assert.equal(manual.manual, true, '探测不到 pkexec 时必须标记手动安装（main.js 据此弹"手动安装"对话框，不 spawn 必然 ENOENT 的命令）');
   assert.equal(manual.cmd, 'pkexec', '计划形状保持不变（诊断信息仍要能说明本该用什么命令）');
   assert.equal(manual.fallbackHint, 'sudo dpkg -i /tmp/mingdao-update-0.9.2.deb', '手动安装必须给出可直接复制的 sudo dpkg -i');
-  assert.equal(D.installPlan({ filePath: '/tmp/x.deb', pkexecAvailable: true }).manual, false, '探测到 pkexec → 自动安装');
+  assert.equal(
+    D.installPlan({ filePath: '/tmp/x.deb', pkexecAvailable: true, expectedSha512: crypto.createHash('sha512').update('deb-bytes').digest('base64') }).manual,
+    false,
+    '探测到 pkexec → 自动安装'
+  );
+  // manual 分支不 spawn，所以不要求 expectedSha512（缺 pkexec 时仍要能弹手动安装指引）。
+  assert.equal(manual.manual, true, 'manual 分支不要求 expectedSha512（不 spawn，只给指引）');
   ok('⑪b installPlan：pkexecAvailable=false → manual=true + 可复制的 sudo dpkg -i；true → 自动');
 }
 
 // ---------- ⑪c 真机事故（v0.12.2）：pkexec 退出码 127 = 找不到 dpkg ----------
 {
+  const shaB64 = crypto.createHash('sha512').update('deb-bytes').digest('base64');
+  const shaHex = crypto.createHash('sha512').update('deb-bytes').digest('hex');
   // 有绝对路径就用绝对路径（绕开 pkexec 的 PATH 查找）
   const abs = D.installPlan({
-    filePath: '/tmp/x.deb', pkexecPath: '/usr/bin/pkexec', dpkgPath: '/usr/bin/dpkg',
+    filePath: '/tmp/x.deb', pkexecPath: '/usr/bin/pkexec', dpkgPath: '/usr/bin/dpkg', expectedSha512: shaB64,
   });
   assert.equal(abs.cmd, '/usr/bin/pkexec', '探测到 pkexec 绝对路径时必须用绝对路径');
-  assert.deepEqual(abs.args, ['/usr/bin/dpkg', '-i', '/tmp/x.deb'], '探测到 dpkg 绝对路径时必须用绝对路径（127 的根因之一）');
+  // v0.13.2（M-05(b)）：dpkg 绝对路径现在作为 $3 传给 root 侧脚本（仍是绝对路径，127 的根因之一）。
+  assert.equal(abs.args[4], '/tmp/x.deb', 'deb 路径作为 $1 传入');
+  assert.equal(abs.args[5], shaHex, 'sha512 hex 作为 $2 传入');
+  assert.equal(abs.args[6], '/usr/bin/dpkg', '探测到 dpkg 绝对路径时必须用绝对路径（$3）');
   assert.equal(abs.fallbackHint, 'sudo /usr/bin/dpkg -i /tmp/x.deb', '回落命令也要用绝对路径');
   assert.equal(abs.manual, false);
 
@@ -219,7 +245,7 @@ const FEED_OK = [
   // 缺 pkexec 的原因优先（v0.9.2 语义不变）
   const noPk = D.installPlan({ filePath: '/tmp/x.deb', pkexecAvailable: false, dpkgAvailable: true });
   assert.equal(noPk.reason, 'no-pkexec');
-  assert.equal(D.installPlan({ filePath: '/tmp/x.deb' }).reason, '', '两个都在时没有 reason');
+  assert.equal(D.installPlan({ filePath: '/tmp/x.deb', expectedSha512: shaB64 }).reason, '', '两个都在时没有 reason');
   ok('⑪c installPlan：绝对路径优先 / no-dpkg 与 no-pkexec 原因可区分（真机 127 回归）');
 }
 
@@ -312,10 +338,20 @@ const FEED_OK = [
   assert.equal(im.kind, 'immutable');
 
   // 没有安装器 → 才回退 pkexec dpkg（普通 Debian 不受影响）
-  const deb = D.installPlan({ filePath: '/tmp/x.deb', pkexecPath: '/usr/bin/pkexec', dpkgPath: '/usr/bin/dpkg', dpkgRealPath: '/usr/bin/dpkg.real' });
+  const shaB64f = crypto.createHash('sha512').update('deb-bytes').digest('base64');
+  const shaHexf = crypto.createHash('sha512').update('deb-bytes').digest('hex');
+  const deb = D.installPlan({
+    filePath: '/tmp/x.deb', pkexecPath: '/usr/bin/pkexec', dpkgPath: '/usr/bin/dpkg', dpkgRealPath: '/usr/bin/dpkg.real',
+    expectedSha512: shaB64f,
+  });
   assert.equal(deb.kind, 'pkexec', '没有系统安装器时才回退 pkexec dpkg');
   assert.equal(deb.cmd, '/usr/bin/pkexec');
-  assert.deepEqual(deb.args, ['/usr/bin/dpkg', '-i', '/tmp/x.deb']);
+  // v0.13.2（M-05(b)）：回退 pkexec 不再直接 dpkg -i，而是 root 侧按 feed sha512 复验副本后安装。
+  assert.deepEqual(deb.args.slice(0, 4), ['/bin/sh', '-c', D.PRIVILEGED_VERIFY_INSTALL_SCRIPT, 'sh'], 'pkexec → /bin/sh -c <root 复验脚本> sh');
+  assert.equal(deb.args[4], '/tmp/x.deb');
+  assert.equal(deb.args[5], shaHexf);
+  assert.equal(deb.args[6], '/usr/bin/dpkg');
+  assert.equal(deb.args.length, 7);
   assert.equal(deb.manual, false);
 
   // 系统安装器退出 0 = 已交付（GUI 可能还没装完），不能当"安装完成"
@@ -333,6 +369,151 @@ const FEED_OK = [
   assert.match(exIns.title + exIns.hint, /安装器/, '系统安装器失败要给"双击 deb 用安装器"的替代路径');
   assert.match(exIns.hint, /不套 pkexec/, '系统安装器失败文案要写明以当前用户直接运行（不套 pkexec）');
   ok('⑪f 安装器优先（as user，不套 pkexec）/ 不可变无安装器 manual(immutable) / 无安装器回退 pkexec dpkg / handedOff / 文案');
+}
+
+// ---------- ⑪g 特权侧复验（v0.13.2 / 审计 M-05(b)）：hash 表示 / 脚本安全不变量 / 失败文案 ----------
+{
+  const bytes = Buffer.from('mingdao-deb-bytes');
+  const b64 = crypto.createHash('sha512').update(bytes).digest('base64');
+  const hex = crypto.createHash('sha512').update(bytes).digest('hex');
+  assert.equal(D.sha512Base64ToHex(b64), hex, 'feed 的 base64 sha512 必须转成 sha512sum 的 128 位 hex');
+  assert.equal(D.sha512Base64ToHex('  ' + b64 + '\n'), hex, '两侧空白容忍（与 parseDebFeed 的 trim 同口径）');
+  for (const bad of ['', 'not-base64', 'AAAA', Buffer.alloc(63).toString('base64'), Buffer.alloc(65).toString('base64'), null, undefined, 42]) {
+    assert.equal(D.sha512Base64ToHex(/** @type {any} */ (bad)), '', `非法期望 sha512 必须返回空串（fail-closed）：${String(bad)}`);
+  }
+  for (const [code, name] of [[D.PRIVILEGED_VERIFY_EXIT.MISMATCH, '90'], [D.PRIVILEGED_VERIFY_EXIT.UNAVAILABLE, '91'], [D.PRIVILEGED_VERIFY_EXIT.BAD_EXPECTED, '92']]) {
+    const ex = D.explainInstallExit(code, 'pkexec');
+    assert.equal(ex.ok, false, `特权侧复验退出码 ${name} 必须失败`);
+    assert.match(ex.message, /未执行 dpkg/, `退出码 ${name} 的文案必须点明 dpkg 未执行（复验失败不能和"安装失败"混淆）`);
+    assert.ok(ex.title && ex.hint, `退出码 ${name} 必须有标题与下一步指引`);
+    assert.equal(D.explainInstallExit(code, 'system-installer').title, '系统安装器未能完成安装', `退出码 ${name} 只属于 pkexec 分支（system-installer 保持自己的文案）`);
+  }
+  assert.match(D.explainInstallExit(90).message, /sha512/, '90 必须直说 sha512 不一致');
+  assert.match(D.explainInstallExit(91).message, /sha512sum/, '91 必须直说缺 sha512sum / 复验无法完成');
+  assert.match(D.explainInstallExit(92).message, /sha512/, '92 必须直说期望 sha512 不可用');
+  ok('⑪g sha512Base64ToHex（base64→hex 与 crypto 同值 / 空白 / 坏输入空串）+ explainInstallExit 90/91/92（未执行 dpkg / 明确文案）');
+}
+
+// ---------- ⑪h 特权侧复验脚本的静态安全不变量（argv 传参 / root 副本 / fail-closed 顺序） ----------
+{
+  const S = D.PRIVILEGED_VERIFY_INSTALL_SCRIPT;
+  assert.equal(typeof S, 'string');
+  assert.ok(S.includes('deb=${1:-}') && S.includes('want=${2:-}') && S.includes('dpkgbin=${3:-}'), '脚本必须只从 $1/$2/$3 取 deb / sha512 / dpkg（argv 传参，不拼 shell 文本；缺参按空串 fail-closed）');
+  assert.equal(S.includes('TMPDIR'), false, '临时目录不得用调用方可影响的 $TMPDIR（固定 /tmp 下由 root mktemp -d 0700）');
+  assert.match(S, /mktemp -d \/tmp\/mingdao-deb-verify\.XXXXXX/, 'root 专属临时目录必须是 /tmp 下的 mktemp -d 0700（sticky 位防同用户替换）');
+  assert.match(S, /cp -- "\$deb" "\$copy"/, '必须先把 .deb 复制到 root 专属目录（对副本算 hash / 装副本）');
+  assert.match(S, /got=\$\(sha512sum -- "\$copy"\)/, '必须对 **副本** 算 sha512sum（不是 /tmp 原文件）');
+  assert.match(S, /if \[ "\$got" != "\$want" \]; then/, '副本 sha512 必须与 argv 里 feed 的期望值逐字比较');
+  assert.match(S, /"\$dpkgbin" -i "\$copy"/, '通过后必须对 **同一份 root 副本** dpkg -i（不存在"校验 A、安装 B"）');
+  assert.equal(/"\$dpkgbin" -i "\$deb"/.test(S), false, '绝不能 dpkg -i 用户可写的原路径 $deb');
+  assert.ok(S.indexOf('exit 90') > S.indexOf('"$got" != "$want"') && S.indexOf('exit 90') < S.indexOf('"$dpkgbin" -i "$copy"'), 'sha512 不匹配 → exit 90 必须发生在 dpkg -i 之前');
+  assert.match(S, /command -v sha512sum/, '必须探测 sha512sum 是否可用（否则明确报错 91，不静默跳过复验）');
+  assert.match(S, /command -v sha512sum[\s\S]{0,400}exit 91/, '缺 sha512sum → exit 91（fail-closed）');
+  assert.match(S, /case "\$dpkgbin" in[\s\S]{0,120}\/\*\)/, 'dpkg 路径必须是绝对路径（防止 root 侧 PATH 解析）');
+  assert.match(S, /if \[ ! -x "\$dpkgbin" \]/, 'dpkg 必须可执行（否则 127）');
+  assert.match(S, /trap 'rm -rf -- "\$d"' EXIT/, 'root 副本必须在退出时清理（EXIT trap）');
+  assert.match(S, /set -eu/, '脚本必须 set -eu（任何一步失败都不继续安装）');
+  // 引用安全：构造一条含空格 / $ / 单引号 / 反引号的路径 → 路径只能出现在 argv[4]，绝不进脚本正文。
+  const weird = "/tmp/weird dir/$x 'q'/a `id` $HOME.deb";
+  const plan = D.installPlan({ filePath: weird, expectedSha512: crypto.createHash('sha512').update('x').digest('base64') });
+  assert.equal(plan.args[4], weird, '含 shell 元字符的路径必须原样作为单个 argv 参数（$1）');
+  assert.equal(plan.args[2].includes('weird dir'), false, '路径绝不能拼进 sh -c 的脚本正文');
+  assert.equal(plan.args[2].includes('$HOME'), false, '路径中的 $HOME 绝不能被脚本解释');
+  assert.equal(plan.args[3], 'sh', '$0 必须是 sh（$1 才是路径）');
+  assert.equal(plan.args.includes(weird), true, '路径只以 argv 数组元素形式出现（spawn 数组，不经过 shell 解析）');
+  ok('⑪h 特权侧脚本静态不变量：$1/$2/$3 argv / 固定 /tmp root 副本 / 对副本 hash 再装副本 / 失败 90/91/127 先于 dpkg / 路径含元字符不拼进脚本');
+}
+
+// ---------- ⑪i 特权侧复验脚本真实执行（POSIX；假 dpkg 记录调用）：不匹配不装 / 匹配才装 / 引用安全 ----------
+{
+  const shUsable =
+    process.platform !== 'win32' &&
+    fs.existsSync('/bin/sh') &&
+    spawnSync('/bin/sh', ['-c', 'command -v sha512sum'], { encoding: 'utf8' }).status === 0;
+  if (!shUsable) {
+    console.log('  ⚠ 跳过 ⑪i：本机没有 /bin/sh + sha512sum（Windows / 精简环境）；脚本真实执行只在 Linux/macOS 覆盖');
+  } else {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mdh-priv-script-'));
+    try {
+      const marker = path.join(tmp, 'dpkg-args.txt');
+      const capture = path.join(tmp, 'captured.deb');
+      const fakeDpkg = path.join(tmp, 'fake-dpkg');
+      // 假 dpkg：记录收到的 argv（$1=-i、$2=root 副本路径），并把"将要安装的文件"内容存下来。
+      fs.writeFileSync(
+        fakeDpkg,
+        '#!/bin/sh\nprintf \'%s\\n\' "$@" > "$FAKE_DPKG_MARKER"\ncp -- "$2" "$FAKE_DPKG_CAPTURE"\nexit 0\n',
+        { mode: 0o755 }
+      );
+      const runScript = (args, extraEnv = {}) =>
+        spawnSync('/bin/sh', ['-c', D.PRIVILEGED_VERIFY_INSTALL_SCRIPT, 'sh', ...args], {
+          encoding: 'utf8',
+          env: { ...process.env, FAKE_DPKG_MARKER: marker, FAKE_DPKG_CAPTURE: capture, ...extraEnv },
+        });
+      const sha256hex = (/** @type {string} */ s) => crypto.createHash('sha512').update(s).digest('hex');
+      const reset = () => { fs.rmSync(marker, { force: true }); fs.rmSync(capture, { force: true }); };
+      const good = path.join(tmp, 'good.deb');
+      const goodBytes = 'GOOD-DEB-BYTES';
+      fs.writeFileSync(good, goodBytes);
+      const goodHex = sha256hex(goodBytes);
+
+      // ① 匹配 → exit 0 → dpkg 收到 -i + root 副本（不是原路径），内容一致，临时目录退出后已清理。
+      let r = runScript([good, goodHex, fakeDpkg]);
+      assert.equal(r.status, 0, 'sha512 匹配 → 脚本 exit 0：' + r.stderr);
+      const rec1 = fs.readFileSync(marker, 'utf8').trim().split('\n');
+      assert.equal(rec1[0], '-i', '匹配时必须以 dpkg -i 安装');
+      assert.notEqual(rec1[1], good, 'dpkg 装的必须是 root 副本，不是 /tmp 原文件');
+      assert.ok(rec1[1].startsWith('/tmp/mingdao-deb-verify.') && rec1[1].endsWith('/update.deb'), '副本必须在 root 专属 /tmp/mingdao-deb-verify.* 目录');
+      assert.equal(fs.readFileSync(capture, 'utf8'), goodBytes, 'dpkg 读到的副本内容必须与原始 .deb 一致');
+      assert.equal(fs.existsSync(path.dirname(rec1[1])), false, '脚本退出后 root 临时副本必须被清理（EXIT trap）');
+      assert.match(r.stderr, /特权侧复验通过/, '成功时 stderr 必须留一行可观测的"特权侧复验通过"');
+      ok('⑪i-1 特权侧脚本真实执行：sha512 匹配 → exit 0 → dpkg -i root 专属副本（内容一致）→ 临时目录清理');
+
+      // ② 同名文件被替换（模拟"授权等待期间被换包"）→ 旧 hash 不匹配 → exit 90 → 绝不调用 dpkg。
+      reset();
+      fs.writeFileSync(good, 'REPLACED-BY-ATTACKER');
+      r = runScript([good, goodHex, fakeDpkg]);
+      assert.equal(r.status, 90, '文件被替换后 sha512 不匹配必须 exit 90：' + r.stderr);
+      assert.equal(fs.existsSync(marker), false, 'sha512 不匹配时绝不调用 dpkg（marker 不存在）');
+      assert.match(r.stderr, /sha512 与更新清单不一致/, '不匹配必须 stderr 明确报错');
+      assert.match(r.stderr, /可能已被替换/, 'stderr 要说明"授权等待期间可能已被替换"');
+      fs.writeFileSync(good, goodBytes); // 还原
+      ok('⑪i-2 特权侧脚本真实执行：授权期间被替换（sha 不匹配）→ exit 90 → 不调用 dpkg + 明确 stderr');
+
+      // ③ 路径含空格 / $ / 单引号 / 反引号 → 作为单个 argv 原样传入，仍能复验并安装同一份内容。
+      reset();
+      const weirdDir = path.join(tmp, "weird $x 'q' dir");
+      fs.mkdirSync(weirdDir);
+      const weird = path.join(weirdDir, 'up date $HOME `id` \'x\'.deb');
+      fs.writeFileSync(weird, 'WEIRD-BYTES');
+      r = runScript([weird, sha256hex('WEIRD-BYTES'), fakeDpkg]);
+      assert.equal(r.status, 0, '路径含空格/$/单引号/反引号也必须成功（argv 传参，不经 shell 解析）：' + r.stderr);
+      const rec3 = fs.readFileSync(marker, 'utf8').trim().split('\n');
+      assert.equal(rec3[0], '-i');
+      assert.notEqual(rec3[1], weird);
+      assert.equal(fs.readFileSync(capture, 'utf8'), 'WEIRD-BYTES', '含元字符路径也必须装的是同一份正确内容');
+      ok('⑪i-3 特权侧脚本真实执行：路径含空格 / $ / 单引号 / 反引号 → 原样 argv 传参并装对内容');
+
+      // ④ 失败面：dpkg 非绝对路径 → 127；dpkg 不存在 → 127；期望 hash 非法 → 92；缺 sha512sum → 91。均不调用 dpkg。
+      reset();
+      r = runScript([good, goodHex, 'dpkg']);
+      assert.equal(r.status, 127, 'dpkg 非绝对路径必须 exit 127：' + r.stderr);
+      assert.match(r.stderr, /不是绝对路径/, '127 的 stderr 必须说清 dpkg 路径不是绝对路径');
+      assert.equal(fs.existsSync(marker), false, '127 时不得调用 dpkg');
+      r = runScript([good, goodHex, path.join(tmp, 'no-such-dpkg')]);
+      assert.equal(r.status, 127, 'dpkg 不可执行必须 exit 127：' + r.stderr);
+      assert.match(r.stderr, /dpkg 不可执行/, '127 的 stderr 必须说清 dpkg 不可执行');
+      r = runScript([good, 'abc', fakeDpkg]);
+      assert.equal(r.status, 92, '期望 sha512 非 128 位 hex 必须 exit 92：' + r.stderr);
+      assert.match(r.stderr, /期望的 sha512 缺失或格式不对/, '92 的 stderr 必须说清期望 sha512 不可用');
+      r = runScript([good, goodHex, fakeDpkg], { PATH: path.join(tmp, 'empty-path') });
+      assert.equal(r.status, 91, 'PATH 里没有 sha512sum 必须 exit 91：' + r.stderr);
+      assert.match(r.stderr, /缺少 sha512sum/, '91 的 stderr 必须说清缺 sha512sum');
+      assert.equal(fs.existsSync(marker), false, '所有失败面都不得调用 dpkg（marker 不存在）');
+      ok('⑪i-4 特权侧脚本真实执行：dpkg 非绝对路径/不可执行 → 127；期望 hash 非法 → 92；缺 sha512sum → 91；全部 fail-closed 不调用 dpkg');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }
 }
 
 // ---------- ⑪c `.sig` 候选 URL（v0.9.2：跟随选中线路） ----------
@@ -459,6 +640,20 @@ const FEED_OK = [
   assert.doesNotMatch(debSrc, /from\s+['"]node:child_process['"]/, 'deb-update.js 不得自己 spawn（安装动作在 main.js）');
   assert.match(debSrc, /from ['"]node:crypto['"]/, '只允许 node:crypto');
   ok('⑯ 纯函数层：零 electron / 零网络 / 零子进程，只有 node:crypto');
+}
+
+// ---------- ⑰ 源码绊线（v0.13.2 / M-05(b)）：main.js 把 feed sha512 交给特权侧复验 + 捕获 stderr ----------
+{
+  assert.match(mainSrc, /expectedSha512: feed\.sha512/, 'main.js 必须把 **feed** 的 sha512 交给 installPlan（期望哈希不能来自本地 .deb）');
+  assert.match(mainSrc, /installPlan\(\{[\s\S]{0,400}expectedSha512: feed\.sha512/, 'expectedSha512 必须传给 installPlan');
+  assert.match(mainSrc, /spawn\(plan\.cmd, plan\.args, \{ stdio: \['ignore', 'ignore', 'pipe'\] \}\)/, 'spawn 必须用 argv 数组（不是 shell 字符串），并捕获 stderr');
+  assert.match(mainSrc, /child\.stderr\?\.on\('data'/, '必须收集 root 侧复验脚本的 stderr（失败原因）');
+  assert.match(mainSrc, /特权侧输出/, '失败弹窗/日志必须展示 root 侧输出（明确报错）');
+  assert.match(mainSrc, /installStderr/, 'stderr 必须落日志（installStderr）');
+  assert.match(debSrc, /args: \['\/bin\/sh', '-c', PRIVILEGED_VERIFY_INSTALL_SCRIPT, 'sh', p, shaHex \|\| '', dpkgArg\]/, 'installPlan 必须用 argv 数组：sh -c <脚本> sh <路径> <hex> <dpkg>（不得把路径拼进脚本）');
+  // 系统安装器 as user 路径保持原样（v0.13.1/0.13.2 真机唯一可行路径）——TOCTOU 边界由系统安装器负责。
+  assert.match(debSrc, /kind: 'system-installer'/, '系统安装器 as user 分支不得被这次改动拿掉');
+  ok('⑰ 源码绊线（M-05(b)）：feed 的 sha512 → installPlan → root 复验脚本；argv 数组 spawn + stderr 捕获/落日志/进失败弹窗；系统安装器分支原样');
 }
 
 console.log(`\ndeb 安装形态自动更新：${passed} 项通过`);

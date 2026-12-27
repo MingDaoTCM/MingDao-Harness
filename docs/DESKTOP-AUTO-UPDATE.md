@@ -59,9 +59,10 @@ git tag vX.Y.Z → desktop.yml 三平台构建
                        ├ update-not-available → 日志
                        ├ update-available     → 日志 / deb 形态弹官网引导
                        ├ download-progress    → 日志（无进度条）
-                       └ update-downloaded ──► ★来源签名门禁（ed25519 三态）
-                              install / warn-and-install → 弹窗 →「立即重启安装」→ quitAndInstall()
-                              reject → 关 autoInstallOnAppQuit + 拒绝弹窗
+                       └ update-downloaded ──► 入口立即 autoInstallOnAppQuit=false（M-05(a)）
+                              → ★来源签名门禁（ed25519 三态）
+                              install / warn-and-install → 弹窗 →「立即重启安装」→ 置 true → quitAndInstall()
+                              「稍后」/ reject → 保持 false（退出不安装）
 ```
 
 链路里**有三份"清单"**，别混：
@@ -218,20 +219,27 @@ autoUpdater.on('error', (err) => {
 ### 2.6 门禁：下载完成 → 安装之间
 
 ```js
-// desktop/main.js:565-580（节选）
+// desktop/main.js（节选；v0.13.2 / 审计 M-05(a) 后）
 autoUpdater.on('update-downloaded', async (info) => {
+  // 入口、任何 await 之前：状态机 entered → autoInstallOnAppQuit=false
+  // （electron-updater 默认 true；旧实现先 await 验签，等待期间退出会安装未验签包）
+  let installGateState = nextUpdateInstallState('idle', 'download-complete');
+  autoUpdater.autoInstallOnAppQuit = autoInstallOnAppQuitForState(installGateState); // false
   downloaded = true;
   const v = String(info?.version ?? app.getVersion());
   appLog('updater 下载完成 ' + v);
   const gate = await verifyDownloadedUpdate(info);   // ← 来源签名门禁
+  installGateState = nextUpdateInstallState(installGateState, gate.allowInstall === false ? 'verify-reject' : 'verify-pass');
+  autoUpdater.autoInstallOnAppQuit = autoInstallOnAppQuitForState(installGateState); // verified/rejected 仍 false
   appLog(gate.logLine);
   if (gate.allowInstall === false) {
-    autoUpdater.autoInstallOnAppQuit = false;        // ← 关键：拒绝必须覆盖"退出时安装"
+    autoUpdater.autoInstallOnAppQuit = false;        // ← 拒绝必须覆盖"退出时安装"（入口已 false，显式再写一次）
     appLog('已关闭 autoInstallOnAppQuit：被拒绝的更新不得在退出时安装');
     dialog.showMessageBox(gate.notice).catch(() => {});
     return;
   }
-  …弹窗 → 用户点「立即重启安装」→ quitAndInstall()…
+  …弹窗 → 用户点「立即重启安装」（response 0）→ 状态机 confirm → autoInstallOnAppQuit=true → quitAndInstall()…
+  …用户点「稍后」→ 状态机 cancel → 保持 false，退出应用不会安装…
 });
 ```
 
@@ -255,10 +263,12 @@ autoUpdater.on('update-downloaded', async (info) => {
   不在就换成一条针对性提示，不调 `quitAndInstall()`（main.js:602-614）。这是历史事故的修复
   （旧 AppImage 被用户移动/删除后替换失败）。
 - **`autoInstallOnAppQuit`**：electron-updater 默认 `true`（`out/AppUpdater.js:114`，install-on-quit 的
-  实现在 `out/BaseUpdater.js:70-80`）。也就是说：**只要你不断开这个默认值，用户点「稍后」、退出应用时
-  这个包照样会装上**。所以"拒绝"分支必须显式关掉它（main.js:575-576）；本项目在
-  `warn-and-install` / `install` 两档下**保留默认 true**——即使用户点了「稍后」，退出时也会安装。
-  这是有意的取舍（更新已经验过或已明示），下游若想改成"必须用户点才装"，就在非拒绝分支里也置 `false`。
+  实现在 `out/BaseUpdater.js:70-80`）。**v0.13.2（审计 M-05(a)）起不再保留默认 true**：
+  `update-downloaded` 入口、任何 `await` 之前就置 `false`（状态机 `entered`），只有用户点了
+  「立即重启安装」才由状态机置 `true`（`confirmed`）并紧接 `quitAndInstall()`；「稍后」/ 拒绝都保持
+  `false`——**退出应用不会再安装**（下次启动会重新检查更新）。旧实现先 `await` 验签、只在拒绝分支关，
+  等待期间用户退出就会安装**尚未验签**的包。判据单源在 `desktop/update-verify.js` 的
+  `autoInstallOnAppQuitForState` / `nextUpdateInstallState`（见 `test/desktop-update-guard.js` ⑩–⑫）。
 - 安装后不重启渲染层：`quitAndInstall()` 会退出应用并由安装器接管（macOS 走 Squirrel.Mac 替换 .app）。
 
 ### 2.8 手动检查「检查更新」：如何避免"点了没反应"
