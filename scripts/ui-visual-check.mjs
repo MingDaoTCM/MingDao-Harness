@@ -12,6 +12,8 @@
 //     · 1000×800：存在可见的"运行"入口（宽松选择器，见 RUN_* 注释）
 //     · 无 console error / did-fail-load / 渲染进程崩溃（ui-shot 的 pageErrors）
 //   一旦需要像素级回归，应固定字体/DPR/时间（容器镜像）后另设基线，不能混进本门禁。
+//   v0.13.1：单个组合的 ui-shot 若属 UI 启动类失败（exit 5 / exit 1 / 输出含 UnknownVizError）
+//   自动重试 1 次（`--no-retry` 可关）；断言失败（exit 0 后检查项红）绝不重试。
 //
 // 运行：
 //   node scripts/ui-visual-check.mjs                       # 4 组合 × 5 屏（约 1 分钟）
@@ -512,6 +514,10 @@ export function evaluateCombo(combo, run, thresholds = THRESHOLDS) {
     mobile: combo.mobile,
     ok,
     electron: probe && probe.electron ? probe.electron : null,
+    // v0.13.1：单组合的 ui-shot 尝试记录（见 runComboWithRetry）。断言失败不重试，
+    // 因此 retries>0 只可能来自 UI 启动类失败（exit 5 / UnknownVizError 等）。
+    retries: run && Number.isFinite(run.retries) ? run.retries : 0,
+    attempts: run && Array.isArray(run.attempts) ? run.attempts : [],
     checks,
     screens,
   };
@@ -555,6 +561,8 @@ export function buildReport(runs, options = {}) {
     failedScreens: screens.filter((s) => !s.ok).length,
     totalChecks: allChecks.length,
     failedChecks,
+    retries: combos.reduce((n, c) => n + (Number(c.retries) || 0), 0),
+    retriedCombos: combos.filter((c) => Number(c.retries) > 0).length,
   };
 
   return {
@@ -586,7 +594,11 @@ export function formatSummary(report) {
     `[ui-visual] 视觉门禁：${report.ok ? '✓ 通过' : '✗ 失败'} · 组合 ${s.passedCombos}/${s.totalCombos} · 屏 ${s.passedScreens}/${s.totalScreens} · 断言 ${s.totalChecks - s.failedChecks}/${s.totalChecks}${report.partial ? ' · 仅子集' : ''}`
   );
   for (const combo of report.combos) {
-    lines.push(`  ${combo.ok ? '✓' : '✗'} ${combo.id}（${combo.label}）`);
+    const retryNote =
+      combo.retries > 0
+        ? ` · 重试 ${combo.retries} 次（共 ${(combo.attempts || []).length || combo.retries + 1} 次尝试）`
+        : '';
+    lines.push(`  ${combo.ok ? '✓' : '✗'} ${combo.id}（${combo.label}）${retryNote}`);
     for (const c of combo.checks) {
       if (!c.ok) lines.push(`      ✗ [组合] ${c.id}：${oneLine(c.detail)}`);
     }
@@ -624,6 +636,7 @@ export const USAGE = `MingDao 视觉门禁（v0.13.0 U5；真实 Electron + 真�
                        可用 id：${MATRIX.map((c) => c.id).join(' / ')}
   --ui-shot <path>     覆盖 ui-shot 脚本路径（默认 scripts/ui-shot.mjs）
   --timeout <ms>       单个组合的超时（默认 180000）
+  --no-retry           调试用：不自动重试（默认仅对 UI 启动类失败重试 1 次；断言失败从不重试）
   --verbose            打印 ui-shot 的完整输出（默认只在失败时打印尾部）
   -h, --help           显示本帮助
 
@@ -637,6 +650,8 @@ ${MATRIX.map((c) => `  ${c.id.padEnd(14)} ${c.width}×${c.height} @${c.scale}x �
   · 关键屏 DOM 节点存在/可见（home/settings/palette/session/sheet）
   · 390×844：#input 宽度 ≥ 240px、可输入（真插入文字）、发送按钮文本单行
   · 1000×800：有可见的"运行"入口（宽松选择器）
+  · 单组合 UI 启动类失败（exit 5 / exit 1 / 输出含 UnknownVizError）自动重试 1 次；
+    断言失败、exit 2/3/4、超时均不重试（report.json 的 retries/attempts 记录尝试次数）
   · 不做像素 hash 比对（字体/DPR 跨机器会变；理由见文件头与 docs/DEVELOPER.md）
 
 退出码: 0 全部通过 · 1 有断言失败 · 2 参数错误`;
@@ -649,6 +664,7 @@ export function parseArgs(argv, options = {}) {
     only: null,
     uiShot: DEFAULT_UI_SHOT,
     timeoutMs: 180000,
+    noRetry: false,
     verbose: false,
     help: false,
   };
@@ -667,6 +683,10 @@ export function parseArgs(argv, options = {}) {
     }
     if (arg === '--verbose') {
       opts.verbose = true;
+      continue;
+    }
+    if (arg === '--no-retry') {
+      opts.noRetry = true;
       continue;
     }
     if (!takesValue.has(arg)) throw new UsageError('未知参数：' + arg);
@@ -786,6 +806,61 @@ function tailText(text, n = 4000) {
   return s.length > n ? '…' + s.slice(-n) : s;
 }
 
+/**
+ * v0.13.1：判断一次 ui-shot 失败是否值得自动重试（只重试 UI 启动/渲染环境抖动）。
+ * 返回原因字符串（用于日志）；不可重试返回 null。
+ *  - 可重试：输出含 UnknownVizError（v0.13.0 visual job attempt1 实测的 Chromium viz 初始化 flake）、
+ *            exit 5（截图/渲染初始化失败）、exit 1（服务/通用启动失败）。
+ *  - 不重试：exit 2（参数错）、exit 3（Electron 不可用，重试装不好）、exit 4（页面报错 = 断言类）、
+ *            超时（避免 2×180s）、子进程启动失败、退出码 0（断言由 evaluateCombo 判，绝不重试）。
+ */
+export function retryReasonOf(run) {
+  if (!run) return null;
+  if (run.timedOut) return null;
+  if (run.exitCode === 0) return null;
+  if (run.exitCode == null) return null;
+  const out = String(run.output || '') + '\n' + String(run.error || '');
+  if (/UnknownVizError/.test(out)) return 'UnknownVizError（Chromium viz/compositor 初始化 flake）';
+  if (run.exitCode === 5) return 'ui-shot exit=5（截图/渲染初始化失败）';
+  if (run.exitCode === 1) return 'ui-shot exit=1（服务/通用启动失败）';
+  return null;
+}
+
+function attemptSummaryOf(run, attempt) {
+  const summary = {
+    attempt,
+    exitCode: run && run.exitCode != null ? run.exitCode : null,
+    timedOut: !!(run && run.timedOut),
+    durationMs: run && Number.isFinite(run.durationMs) ? run.durationMs : null,
+    error: run && run.error ? String(run.error).slice(0, 300) : null,
+  };
+  if (run && run.exitCode !== 0) {
+    const tail = tailText(run.output || '', 600);
+    if (tail.trim()) summary.outputTail = tail;
+  }
+  return summary;
+}
+
+/**
+ * v0.13.1 flake 重试：单组合最多重试 1 次（opts.noRetry 可关）。
+ * runOnce 可注入（测试用）；真实调用是 runCombo。返回最终 run，并带 retries / attempts。
+ * 只对 retryReasonOf() 认定的 UI 启动类失败重试；exit 0 的断言失败不会进入重试。
+ */
+export async function runComboWithRetry(combo, opts = {}, runOnce = runCombo) {
+  const attempts = [];
+  let run = await runOnce(combo, opts);
+  attempts.push(attemptSummaryOf(run, 1));
+  let retries = 0;
+  const reason = opts.noRetry ? null : retryReasonOf(run);
+  if (reason) {
+    retries = 1;
+    console.log(`[ui-visual]   ↻ 重试 1/1（${reason}）`);
+    run = await runOnce(combo, opts);
+    attempts.push(attemptSummaryOf(run, 2));
+  }
+  return { ...run, retries, attempts };
+}
+
 async function main(argv = process.argv.slice(2)) {
   let opts;
   try {
@@ -818,10 +893,10 @@ async function main(argv = process.argv.slice(2)) {
     console.log(
       `[ui-visual] ▶ ${combo.id}：${combo.width}×${combo.height} @${combo.scale}x · theme=${combo.theme}${combo.mobile ? ' · mobile' : ''}`
     );
-    const run = await runCombo(combo, opts);
+    const run = await runComboWithRetry(combo, opts);
     runs[combo.id] = run;
     console.log(
-      `[ui-visual]   ui-shot exit=${run.exitCode}${run.timedOut ? '（超时）' : ''} · ${(run.durationMs / 1000).toFixed(1)}s`
+      `[ui-visual]   ui-shot exit=${run.exitCode}${run.timedOut ? '（超时）' : ''} · ${(run.durationMs / 1000).toFixed(1)}s${run.retries ? ' · 已重试 ' + run.retries + ' 次' : ''}`
     );
     if (opts.verbose || run.exitCode !== 0) {
       const text = tailText(run.output, run.exitCode === 0 ? 12000 : 4000);

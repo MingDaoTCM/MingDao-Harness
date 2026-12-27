@@ -246,6 +246,7 @@ node scripts/ui-shot.mjs --viewport narrow --theme light --out /tmp/mdh-shots-na
 # 本机：Electron 由 ui-shot 解析（desktop/node_modules，或 Electron 缓存 zip；也可 --electron / MDH_ELECTRON）
 node scripts/ui-visual-check.mjs --out /tmp/mdh-visual
 node scripts/ui-visual-check.mjs --only mobile-dark --out /tmp/mdh-visual    # 单组合迭代
+node scripts/ui-visual-check.mjs --no-retry --only desktop-dark              # 调试：关闭 flake 自动重试
 node test/ui-visual-check.js                                                # 纯函数回归（不启动 Electron）
 # CI（ubuntu-latest）：根 npm ci + (cd desktop && npm ci) 之后
 xvfb-run -a node scripts/ui-visual-check.mjs --out /tmp/mdh-visual
@@ -273,6 +274,9 @@ xvfb-run -a node scripts/ui-visual-check.mjs --out /tmp/mdh-visual
   `#runChip`、`#runDrawerBtn`、`#runEntryBtn`、`#runBtn`、`#runToggle`、`#rpCollapse`、`#rsState`、
   `[data-run-entry]`，或任一可见 button/tab 的 text / aria-label / title 恰为"运行 / 本轮运行 /
   运行面板 / 运行状态"。当前 1000px 下 `#runPanel` 收起，靠可见的 `#runStrip` 通过。
+- 单组合 UI 启动类失败（`ui-shot exit 5` / `exit 1` / 输出含 `UnknownVizError`）**自动重试 1 次**
+  （`--no-retry` 可关）；断言失败、`exit 2/3/4`、超时都不重试。`report.json` 的 `retries` /
+  `attempts` 记录尝试次数与每次退出码；重试仍红照常 fail（见下「CI 环境 flake 与自动重试」）。
 
 **为什么不做像素级 hash 对比**
 
@@ -297,10 +301,14 @@ sha256 基线会"换台机器就红"，逼人不断更新一个与 UI 质量无�
 `--no-sandbox` 与 `--version` 同用：`bad option`）→ `ui-shot` 的 `validateElectron` 在 Linux 改用
 `ELECTRON_RUN_AS_NODE=1 electron -e "process.versions.electron"` 探针；真正的截图跑仍加 `--no-sandbox`。
 
-**已知 CI 环境 flake（2026-12-26 实测）**：visual run 51949959796 attempt 1 的**首个组合** `desktop-dark` 报
-`ui-shot exit=5 · Error: UnknownVizError`（Chromium viz/compositor 初始化；同一 run 后续 3 组合、上一 run
-4/4 均通过）→ `rerun-failed-jobs` attempt 2 通过（1m10s）。`ui-visual-check` 目前**无自动重试**：见到这个错
-先 rerun，不要删门禁；v0.13.1 计划对 `exit=5 / UnknownVizError` 加 1 次重试（或先预热一次 GPU-free 启动）。
+**CI 环境 flake 与自动重试（v0.13.1 已加）**：v0.13.0 发布时 visual run 51949959796 attempt 1 的**首个组合**
+`desktop-dark` 报 `ui-shot exit=5 · Error: UnknownVizError`（Chromium viz/compositor 初始化；同一 run 后续
+3 组合、上一 run 4/4 均通过）→ `rerun-failed-jobs` attempt 2 通过（1m10s）。v0.13.1 起
+`ui-visual-check` 对**单个组合**的 UI 启动类失败（`exit 5`、`exit 1`、输出含 `UnknownVizError`）**自动重试
+1 次**（日志 `↻ 重试 1/1（原因…）`；`--no-retry` 可关），重试仍红则照常 fail；`report.json` 每组合的
+`retries` / `attempts`（含每次退出码与失败输出尾部）与 `summary.retries` 能看出尝试次数。
+**断言失败（ui-shot exit 0 后的检查项红）绝不重试**，`exit 2/3/4` 与超时也不重试（`exit 4` 页面报错属断言类）。
+重试只吸收环境抖动，不会把确定性失败变绿；若两次都红，先看 `attempts`，不要删门禁。
 
 **未验证 / 边界**
 

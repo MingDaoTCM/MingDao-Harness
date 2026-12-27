@@ -10,6 +10,8 @@
 //      1000 运行入口（宽松候选）、主题、截图尺寸、pageErrors、ui-shot 失败；
 //   ④ 报告汇总计数 + failures 定位（combo/screen/check）+ 可注入的 evaluateComboFn；
 //   ⑤ 页面探针源码自包含且包含全部关键选择器（getClientRects 量文本行数，非像素比对）。
+//   ⑥ v0.13.1 flake 重试：仅 UI 启动类失败（exit 5/1、UnknownVizError）重试 1 次；
+//      第一次 5 第二次 0 → 通过且 retries=1；两次都 5 → 红；断言失败/exit 4/超时/--no-retry 不重试。
 //
 // 之所以用合成数据：断言逻辑是纯函数，应该独立于真实 UI 状态被钉死——否则 UI 一改，
 // 门禁的"尺子"本身就没有测试保护了。
@@ -145,6 +147,7 @@ try {
     assert.ok(path.isAbsolute(d.out), '默认 out 必须是绝对路径');
     assert.equal(d.only, null, '默认跑全矩阵');
     assert.equal(d.timeoutMs, 180000, '默认单组合超时 180s');
+    assert.equal(d.noRetry, false, '默认允许 1 次 flake 重试');
     assert.equal(d.verbose, false);
     assert.ok(d.uiShot.endsWith(path.join('scripts', 'ui-shot.mjs')), '默认 ui-shot 指向 scripts/ui-shot.mjs');
 
@@ -157,13 +160,14 @@ try {
     assert.deepEqual(V.parseArgs(['--only=mid-dark']).only, ['mid-dark'], '支持 --flag=value 写法');
     assert.equal(V.parseArgs(['--help']).help, true, '--help 可识别');
     assert.equal(V.parseArgs(['-h']).help, true, '-h 可识别');
+    assert.equal(V.parseArgs(['--no-retry']).noRetry, true, '--no-retry 可关闭重试');
 
     assert.throws(() => V.parseArgs(['--bogus']), V.UsageError, '未知参数必须 UsageError');
     assert.throws(() => V.parseArgs(['--only', 'no-such-combo']), V.UsageError, '--only 未知组合必须报错');
     assert.throws(() => V.parseArgs(['--only', '']), V.UsageError, '--only 空值必须报错');
     assert.throws(() => V.parseArgs(['--timeout', '0']), V.UsageError, '--timeout 必须正数');
     assert.throws(() => V.parseArgs(['--out']), V.UsageError, '--out 缺值必须报错');
-    ok('② CLI 解析：默认值 / --out 相对解析 / --only 矩阵序去重 / --timeout / --ui-shot / --help / 非法参数抛 UsageError');
+    ok('② CLI 解析：默认值 / --out 相对解析 / --only 矩阵序去重 / --timeout / --ui-shot / --no-retry / --help / 非法参数抛 UsageError');
   }
 
   // ---------- ③ 探针源码：自包含、可解析、含关键测量（Range 行数 / scrollWidth） ----------
@@ -435,6 +439,133 @@ try {
     assert.match(summaryText, /mobile-input-width/);
     assert.match(V.formatSummary(V.buildReport(healthyRuns())), /✓ 通过/);
     ok('⑪ 汇总/失败定位（combo+screen+check）/ partial / evaluateComboFn 注入 / formatSummary 红绿文案');
+  }
+
+  // ---------- ⑫ v0.13.1 重试判据：只认 UI 启动类失败 ----------
+  {
+    const rc = V.retryReasonOf;
+    assert.match(rc({ exitCode: 5, output: '[ui-shot] ✗ Error: UnknownVizError ...' }) || '', /UnknownVizError/, 'exit 5 + UnknownVizError 必须重试并给出原因');
+    assert.match(rc({ exitCode: 5, output: 'capturePage 空图' }) || '', /exit=5/, 'exit 5（无 UnknownVizError 字样）也属于截图/渲染启动失败 → 重试');
+    assert.match(rc({ exitCode: 1, output: 'WebUI 服务启动超时' }) || '', /exit=1/, 'exit 1 服务启动失败 → 重试');
+    assert.ok(rc({ exitCode: 7, output: 'Error: UnknownVizError boom' }), '输出含 UnknownVizError 时任何非零退出都重试');
+    assert.equal(rc({ exitCode: 4, output: '页面报错（1 条）：console.error ...' }), null, 'exit 4 页面报错是断言类 → 不重试');
+    assert.equal(rc({ exitCode: 2, output: '未知参数' }), null, 'exit 2 参数错不重试');
+    assert.equal(rc({ exitCode: 3, output: '找不到 Electron' }), null, 'exit 3 Electron 不可用重试无用 → 不重试');
+    assert.equal(rc({ exitCode: 5, output: '', timedOut: true }), null, '超时不重试（避免 2×180s）');
+    assert.equal(rc({ exitCode: 0, output: '', probe: {} }), null, 'exit 0 的断言失败不归这里管 → 不重试');
+    assert.equal(rc(null), null, '没有 run 不重试');
+    ok('⑫ 重试判据：exit5/exit1/UnknownVizError 重试；exit2/3/4、超时、exit0 一律不重试');
+  }
+
+  // ---------- ⑬ v0.13.1 重试成功：第一次 5（UnknownVizError）→ 第二次 0 → 通过且 retries=1 ----------
+  {
+    const combo = comboOf('desktop-dark');
+    const okProbe = healthyProbe(combo);
+    const seq = [
+      { exitCode: 5, timedOut: false, probe: null, output: '[ui-shot] ✗ 截图失败：Error: UnknownVizError', durationMs: 1200 },
+      { exitCode: 0, timedOut: false, probe: okProbe, output: '[ui-shot] ✓ 5 张截图', durationMs: 1300 },
+    ];
+    let calls = 0;
+    const logs = [];
+    const origLog = console.log;
+    let run;
+    try {
+      console.log = (...args) => logs.push(args.join(' '));
+      run = await V.runComboWithRetry(combo, {}, async () => seq[calls++]);
+    } finally {
+      console.log = origLog;
+    }
+    assert.equal(calls, 2, '第一次 5 第二次 0 → 必须重试恰好 1 次（共 2 次尝试）');
+    assert.ok(logs.some((l) => /重试 1\/1/.test(l) && /UnknownVizError/.test(l)), '日志必须写明「重试 1/1（原因…）」');
+    assert.equal(run.exitCode, 0, '最终 run 用第二次（成功）的退出码');
+    assert.equal(run.retries, 1, 'run.retries 必须记 1');
+    assert.equal(run.attempts.length, 2, '两次尝试都要记录');
+    assert.deepEqual(run.attempts.map((a) => a.exitCode), [5, 0], 'attempts 要能看出第一次 5、第二次 0');
+    assert.deepEqual(run.attempts.map((a) => a.attempt), [1, 2]);
+    assert.match(run.attempts[0].outputTail || '', /UnknownVizError/, '第一次失败的输出尾部要留证据');
+
+    const runs = healthyRuns();
+    runs[combo.id] = run;
+    let seenRun = null;
+    const report = V.buildReport(runs, {
+      evaluateComboFn: (/** @type {any} */ c, /** @type {any} */ r, /** @type {any} */ t) => {
+        if (c.id === combo.id) seenRun = r;
+        return V.evaluateCombo(c, r, t);
+      },
+    });
+    assert.equal(report.ok, true, '重试后成功 → 门禁通过');
+    const c = report.combos.find((/** @type {any} */ x) => x.id === combo.id);
+    assert.equal(c.retries, 1, '组合报告里要能看出 retries=1');
+    assert.deepEqual(c.attempts.map((/** @type {any} */ a) => a.exitCode), [5, 0], '组合 attempts 要保留两次退出码');
+    assert.equal(seenRun.retries, 1, '注入的 evaluateComboFn 要能拿到 retries/attempts');
+    assert.equal(seenRun.attempts.length, 2);
+    assert.equal(report.summary.retries, 1, '汇总要能看出发生过 1 次重试');
+    assert.equal(report.summary.retriedCombos, 1);
+    assert.match(V.formatSummary(report), /重试 1 次（共 2 次尝试）/, '终端摘要要标注重试');
+    ok('⑬ 重试成功：5→0 恰好 2 次尝试 / 日志「重试 1/1（UnknownVizError…）」/ 报告 retries=1 + attempts=[5,0] / 汇总 retries=1 / evaluateComboFn 也拿到');
+  }
+
+  // ---------- ⑭ v0.13.1 两次都 5 → 仍红（最多 1 次重试）；--no-retry → 只跑 1 次 ----------
+  {
+    const combo = comboOf('desktop-dark');
+    const v5 = () => ({ exitCode: 5, timedOut: false, probe: null, output: '[ui-shot] ✗ Error: UnknownVizError', durationMs: 100, error: null });
+    let calls = 0;
+    const run = await V.runComboWithRetry(combo, {}, async () => {
+      calls += 1;
+      return v5();
+    });
+    assert.equal(calls, 2, '两次都 5 → 只重试 1 次（共 2 次尝试，不能无限重试）');
+    assert.equal(run.exitCode, 5);
+    assert.equal(run.retries, 1);
+    assert.deepEqual(run.attempts.map((a) => a.exitCode), [5, 5]);
+    const runs = healthyRuns();
+    runs[combo.id] = run;
+    const report = V.buildReport(runs);
+    assert.equal(report.ok, false, '重试后仍失败 → 照常 fail');
+    const c = report.combos.find((/** @type {any} */ x) => x.id === combo.id);
+    assert.equal(c.ok, false);
+    assert.equal(c.checks.find((/** @type {any} */ x) => x.id === 'ui-shot-exit').ok, false);
+    assert.equal(report.summary.retries, 1);
+    assert.ok(report.failures.some((/** @type {any} */ f) => f.combo === combo.id && f.check === 'ui-shot-exit'));
+
+    let calls2 = 0;
+    const run2 = await V.runComboWithRetry(combo, { noRetry: true }, async () => {
+      calls2 += 1;
+      return v5();
+    });
+    assert.equal(calls2, 1, '--no-retry 下即使 exit 5 也只跑 1 次');
+    assert.equal(run2.retries, 0);
+    assert.equal(run2.attempts.length, 1);
+    ok('⑭ 两次都 5：只重试 1 次后仍红（report.failures 含 ui-shot-exit）；--no-retry 只跑 1 次、retries=0');
+  }
+
+  // ---------- ⑮ 断言失败 / exit 4 页面报错：绝不重试 ----------
+  {
+    const combo = comboOf('desktop-dark');
+    const badProbe = healthyProbe(combo);
+    screenIn(badProbe, 'home').data.overflow.docScrollWidth = combo.width + 30;
+    let calls = 0;
+    const run = await V.runComboWithRetry(combo, {}, async () => {
+      calls += 1;
+      return { exitCode: 0, timedOut: false, probe: badProbe, output: '', durationMs: 1 };
+    });
+    assert.equal(calls, 1, 'ui-shot exit 0 但断言（横向溢出）红 → 不重试，直接红');
+    assert.equal(run.retries, 0);
+    assert.equal(run.attempts.length, 1);
+    const runs = healthyRuns();
+    runs[combo.id] = run;
+    const report = V.buildReport(runs);
+    assert.equal(report.ok, false);
+    assert.ok(report.failures.some((/** @type {any} */ f) => f.combo === combo.id && f.check === 'no-horizontal-overflow'), '不重试但失败原因要保留在 failures');
+
+    let calls2 = 0;
+    const run2 = await V.runComboWithRetry(combo, {}, async () => {
+      calls2 += 1;
+      return { exitCode: 4, timedOut: false, probe: null, output: '页面报错（1 条）：console.error: boom', durationMs: 1 };
+    });
+    assert.equal(calls2, 1, 'exit 4 页面报错属于断言类 → 不重试');
+    assert.equal(run2.retries, 0);
+    ok('⑮ 断言失败（exit 0 + 横向溢出红）与 exit 4 页面报错都不重试，直接照常红');
   }
 
   console.log(`\nui-visual-check 套件通过：${passed} 项`);
