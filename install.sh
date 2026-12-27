@@ -3,8 +3,11 @@
 # 用法：
 #   1) 在仓库目录内：bash install.sh                       —— 就地安装
 #   2) 先下载再运行（**推荐**）：
-#        curl -fsSL <本平台 raw install.sh> -o install.sh && bash install.sh <gitee|gitcode|github>
-#      —— 自动从指定平台（失败时依次兜底其余平台）获取仓库到 ~/.mingdao/repo 后安装
+#        curl -fsSL <本平台 tag 的 raw install.sh> -o install.sh && bash install.sh <gitee|gitcode|github>
+#      （例：https://raw.githubusercontent.com/MingDaoTCM/MingDao-Harness/v0.13.2/install.sh）
+#      —— 自动从指定平台（失败时依次兜底其余平台）获取**该发布 tag** 的源码到 ~/.mingdao/repo 后安装
+#      v0.13.2（审计 M-05）：源码默认钉在发布 tag（MINGDAO_DEFAULT_VERSION 见下文），不再取可变的 main；
+#        可用 MINGDAO_VERSION=<已发布 tag> 覆盖（如预发验证）。脚本自身也应尽量从 tag raw URL 获取。
 #      ⚠ 不要把本脚本直接管进 bash（`curl … | bash`）：curl 失败时右侧读到 EOF 会**以 0 退出**，
 #        终端什么都不打印，用户会以为装好了（README「为什么不是 curl | bash」有完整说明）。
 #        若确实这样调用了，脚本会在下面检测并明确拒绝（见 STDIN 检查）。
@@ -46,30 +49,39 @@ for _a in "$@"; do
 done
 [ "${MINGDAO_OFFLINE:-}" = "1" ] && OFFLINE=1
 
-# 各平台 git 克隆地址与源码包下载地址（|分隔：平台|git|tarball）
+# 各平台 git 克隆地址与源码包下载地址（|分隔：平台|git|tarball）；%TAG% 在 url_for 里替换为 MINGDAO_VERSION。
+# v0.13.2（审计 M-05 / 报告3）：这里**不再出现 main**——克隆用 --branch <tag>，源码包取 tag 归档 URL。
 REPO_URLS="
-gitee|https://gitee.com/MingDaoTCM/MingDao-harness.git|https://gitee.com/MingDaoTCM/MingDao-harness/repository/archive/main.tar.gz
-gitcode|https://gitcode.com/MingDaoTCM/MingDao-Harness.git|https://gitcode.com/MingDaoTCM/MingDao-Harness/-/archive/main/MingDao-Harness-main.tar.gz
-github|https://github.com/MingDaoTCM/MingDao-Harness.git|https://github.com/MingDaoTCM/MingDao-Harness/archive/refs/heads/main.tar.gz
+gitee|https://gitee.com/MingDaoTCM/MingDao-harness.git|https://gitee.com/MingDaoTCM/MingDao-harness/repository/archive/%TAG%.tar.gz
+gitcode|https://gitcode.com/MingDaoTCM/MingDao-Harness.git|https://gitcode.com/MingDaoTCM/MingDao-Harness/-/archive/%TAG%/MingDao-Harness-%TAG%.tar.gz
+github|https://github.com/MingDaoTCM/MingDao-Harness.git|https://github.com/MingDaoTCM/MingDao-Harness/archive/refs/tags/%TAG%.tar.gz
 "
 
-url_for(){ printf '%s\n' "$REPO_URLS" | grep "^$1|" | cut -d'|' -f"$2"; }
+url_for(){ printf '%s\n' "$REPO_URLS" | grep "^$1|" | cut -d'|' -f"$2" | sed "s/%TAG%/${MINGDAO_VERSION}/g"; }
 is_repo(){ [ -f "$1/package.json" ] && [ -f "$1/src/cli.js" ]; }
 REPO_MODE="local"   # local（仓库内就地）| git（克隆）| tarball（源码包，无 .git）
 
-# 获取仓库到 ~/.mingdao/repo（git 优先，没有 git 时下载源码包）
+# 获取仓库到 ~/.mingdao/repo（git 优先，没有 git 时下载源码包）——只取钉定的发布 tag。
 fetch_repo(){
   local dir="$HOME/.mingdao/repo"
+  local tag="$MINGDAO_VERSION"
   if [ -d "$dir/.git" ]; then
-    info "检测到已有仓库，尝试更新…"
-    git -C "$dir" pull --ff-only --quiet >/dev/null 2>&1 || warn "更新失败，继续使用现有仓库"
-    REPO_MODE="git"; cd "$dir"; return 0
+    info "检测到已有仓库，切换到固定发布 tag ${tag}…"
+    # v0.13.2（审计 M-05）：旧行为是 `git pull --ff-only`，即永远跟着远端默认分支（main）走。
+    # 现在只浅取该 tag 的提交再 detached checkout；取不到/切不动就**中止**，绝不继续用未钉版本的旧树。
+    if git -C "$dir" fetch --depth 1 --quiet origin "$tag" >/dev/null 2>&1 \
+       && git -C "$dir" checkout --quiet --detach FETCH_HEAD >/dev/null 2>&1; then
+      REPO_MODE="git"; cd "$dir"
+      info "已切换到发布 tag ${tag}（$(git -C "$dir" rev-parse --short HEAD 2>/dev/null || echo '?')）"
+      return 0
+    fi
+    die "已有仓库 ${dir} 无法切换到固定发布 tag ${tag}（本地有未提交改动，或该 tag 不存在/未同步）。已中止安装，不安装未钉版本的源码。可手动处理该仓库后重跑，或删除 ${dir} 让脚本重新获取；也可显式设 MINGDAO_VERSION=<已发布 tag>。"
   fi
   for p in ${PLATFORM:-} gitee gitcode github; do
     local git_url tgz
     git_url="$(url_for "$p" 2)"; tgz="$(url_for "$p" 3)"
-    if command -v git >/dev/null 2>&1 && git clone --depth 1 --quiet "$git_url" "$dir" 2>/dev/null; then
-      REPO_MODE="git"; cd "$dir"; info "已从 $p 克隆仓库（git）"; return 0
+    if command -v git >/dev/null 2>&1 && git clone --depth 1 --branch "$tag" --quiet "$git_url" "$dir" 2>/dev/null; then
+      REPO_MODE="git"; cd "$dir"; info "已从 $p 克隆仓库（git，tag ${tag}）"; return 0
     fi
     rm -rf "$dir"
     if curl -fsSL -m 120 "$tgz" -o "$TMP_TGZ" 2>/dev/null; then
@@ -77,19 +89,45 @@ fetch_repo(){
       if tar -xzf "$TMP_TGZ" -C "$dir" --strip-components=1 2>/dev/null; then
         rm -f "$TMP_TGZ"
         REPO_MODE="tarball"; cd "$dir"
-        info "已从 $p 下载源码包（无 .git；升级请重新运行本安装脚本）"
+        info "已从 $p 下载发布 tag ${tag} 的源码包（无 .git；升级请重新运行本安装脚本）"
         return 0
       fi
       rm -rf "$dir"
     fi
     rm -f "$TMP_TGZ"
   done
-  die "无法获取仓库（git 与源码包下载均失败）。请手动克隆任意平台仓库后，在仓库内运行 bash install.sh。"
+  die "无法获取发布 tag ${tag} 的源码（git 与源码包下载均失败；该 tag 可能尚未发布/未同步到镜像，或 MINGDAO_VERSION 写错）。请核对后重跑，或手动克隆该 tag 的仓库后在其目录内运行 bash install.sh。"
 }
 
 # 定位安装源：仓库目录内 → 就地；否则（curl|bash）→ 自动获取仓库。
 # 注意：curl | bash 管道执行时 BASH_SOURCE 未绑定，需给默认值（set -u 下否则报错）。
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-}")" && pwd)"
+
+# ---------- 0. 安装源版本钉定（v0.13.2，审计 M-05 / 报告3） ----------
+# 旧行为：自动获取仓库时 clone / 下载**可变的 main**，业务源码没有版本/摘要约束
+# （nvm 安装器已有 SHA-256 校验，见下文 1b；这里补的是业务源码这一半）。
+# 现在：默认只安装**发布 tag**，三平台的 git ref 与源码包 URL 都取该 tag：
+#   · 优先级：显式 MINGDAO_VERSION > 本仓库 package.json 的版本（vX.Y.Z，就地安装/开发）> 内置发布 tag。
+#   · 覆盖：MINGDAO_VERSION=v0.13.1 bash install.sh github（仅用于已发布 tag / 预发验证）。
+#   · ⚠ 每次版本 bump（package.json）都要同步下面的 MINGDAO_DEFAULT_VERSION；
+#       独立运行（curl 下载到 /tmp 的 install.sh）时没有 package.json，只能靠这个常量定 tag。
+#   · 未做边界：tag 名不是内容摘要——同名 tag 被强推或镜像返回不同内容时无法发现；
+#       还没有「官方 sha256 / 签名清单」可校验源码包（见 docs/INSTALL-SUPPLY-CHAIN.md 的边界）。
+MINGDAO_DEFAULT_VERSION="v0.13.2"
+if [ -z "${MINGDAO_VERSION:-}" ]; then
+  _pkg_ver="$(sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$SCRIPT_DIR/package.json" 2>/dev/null | head -n 1 || true)"
+  if [ -n "$_pkg_ver" ]; then
+    MINGDAO_VERSION="v${_pkg_ver}"
+  else
+    MINGDAO_VERSION="$MINGDAO_DEFAULT_VERSION"
+  fi
+fi
+# 只允许安全字符（要拼进 URL / git 参数）；不能以 - 开头（防被 git 当成选项）、不能含 ..
+case "$MINGDAO_VERSION" in
+  ''|-*|*..*|*[!A-Za-z0-9._/-]*)
+    die "MINGDAO_VERSION 非法（只允许字母/数字/._/-，不能以 - 开头或含 ..）：${MINGDAO_VERSION}" ;;
+esac
+
 if is_repo "$SCRIPT_DIR"; then
   cd "$SCRIPT_DIR"
 elif [ "$OFFLINE" = "1" ]; then
@@ -97,9 +135,24 @@ elif [ "$OFFLINE" = "1" ]; then
   die "离线安装需要在本仓库目录内运行（离线包解压后进入该目录再执行）。当前目录不是仓库：$SCRIPT_DIR"
 else
   TMP_TGZ="$(mktemp 2>/dev/null || echo /tmp/mingdao-repo.$$.tgz)"
-  info "未在仓库目录中运行，自动获取仓库（平台：${PLATFORM:-自动}）…"
+  info "未在仓库目录中运行，自动获取发布 tag ${MINGDAO_VERSION} 的源码（平台：${PLATFORM:-自动}）…"
   fetch_repo
 fi
+
+# v0.13.2（审计 M-05）：自动获取的源码必须与钉定 tag 的版本一致——防镜像/账号被控时
+# 同名 tag 或错误归档返回别的版本（git 已由 tag 保证 commit 身份；这里再核对内容自述版本）。
+verify_source_version() {
+  local want got
+  case "$MINGDAO_VERSION" in
+    v[0-9]*.[0-9]*.[0-9]*) want="${MINGDAO_VERSION#v}" ;;
+    *) return 0 ;;   # 非 vX.Y.Z 的显式覆盖（如自定义 ref）不做版本一致性检查
+  esac
+  got="$(sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' package.json 2>/dev/null | head -n 1 || true)"
+  if [ "$got" != "$want" ]; then
+    die "安装源版本不一致：钉定 tag 是 v${want}，但源码 package.json 的 version 是 ${got:-（读不到）}——可能镜像/tag 被替换，已中止安装。"
+  fi
+}
+if [ "$REPO_MODE" != "local" ]; then verify_source_version; fi
 
 # ---------- 1. 检查 Node.js >= 18.17 ----------
 need_node() {
