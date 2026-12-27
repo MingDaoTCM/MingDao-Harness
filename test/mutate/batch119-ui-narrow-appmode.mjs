@@ -118,7 +118,7 @@ const CASES = [
   {
     name: "⑬ 硬关数据去向条不再说明原因",
     file: "src/web/viewmodel.js",
-    from: "    reason = '本轮开关已禁用：全局配置 appApi.enabled=false（硬总开关）——在 config.json 里设为 true 并重启服务后才能启用。';",
+    from: "    reason = '本轮开关已禁用：全局配置 appApi.enabled=false（硬总开关）——可在 设置 → 应用模式 中开启（保存后立即生效，无需重启）。';",
     to: "    reason = '';",
     expect: ["硬关必须说明原因（appApi.enabled / 禁用）"],
     run: NARROW,

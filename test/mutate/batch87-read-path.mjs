@@ -81,8 +81,8 @@ M.mutate({
 M.mutate({
   name: '⑦ 计数缓存 key 不含 size（mtime 不变、size 变时命中旧计数）',
   file: 'src/web/routes/domains/sessions.js',
-  from: '    if (hit && hit.mtimeMs === mtimeMs && hit.size === size) return hit.messageCount;',
-  to: '    if (hit && hit.mtimeMs === mtimeMs) return hit.messageCount; // 变异：缓存 key 不含 size',
+  from: '    if (hit && hit.mtimeMs === mtimeMs && hit.size === size) {',
+  to: '    if (hit && hit.mtimeMs === mtimeMs) { // 变异：缓存 key 不含 size',
   expect: ['计数缓存必须按 mtime+size 判失效'],
   run: RP,
 });

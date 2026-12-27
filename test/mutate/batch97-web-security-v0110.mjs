@@ -40,8 +40,8 @@ M.mutate({
 M.mutate({
   name: '② 写配置先改内存后写盘（500 但已生效）',
   file: 'src/web/routes/domains/config.js',
-  from: "    if (!(await persistConfig(draft))) return true;\n    for (const k of ['model', 'permission', 'sandbox', 'routing', 'contextBudget', 'timeout', 'reasoningByModel', 'notify', 'sync']) {\n      if (draft[k] === undefined) delete cfg[k];\n      else cfg[k] = draft[k];\n    }",
-  to: "    // 变异：先提交内存再写盘（原始缺陷形态）\n    for (const k of ['model', 'permission', 'sandbox', 'routing', 'contextBudget', 'timeout', 'reasoningByModel', 'notify', 'sync']) {\n      if (draft[k] === undefined) delete cfg[k];\n      else cfg[k] = draft[k];\n    }\n    if (!(await persistConfig(draft))) return true;",
+  from: "    if (!(await persistConfig(draft))) return true;\n    for (const k of ['model', 'permission', 'sandbox', 'routing', 'contextBudget', 'timeout', 'reasoningByModel', 'notify', 'sync', 'appApi']) {\n      if (draft[k] === undefined) delete cfg[k];\n      else cfg[k] = draft[k];\n    }",
+  to: "    // 变异：先提交内存再写盘（原始缺陷形态）\n    for (const k of ['model', 'permission', 'sandbox', 'routing', 'contextBudget', 'timeout', 'reasoningByModel', 'notify', 'sync', 'appApi']) {\n      if (draft[k] === undefined) delete cfg[k];\n      else cfg[k] = draft[k];\n    }\n    if (!(await persistConfig(draft))) return true;",
   expect: ['写盘失败时内存 cfg 必须保持原值'],
   run: SAVE_FAIL,
 });

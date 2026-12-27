@@ -79,9 +79,9 @@ M.mutate({
 M.mutate({
   name: '⑥ 旧会话返回 404（空窗口被当错误）',
   file: 'src/web/routes/domains/sessions.js',
-  from: '    const read = readAfter(eventFileFor(full), after);',
+  from: '    const read = await readAfterAsync(eventFileFor(full), after);',
   to: [
-    '    const read = readAfter(eventFileFor(full), after);',
+    '    const read = await readAfterAsync(eventFileFor(full), after);',
     "    if (!read.events.length) return json(res, 404, { error: '没有事件' }); // 变异：旧会话返回 404",
   ].join('\n'),
   expect: ['旧会话（无事件文件）必须是 200，不是 404'],

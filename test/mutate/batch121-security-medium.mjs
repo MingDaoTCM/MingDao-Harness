@@ -211,8 +211,8 @@ M.mutate({
 M.mutate({
   name: '⑲ 改密不再吊销既有设备 token（设备吊销语义回归）',
   file: SYNC,
-  from: '    delete devices[username];\n    writeDevices(devices);',
-  to: '    // 变异：改密不吊销既有设备\n    writeDevices(devices);',
+  from: '    delete devices[username];',
+  to: '    // 变异：改密不吊销既有设备',
   expect: ['改密后旧设备 token 必须被吊销'],
   run: SUITE,
 });

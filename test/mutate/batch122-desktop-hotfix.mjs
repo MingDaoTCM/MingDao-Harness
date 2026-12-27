@@ -60,9 +60,9 @@ M.mutate({
 M.mutate({
   name: '④ 无安装器回退的 dpkg 参数从 -i 改为 --install',
   file: 'desktop/deb-update.js',
-  from: "    args: [dpkgArg, '-i', p],",
-  to: "    args: [dpkgArg, '--install', p],",
-  expect: ['必须 dpkg -i 本地文件，不得用 apt（会拉网络）'],
+  from: "  '\"$dpkgbin\" -i \"$copy\"',",
+  to: "  '\"$dpkgbin\" --install \"$copy\"', // 变异：dpkg 参数 -i 改为 --install",
+  expect: ['通过后必须对 **同一份 root 副本** dpkg -i'],
   run: DEB,
 });
 
