@@ -435,6 +435,14 @@ const Routes = await import(pathToFileURL(path.join(srcDir, 'web', 'routes', 'do
     if (path.resolve(String(p)) === path.resolve(eventFile)) eventReads += 1;
     return realReadFileSync.call(fs, p, ...args);
   };
+  // v0.13.2（M-14）：/api/session 的会话读取改走 loadSessionAsync（fs.promises）。异步读也计入
+  // 同一计数器——守卫意图不变：路由全程对事件日志只读一次（loadSessionAsync 的派生读），
+  // lastEventSeq 必须复用 readLastEventSeq 尾窗，不得再触发第二次全量解析（同步异步都算）。
+  const realAsyncReadFile = fs.promises.readFile;
+  fs.promises.readFile = async function (p, ...args) {
+    if (path.resolve(String(p)) === path.resolve(eventFile)) eventReads += 1;
+    return realAsyncReadFile.apply(fs.promises, [p, ...args]);
+  };
   let body = null;
   let hit = false;
   try {
@@ -461,6 +469,7 @@ const Routes = await import(pathToFileURL(path.join(srcDir, 'web', 'routes', 'do
     hit = await Routes.handle(ctx, deps, shared);
   } finally {
     fs.readFileSync = realReadFileSync;
+    fs.promises.readFile = realAsyncReadFile;
   }
   assert.equal(hit, true, '路由 /api/session 必须命中');
   assert.equal(eventReads, 1, '路由 lastEventSeq 必须复用 readLastEventSeq（尾窗），不得回退 readAfter 全量解析');

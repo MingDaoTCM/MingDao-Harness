@@ -24,7 +24,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { appendFilePrivateSync } from './atomic-write.js';
+import { appendFilePrivateSync, withFileLock } from './atomic-write.js';
 
 /**
  * 公开事件类型（v0.7.0 B2-a：12 → 13，新增 `messages.replace`）。
@@ -398,6 +398,59 @@ function readPrefixChunk(file, start, len) {
 }
 
 /**
+ * v0.13.2（M-14）：异步版 `readTail`。Web 请求路径（`loadSessionAsync` / `readAfterAsync`）
+ * 用 `fs.promises` 读事件日志，读大日志不再同步占用事件循环。
+ * @param {string} file
+ * @returns {Promise<{size: number, start: number, text: string, endsWithNewline: boolean}>}
+ */
+async function readTailAsync(file) {
+  let fh = null;
+  try {
+    fh = await fs.promises.open(file, 'r');
+    const size = (await fh.stat()).size;
+    const len = Math.min(size, TAIL_BYTES);
+    const buf = Buffer.alloc(len);
+    if (len > 0) await fh.read(buf, 0, len, size - len);
+    const text = buf.toString('utf8');
+    return { size, start: size - len, text, endsWithNewline: size === 0 || text.endsWith('\n') };
+  } catch (err) {
+    if (String(/** @type {any} */ (err)?.code || '') === 'ENOENT') {
+      return { size: 0, start: 0, text: '', endsWithNewline: true };
+    }
+    throw err;
+  } finally {
+    if (fh) {
+      try {
+        await fh.close();
+      } catch {}
+    }
+  }
+}
+
+/**
+ * v0.13.2（M-14）：异步版 `readPrefixChunk`（尾窗不够覆盖末行行首时补读新露出的前缀）。
+ * @param {string} file
+ * @param {number} start
+ * @param {number} len
+ * @returns {Promise<string>}
+ */
+async function readPrefixChunkAsync(file, start, len) {
+  let fh = null;
+  try {
+    fh = await fs.promises.open(file, 'r');
+    const buf = Buffer.alloc(len);
+    if (len > 0) await fh.read(buf, 0, len, start);
+    return buf.toString('utf8');
+  } finally {
+    if (fh) {
+      try {
+        await fh.close();
+      } catch {}
+    }
+  }
+}
+
+/**
  * 读回文件尾部**最后 `len` 字节**（文件比 len 短就按实际长度读，便于比对失败而不是抛错）。
  * 用于 appendEvent 的写后逐字节校验：只读刚写入的那段，不读整份日志。
  * @param {string} file
@@ -417,6 +470,30 @@ function readFileTailBytes(file, len) {
     if (fd >= 0) {
       try {
         fs.closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
+/**
+ * v0.13.2（M-14）：异步版 `readFileTailBytes`——批量追加的写后回读校验（仍只读刚写入的字节）。
+ * @param {string} file
+ * @param {number} len
+ * @returns {Promise<string>}
+ */
+async function readFileTailBytesAsync(file, len) {
+  let fh = null;
+  try {
+    fh = await fs.promises.open(file, 'r');
+    const size = (await fh.stat()).size;
+    const want = Math.max(0, Math.min(Number(len) || 0, size));
+    const buf = Buffer.alloc(want);
+    if (want > 0) await fh.read(buf, 0, want, size - want);
+    return buf.toString('utf8');
+  } finally {
+    if (fh) {
+      try {
+        await fh.close();
       } catch {}
     }
   }
@@ -476,6 +553,16 @@ function lastSeqInWindow(text, windowStart, size) {
  */
 function statKeyOf(file) {
   const st = fs.statSync(file, { bigint: true });
+  return `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}`;
+}
+
+/**
+ * v0.13.2（M-14）：异步版 `statKeyOf`（尾窗探测缓存的键，与同步版同格式）。
+ * @param {string} file
+ * @returns {Promise<string>}
+ */
+async function statKeyOfAsync(file) {
+  const st = await fs.promises.stat(file, { bigint: true });
   return `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}`;
 }
 
@@ -540,6 +627,44 @@ export function readLastEventSeq(file) {
     const growLen = Math.min(windowStart, Math.max(currentWindow, TAIL_BYTES));
     windowStart -= growLen;
     text = readPrefixChunk(filePath, windowStart, growLen) + text;
+    probe = lastSeqInWindow(text, windowStart, tail.size);
+  }
+  const result = { lastSeq: probe.lastSeq, size: tail.size, endsWithNewline: tail.endsWithNewline };
+  if (key) rememberTailProbe(cacheKey, { key, ...result });
+  return result;
+}
+
+/**
+ * v0.13.2（M-14）：`readLastEventSeq` 的异步版——Web 请求路径（`/api/session` 的 lastEventSeq、
+ * `/api/events` 的游标读取）用 `fs.promises` 做同样的尾窗探测，与同步版共享同一份
+ * `tailProbeCache` 与 `lastSeqInWindow` 判据（读放大修复原样保留，不是退化为整文件读）。
+ * @param {string} file
+ * @returns {Promise<{lastSeq: number, size: number, endsWithNewline: boolean}>}
+ */
+export async function readLastEventSeqAsync(file) {
+  const filePath = String(file || '');
+  const cacheKey = path.resolve(filePath);
+  let key = null;
+  try {
+    key = await statKeyOfAsync(filePath);
+  } catch {
+    // ENOENT（旧会话没有事件文件）走 readTailAsync 的空文件路径；其余读失败上抛。
+  }
+  if (key) {
+    const hit = tailProbeCache.get(cacheKey);
+    if (hit && hit.key === key) {
+      return { lastSeq: hit.lastSeq, size: hit.size, endsWithNewline: hit.endsWithNewline };
+    }
+  }
+  const tail = await readTailAsync(filePath);
+  let text = tail.text;
+  let windowStart = tail.start;
+  let probe = lastSeqInWindow(text, windowStart, tail.size);
+  while (!probe.complete && windowStart > 0) {
+    const currentWindow = tail.size - windowStart;
+    const growLen = Math.min(windowStart, Math.max(currentWindow, TAIL_BYTES));
+    windowStart -= growLen;
+    text = (await readPrefixChunkAsync(filePath, windowStart, growLen)) + text;
     probe = lastSeqInWindow(text, windowStart, tail.size);
   }
   const result = { lastSeq: probe.lastSeq, size: tail.size, endsWithNewline: tail.endsWithNewline };
@@ -620,23 +745,196 @@ export function appendEvent(eventFile, { type = '', data = {}, at = null, scope 
 }
 
 /**
- * 读取事件流。torn 行 / 未知 type / 缺 seq 的行跳过并计入 `skipped`；文件不存在返回空流
- * （这是旧会话的正常形态，不是错误）。
- * @param {string} eventFile
- * @returns {ReadEventsResult}
+ * 批量事件入参校验 + 归一化（`appendEvents` / `appendEventsAsync` 共用）。
+ *
+ * v0.13.2（M-14）：**整批全有或全无**——只要有一条 type/scope 非法就拒绝整批，
+ * 绝不出现「前几条写进去、后面半批失败」的中间态。
+ * @param {any[]} events
+ * @returns {{ok: true, prepared: {type:string,payload:any,time:number,scopeFields:any}[]} | {ok: false, error: string}}
  */
-export function readEvents(eventFile) {
+function prepareEventBatch(events) {
+  if (!Array.isArray(events)) return { ok: false, error: '事件批次必须是数组' };
+  /** @type {{type:string,payload:any,time:number,scopeFields:any}[]} */
+  const prepared = [];
+  for (let i = 0; i < events.length; i += 1) {
+    const raw = events[i] && typeof events[i] === 'object' ? events[i] : {};
+    const { type = '', data = {}, at = null, scope = undefined, agentId = undefined } = raw;
+    if (!EVENT_TYPE_SET.has(type)) return { ok: false, error: `未知事件类型：${String(type)}（批次第 ${i + 1} 条）` };
+    if (scope !== undefined && scope !== null && scope !== EVENT_SCOPE_MAIN && scope !== EVENT_SCOPE_SUBAGENT) {
+      return { ok: false, error: `未知事件作用域：${String(scope)}（批次第 ${i + 1} 条）` };
+    }
+    const payload = data && typeof data === 'object' ? data : {};
+    const time = Number(at instanceof Date ? at.getTime() : at);
+    const scopeFields =
+      scope === EVENT_SCOPE_SUBAGENT
+        ? { scope: EVENT_SCOPE_SUBAGENT, ...(agentId ? { agentId: String(agentId) } : {}) }
+        : {};
+    prepared.push({ type, payload, time, scopeFields });
+  }
+  return { ok: true, prepared };
+}
+
+/**
+ * 分配连续 seq 并序列化整批事件（与 `appendEvent` 同一事件形状）。
+ * @param {{type:string,payload:any,time:number,scopeFields:any}[]} prepared
+ * @param {number} base 上一条的 seq（文件空时为 0）
+ * @param {number} now 缺省时间戳（`at` 非法时用）
+ * @returns {{seqs: number[], lines: string[]}}
+ */
+function serializeEventBatch(prepared, base, now) {
+  /** @type {number[]} */
+  const seqs = [];
+  const lines = prepared.map((p, i) => {
+    const seq = base + 1 + i;
+    seqs.push(seq);
+    const event = { seq, time: Number.isFinite(p.time) && p.time > 0 ? p.time : now, type: p.type, data: p.payload, ...p.scopeFields };
+    return JSON.stringify(event);
+  });
+  return { seqs, lines };
+}
+
+/**
+ * 下一个 seq 的基值：文件尾 last seq 与同进程缓存取保守下界（与 `appendEvent` 同口径）。
+ * @param {string} file
+ * @param {{lastSeq: number, size: number}} tail
+ * @returns {number}
+ */
+function nextSeqBase(file, tail) {
+  const cached = seqCache.get(file);
+  let base = tail.lastSeq;
+  if (tail.size === 0) base = 0;
+  else if (cached && tail.size >= cached.size) base = Math.max(base, cached.seq);
+  return base;
+}
+
+/**
+ * 批量追加事件（v0.13.2 M-14）：一整批只取**一次追加锁**、**一次 fsync**、**一次回读校验**。
+ *
+ * 为什么值得单独一个入口：`appendMessages` 一次落 N 条消息时，旧实现逐条 `appendEvent` → N 次
+ * 锁 + N 次 fsync + N 次回读；长回合/大批量下延迟随消息数线性上升（审计报告1 M-14）。
+ *
+ * 崩溃安全与逐条完全相同：整批序列化成一整段字节、**单次** `appendFilePrivateSync` 追加
+ * （单次 write + fsync），写后只回读**刚写入的那段确切字节**逐字节比对。掉电/强杀若留下半截行，
+ * 读侧照旧按 torn 行跳过并计入 `skipped`，`repairEventLog` 可裁尾——完整写进的行永远有效，
+ * 半截行永远无效。seq 在同一把锁内一次分配（base+1..base+N），不会被并发写方插队。
+ *
+ * 现有 `appendEvent` 逐条接口**保持不变**（CLI/agent 边界事件仍逐条写，兼容旧调用方）。
+ * @param {string} eventFile
+ * @param {{type?: string, data?: any, at?: number|Date|null, scope?: string, agentId?: string}[]} events
+ * @returns {{ok: boolean, error: string|null, seqs: number[], firstSeq: number|null, lastSeq: number|null, disabled?: boolean}}
+ */
+export function appendEvents(eventFile, events) {
+  const empty = { seqs: [], firstSeq: null, lastSeq: null };
+  if (!eventLogEnabled()) return { ok: true, error: null, ...empty, disabled: true };
   try {
     const file = path.resolve(String(eventFile || ''));
-    let raw;
-    try {
-      raw = fs.readFileSync(file, 'utf8');
-    } catch (err) {
-      if (String(/** @type {any} */ (err)?.code || '') === 'ENOENT') {
-        return { ok: true, error: null, events: [], skipped: 0 };
-      }
-      return { ok: false, error: String(/** @type {any} */ (err)?.message ?? err), events: [], skipped: 0 };
-    }
+    if (!file) return { ok: false, error: '事件文件路径为空', ...empty };
+    if (!Array.isArray(events)) return { ok: false, error: '事件批次必须是数组', ...empty };
+    if (!events.length) return { ok: true, error: null, ...empty };
+    const check = prepareEventBatch(events);
+    if (!check.ok) return { ok: false, error: check.error, ...empty };
+    const prepared = check.prepared;
+    return withAppendLock(file, () => {
+      const tail = readLastEventSeq(file);
+      const base = nextSeqBase(file, tail);
+      const { seqs, lines } = serializeEventBatch(prepared, base, Date.now());
+      // 文件尾部若没有换行（torn 行/手工写入），先补一个换行：每个新事件永远独占一行。
+      const prefix = tail.size > 0 && !tail.endsWithNewline ? '\n' : '';
+      const payloadText = prefix + lines.join('\n') + '\n';
+      const payloadBytes = Buffer.byteLength(payloadText, 'utf8');
+      appendFilePrivateSync(file, payloadText); // 一次 append + 一次 fsync（整批）
+      const newSize = tail.size + payloadBytes;
+      let ok = false;
+      try {
+        const verifyText = readFileTailBytes(file, payloadBytes); // 一次回读：只读刚写入的字节
+        ok = verifyText === payloadText;
+      } catch {}
+      if (!ok) return { ok: false, error: `事件批量写入后校验失败（seq=${seqs[0]}..${seqs[seqs.length - 1]}）`, ...empty };
+      const lastSeq = seqs[seqs.length - 1];
+      seqCache.set(file, { seq: lastSeq, size: newSize });
+      try {
+        rememberTailProbe(path.resolve(file), { key: statKeyOf(file), lastSeq, size: newSize, endsWithNewline: true });
+      } catch {}
+      return { ok: true, error: null, seqs, firstSeq: seqs[0], lastSeq };
+    });
+  } catch (err) {
+    return { ok: false, error: String(/** @type {any} */ (err)?.message ?? err), ...empty };
+  }
+}
+
+/**
+ * 批量追加事件的**异步版**（v0.13.2 M-14）：锁等待走 `await withFileLock`（事件循环不冻结），
+ * 追加/fsync/回读全部用 `fs.promises`。语义、seq 分配、崩溃安全与 `appendEvents` 逐条一致。
+ *
+ * 供异步读取路径的悬空修补（`repairEventLogAsync`）使用；同步调用方仍用 `appendEvents`。
+ * @param {string} eventFile
+ * @param {{type?: string, data?: any, at?: number|Date|null, scope?: string, agentId?: string}[]} events
+ * @returns {Promise<{ok: boolean, error: string|null, seqs: number[], firstSeq: number|null, lastSeq: number|null, disabled?: boolean}>}
+ */
+export async function appendEventsAsync(eventFile, events) {
+  const empty = { seqs: [], firstSeq: null, lastSeq: null };
+  if (!eventLogEnabled()) return { ok: true, error: null, ...empty, disabled: true };
+  try {
+    const file = path.resolve(String(eventFile || ''));
+    if (!file) return { ok: false, error: '事件文件路径为空', ...empty };
+    if (!Array.isArray(events)) return { ok: false, error: '事件批次必须是数组', ...empty };
+    if (!events.length) return { ok: true, error: null, ...empty };
+    const check = prepareEventBatch(events);
+    if (!check.ok) return { ok: false, error: check.error, ...empty };
+    const prepared = check.prepared;
+    // 与 withAppendLock 同一把锁、同一套超时/陈旧阈值；唯一区别是等待时让出事件循环。
+    return await withFileLock(
+      `${file}.lock`,
+      async () => {
+        const tail = await readLastEventSeqAsync(file);
+        const base = nextSeqBase(file, tail);
+        const { seqs, lines } = serializeEventBatch(prepared, base, Date.now());
+        const prefix = tail.size > 0 && !tail.endsWithNewline ? '\n' : '';
+        const payloadText = prefix + lines.join('\n') + '\n';
+        const payloadBuf = Buffer.from(payloadText, 'utf8');
+        let fh = null;
+        try {
+          fh = await fs.promises.open(file, 'a', 0o600);
+          await fh.writeFile(payloadBuf);
+          await fh.sync(); // 一次 fsync（整批）
+        } finally {
+          if (fh) {
+            try {
+              await fh.close();
+            } catch {}
+          }
+        }
+        try {
+          await fs.promises.chmod(file, 0o600);
+        } catch {}
+        const newSize = tail.size + payloadBuf.length;
+        let ok = false;
+        try {
+          const verifyText = await readFileTailBytesAsync(file, payloadBuf.length); // 一次回读
+          ok = verifyText === payloadText;
+        } catch {}
+        if (!ok) return { ok: false, error: `事件批量写入后校验失败（seq=${seqs[0]}..${seqs[seqs.length - 1]}）`, ...empty };
+        const lastSeq = seqs[seqs.length - 1];
+        seqCache.set(file, { seq: lastSeq, size: newSize });
+        try {
+          rememberTailProbe(path.resolve(file), { key: await statKeyOfAsync(file), lastSeq, size: newSize, endsWithNewline: true });
+        } catch {}
+        return { ok: true, error: null, seqs, firstSeq: seqs[0], lastSeq };
+      },
+      { timeoutMs: APPEND_LOCK_TIMEOUT_MS, staleMs: APPEND_LOCK_STALE_MS }
+    );
+  } catch (err) {
+    return { ok: false, error: String(/** @type {any} */ (err)?.message ?? err), ...empty };
+  }
+}
+
+/**
+ * 解析事件日志文本（纯函数）：`readEvents` / `readEventsAsync` 共用同一套判据与计数，
+ * 避免「同步读跳过 torn 行、异步读不跳过」这类双实现漂移（v0.13.2 M-14）。
+ * @param {string} raw
+ * @returns {{events: SessionEvent[], skipped: number}}
+ */
+function parseEventsText(raw) {
     /** @type {SessionEvent[]} */
     const events = [];
     let skipped = 0;
@@ -676,6 +974,53 @@ export function readEvents(eventFile) {
       if (typeof parsed.agentId === 'string' && parsed.agentId) ev.agentId = parsed.agentId;
       events.push(ev);
     }
+    return { events, skipped };
+}
+
+/**
+ * 读取事件流。torn 行 / 未知 type / 缺 seq 的行跳过并计入 `skipped`；文件不存在返回空流
+ * （这是旧会话的正常形态，不是错误）。
+ * @param {string} eventFile
+ * @returns {ReadEventsResult}
+ */
+export function readEvents(eventFile) {
+  try {
+    const file = path.resolve(String(eventFile || ''));
+    let raw;
+    try {
+      raw = fs.readFileSync(file, 'utf8');
+    } catch (err) {
+      if (String(/** @type {any} */ (err)?.code || '') === 'ENOENT') {
+        return { ok: true, error: null, events: [], skipped: 0 };
+      }
+      return { ok: false, error: String(/** @type {any} */ (err)?.message ?? err), events: [], skipped: 0 };
+    }
+    const { events, skipped } = parseEventsText(raw);
+    return { ok: true, error: null, events, skipped };
+  } catch (err) {
+    return { ok: false, error: String(/** @type {any} */ (err)?.message ?? err), events: [], skipped: 0 };
+  }
+}
+
+/**
+ * 异步读取事件流（v0.13.2 M-14）：`fs.promises.readFile` + 与 `readEvents` **共用**的
+ * `parseEventsText` 判据——返回值（events/skipped/错误形态）与同步版逐项等价。
+ * @param {string} eventFile
+ * @returns {Promise<ReadEventsResult>}
+ */
+export async function readEventsAsync(eventFile) {
+  try {
+    const file = path.resolve(String(eventFile || ''));
+    let raw;
+    try {
+      raw = await fs.promises.readFile(file, 'utf8');
+    } catch (err) {
+      if (String(/** @type {any} */ (err)?.code || '') === 'ENOENT') {
+        return { ok: true, error: null, events: [], skipped: 0 };
+      }
+      return { ok: false, error: String(/** @type {any} */ (err)?.message ?? err), events: [], skipped: 0 };
+    }
+    const { events, skipped } = parseEventsText(raw);
     return { ok: true, error: null, events, skipped };
   } catch (err) {
     return { ok: false, error: String(/** @type {any} */ (err)?.message ?? err), events: [], skipped: 0 };
@@ -721,6 +1066,31 @@ export function readAfter(eventFile, afterSeq = 0) {
   // 需要中间段：尾窗给不出 `after` 之后的事件，退化为整份解析（after 远离末尾时的既有全量路径；
   // `events.idx` 字节偏移侧车是 v0.8 的事，本版只做到「近尾不整份」）。
   const read = readEvents(file);
+  if (!read.ok) return { ok: false, error: read.error, events: [], lastSeq: tail.lastSeq, skipped: read.skipped };
+  return { ok: true, error: null, events: read.events.filter((ev) => ev.seq > after), lastSeq: tail.lastSeq, skipped: read.skipped };
+}
+
+/**
+ * 异步版 `readAfter`（v0.13.2 M-14）：`/api/events` 请求路径用 `fs.promises` 做尾窗探测与
+ * 整份解析，返回值与同步版逐项一致（同一 `lastSeqInWindow` 判据、同一 `after` 归一化）。
+ * @param {string} eventFile
+ * @param {number} [afterSeq]
+ * @returns {Promise<{ok: boolean, error: string|null, events: SessionEvent[], lastSeq: number, skipped: number}>}
+ */
+export async function readAfterAsync(eventFile, afterSeq = 0) {
+  const n = Number(afterSeq);
+  const after = Number.isSafeInteger(n) && n > 0 ? n : 0;
+  const file = path.resolve(String(eventFile || ''));
+  let tail;
+  try {
+    tail = await readLastEventSeqAsync(file);
+  } catch (err) {
+    return { ok: false, error: String(/** @type {any} */ (err)?.message ?? err), events: [], lastSeq: 0, skipped: 0 };
+  }
+  if (tail.lastSeq === 0 || after >= tail.lastSeq) {
+    return { ok: true, error: null, events: [], lastSeq: tail.lastSeq, skipped: 0 };
+  }
+  const read = await readEventsAsync(file);
   if (!read.ok) return { ok: false, error: read.error, events: [], lastSeq: tail.lastSeq, skipped: read.skipped };
   return { ok: true, error: null, events: read.events.filter((ev) => ev.seq > after), lastSeq: tail.lastSeq, skipped: read.skipped };
 }
@@ -948,13 +1318,74 @@ export function repairEventLog(eventFile, { reason = '' } = {}, pre = null) {
     const dangling = findDangling(read.events);
     const closers = synthClosers(dangling, { reason });
     if (!closers.length) return { ok: true, error: null, repaired: 0, dangling, skipped: skippedBefore, trimmed };
-    let repaired = 0;
-    for (const closer of closers) {
-      const r = appendEvent(file, { type: closer.type, data: closer.data, at: closer.time });
-      if (!r.ok) return { ok: false, error: r.error ?? '追加闭合事件失败', repaired, dangling, skipped: skippedBefore, trimmed };
-      repaired += 1;
+    // v0.13.2（M-14）：一次修补的 N 个闭合事件合成**一批**（一次锁/一次 fsync/一次回读）。
+    // 顺序不变（approval.decided → tool.end → turn.end），seq 由 appendEvents 在锁内连续分配。
+    const r = appendEvents(file, closers.map((closer) => ({ type: closer.type, data: closer.data, at: closer.time })));
+    if (!r.ok) return { ok: false, error: r.error ?? '追加闭合事件失败', repaired: 0, dangling, skipped: skippedBefore, trimmed };
+    return { ok: true, error: null, repaired: closers.length, dangling, skipped: skippedBefore, trimmed };
+  } catch (err) {
+    return { ok: false, error: String(/** @type {any} */ (err)?.message ?? err), repaired: 0, dangling: empty, skipped: 0 };
+  }
+}
+
+/**
+ * `repairEventLog` 的异步版（v0.13.2 M-14）：供 `loadSessionAsync` 的读取路径使用。
+ *
+ * 语义、返回值、trim/幂等/损坏拒绝口径与同步版逐项一致；区别只在于所有读/写/锁等待都走
+ * `fs.promises` + `await withFileLock`（`readEventsAsync` / `appendEventsAsync`）——
+ * 事件追加锁被别的进程持有时不会用 Atomics.wait 冻结事件循环。
+ * @param {string} eventFile
+ * @param {{reason?: string}} [opts]
+ * @param {{ok: boolean, error: string|null, events: any[], skipped: number}|null} [pre]
+ * @returns {Promise<{ok: boolean, error: string|null, repaired: number, dangling: {asks:any[],tools:any[],turns:any[]}, skipped: number, trimmed?: number, disabled?: boolean}>}
+ */
+export async function repairEventLogAsync(eventFile, { reason = '' } = {}, pre = null) {
+  /** @type {{asks:any[],tools:any[],turns:any[]}} */
+  const empty = { asks: [], tools: [], turns: [] };
+  try {
+    const file = path.resolve(String(eventFile || ''));
+    if (!String(eventFile || '')) return { ok: false, error: '事件文件路径为空', repaired: 0, dangling: empty, skipped: 0 };
+    if (!eventLogEnabled()) return { ok: true, error: null, repaired: 0, dangling: empty, skipped: 0, disabled: true };
+    let read = pre && pre.ok ? pre : await readEventsAsync(file);
+    if (!read.ok) return { ok: false, error: read.error ?? '读取事件日志失败', repaired: 0, dangling: empty, skipped: 0 };
+    const skippedBefore = read.skipped;
+    let trimmed = 0;
+    if (read.skipped > 0) {
+      // 裁剪是 read→truncate 的读-改-写，必须与追加互斥：用同一把追加锁，等待走异步版。
+      const trim = await withFileLock(`${file}.lock`, () => trimTornTailLocked(file), { timeoutMs: APPEND_LOCK_TIMEOUT_MS, staleMs: APPEND_LOCK_STALE_MS });
+      if (!trim.ok) {
+        return {
+          ok: false,
+          error: `事件日志损坏（跳过 ${read.skipped} 行）：${trim.error}`,
+          repaired: 0,
+          dangling: empty,
+          skipped: skippedBefore,
+          trimmed: 0,
+        };
+      }
+      trimmed = trim.trimmed;
+      if (trimmed > 0) {
+        console.warn(`[MingDao] ⚠ 会话事件日志尾部有 ${trimmed} 行残行（进程崩溃/掉电残留），已裁掉后继续修补：${file}`);
+      }
+      read = await readEventsAsync(file);
+      if (!read.ok) return { ok: false, error: read.error ?? '读取事件日志失败', repaired: 0, dangling: empty, skipped: skippedBefore, trimmed };
+      if (read.skipped > 0) {
+        return {
+          ok: false,
+          error: `事件日志损坏（跳过 ${read.skipped} 行），拒绝修补`,
+          repaired: 0,
+          dangling: empty,
+          skipped: skippedBefore,
+          trimmed,
+        };
+      }
     }
-    return { ok: true, error: null, repaired, dangling, skipped: skippedBefore, trimmed };
+    const dangling = findDangling(read.events);
+    const closers = synthClosers(dangling, { reason });
+    if (!closers.length) return { ok: true, error: null, repaired: 0, dangling, skipped: skippedBefore, trimmed };
+    const r = await appendEventsAsync(file, closers.map((closer) => ({ type: closer.type, data: closer.data, at: closer.time })));
+    if (!r.ok) return { ok: false, error: r.error ?? '追加闭合事件失败', repaired: 0, dangling, skipped: skippedBefore, trimmed };
+    return { ok: true, error: null, repaired: closers.length, dangling, skipped: skippedBefore, trimmed };
   } catch (err) {
     return { ok: false, error: String(/** @type {any} */ (err)?.message ?? err), repaired: 0, dangling: empty, skipped: 0 };
   }

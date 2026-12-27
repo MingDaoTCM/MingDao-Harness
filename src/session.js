@@ -3,7 +3,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { appendEvent, eventFileFor, eventLogEnabled, diffMessages, isEventLogName, readEvents, replayToMessages, repairEventLog, warnEventFailure, EVENT_LOG_FORMAT } from './session-events.js';
+import { appendEvent, appendEvents, eventFileFor, eventLogEnabled, diffMessages, isEventLogName, readEvents, readEventsAsync, replayToMessages, repairEventLog, repairEventLogAsync, warnEventFailure, EVENT_LOG_FORMAT } from './session-events.js';
 // v0.7.0 B2-b：读取真源开关。归一化放在 config.js（配置读取/写回/直接传 cfg 三条路径共用），
 // 对拍比较函数抽在 session-events.js 的 `diffMessages`（与 scripts/event-parity.mjs 同一判据）。
 import { normalizeEventSource, EVENT_SOURCE_EVENTS } from './config.js';
@@ -139,16 +139,21 @@ function doubleWriteSessionEvents(file, messages) {
   const eventFile = eventFileFor(file);
   if (!eventFile) return;
   try {
+    // v0.13.2（M-14）：一次 appendMessages 的 N 条消息合成**一批**事件——只取一次追加锁、
+    // 一次 fsync、一次回读校验（旧实现逐条 appendEvent → N 次锁/N 次 fsync/N 次回读）。
+    // 首条 session.start（新事件文件）也并进同一批：首次落盘同样只有一次锁。
+    /** @type {{type:string, data:any}[]} */
+    const batch = [];
     // 事件流的第一条：只在文件尚不存在时写一次（并发下最多重复一条 session.start，无害）。
     if (!fs.existsSync(eventFile)) {
-      const start = appendEvent(eventFile, { type: 'session.start', data: { session: path.basename(String(file)), format: EVENT_LOG_FORMAT } });
-      if (!start.ok) {
-        warnEventFailure(eventFile, start.error ?? null);
-        return;
-      }
+      batch.push({ type: 'session.start', data: { session: path.basename(String(file)), format: EVENT_LOG_FORMAT } });
     }
     for (const m of messages) {
-      const r = appendEvent(eventFile, { type: 'message.append', data: { message: m } });
+      batch.push({ type: 'message.append', data: { message: m } });
+    }
+    let r;
+    {
+      r = appendEvents(eventFile, batch);
       if (!r.ok) {
         warnEventFailure(eventFile, r.error ?? null);
         return; // 写不进去就停：后面的每一条都只会重复同一条告警
@@ -287,6 +292,40 @@ export function repairSessionEvents(file, cfg = null, pre = null) {
 }
 
 /**
+ * `repairSessionEvents` 的异步版（v0.13.2 M-14）：`loadSessionAsync` 的修补入口。
+ * 与同步版共用 `repairAttempted`（同一会话每进程仍只尝试一次）与全部返回口径；
+ * 区别只在锁等待与读/写走 `repairEventLogAsync`（`fs.promises` + `await withFileLock`）。
+ * @param {any} file
+ * @param {any} [cfg]
+ * @param {{ok: boolean, error: string|null, events: any[], skipped: number}|null} [pre]
+ * @returns {Promise<{ok:boolean,error:string|null,repaired:number,dangling:{asks:any[],tools:any[],turns:any[]},skipped?:boolean|number,deduped?:boolean}>}
+ */
+export async function repairSessionEventsAsync(file, cfg = null, pre = null) {
+  /** @type {{asks:any[],tools:any[],turns:any[]}} */
+  const empty = { asks: [], tools: [], turns: [] };
+  try {
+    if (cfg && cfg.eventLog === false) return { ok: true, error: null, repaired: 0, dangling: empty, skipped: true };
+    if (!eventLogEnabled(cfg)) return { ok: true, error: null, repaired: 0, dangling: empty, skipped: true };
+    const sessionFile = String(file || '');
+    if (!sessionFile) return { ok: false, error: '会话文件路径为空', repaired: 0, dangling: empty };
+    const key = path.resolve(sessionFile);
+    if (repairAttempted.has(key)) return { ok: true, error: null, repaired: 0, dangling: empty, deduped: true };
+    // 先登记再修补：即使修补失败也不再重试（同一会话每进程只跑一次是硬约束）。
+    repairAttempted.add(key);
+    const eventFile = eventFileFor(key);
+    const result = await repairEventLogAsync(eventFile, { reason: '进程中断：启动/首次读取会话时合成闭合事件' }, pre);
+    if (!result.ok) warnEventFailure(eventFile, result.error ?? null);
+    return result;
+  } catch (err) {
+    const error = String(/** @type {any} */ (err)?.message ?? err);
+    try {
+      warnEventFailure(eventFileFor(String(file || '')), error);
+    } catch {}
+    return { ok: false, error, repaired: 0, dangling: empty };
+  }
+}
+
+/**
  * v0.7.0 B2-b：从事件侧车派生消息（灰度读取真源）。
  *
  * 返回 `null` 表示**不采用事件源**——无侧车 / 格式戳缺失或早于本版 / 事件日志读失败。
@@ -340,6 +379,32 @@ function warnCorruptSessionLines(file, corrupt, size, sample) {
 }
 
 /**
+ * 解析会话 `.jsonl` 文本（`loadSession` / `loadSessionAsync` 共用）：只保留四类角色的对象行，
+ * 坏行计数并留样（由调用方打可见 warn）。v0.13.2（M-14）：同步/异步读必须同一判据，
+ * 因此把解析抽成纯函数，异步版不再另写一份逐行解析。
+ * @param {string} raw
+ * @returns {{messages:any[], corrupt:number, corruptSample:string}}
+ */
+function parseSessionMessages(raw) {
+  const messages = [];
+  let corrupt = 0;
+  let corruptSample = '';
+  for (const line of raw.split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const m = JSON.parse(line);
+      if (m && typeof m === 'object' && ['system', 'user', 'assistant', 'tool'].includes(m.role)) {
+        messages.push(m);
+      }
+    } catch {
+      corrupt += 1;
+      if (!corruptSample) corruptSample = line.slice(0, 80);
+    }
+  }
+  return { messages, corrupt, corruptSample };
+}
+
+/**
  * 读取会话。默认（`eventSource` 缺省或 `events`）尝试事件日志派生，但必须通过**对拍兜底**：
  * 派生结果与消息文件逐条等价才采用；不一致就 warn（带文件与首个差异位置）并回退到消息数组。
  * 事件源缺失 / 格式旧 / 读失败一律静默回退。`cfg.eventSource === 'messages'`（或环境变量
@@ -357,21 +422,7 @@ function warnCorruptSessionLines(file, corrupt, size, sample) {
  */
 export function loadSession(file, cfg = null) {
   const raw = fs.readFileSync(file, 'utf8');
-  const messages = [];
-  let corrupt = 0;
-  let corruptSample = '';
-  for (const line of raw.split('\n')) {
-    if (!line.trim()) continue;
-    try {
-      const m = JSON.parse(line);
-      if (m && typeof m === 'object' && ['system', 'user', 'assistant', 'tool'].includes(m.role)) {
-        messages.push(m);
-      }
-    } catch {
-      corrupt += 1;
-      if (!corruptSample) corruptSample = line.slice(0, 80);
-    }
-  }
+  const { messages, corrupt, corruptSample } = parseSessionMessages(raw);
   if (corrupt > 0) warnCorruptSessionLines(String(file), corrupt, raw.length, corruptSample);
   let result = messages;
   // v0.7.1 性能：事件真源翻转后，一次 loadSession 之前要读事件日志**两次**（派生 + 修补）。
@@ -403,6 +454,58 @@ export function loadSession(file, cfg = null) {
   // 返回值与消息数组一字不动——事件侧车坏了/修不了，会话照样可读。
   // v0.7.0 B2-b：放在事件派生之后，派生读到的是修补前的日志（与 scripts/event-parity.mjs 同口径）。
   repairSessionEvents(file, cfg, parsed && parsed.ok ? parsed : null);
+  return { file, messages: result };
+}
+
+/**
+ * 异步读取会话（v0.13.2 M-14）：与 `loadSession` **逐项等价**（同一 `parseSessionMessages`
+ * 判据、同一事件源派生/对拍/静默回退、同一修补去重），但整条读取链路都走 `fs.promises`：
+ *   · 会话 `.jsonl` 用 `await fs.promises.readFile`（大历史不再同步占用事件循环）；
+ *   · 事件侧车用 `readEventsAsync` / `repairEventLogAsync`（尾窗/锁等待也异步）；
+ *   · 事件源缺失/读失败时静默回退消息数组（与同步版同口径，绝不因为异步路径改变用户看到的历史）。
+ *
+ * Web 请求路径（`/api/chat`、`/api/session`、`/api/session-finalize`）必须用这一版；
+ * CLI/REPL/worker 的同步链继续用 `loadSession`。
+ * @param {any} file
+ * @param {any} [cfg]
+ * @returns {Promise<{file:any, messages:any[]}>}
+ */
+export async function loadSessionAsync(file, cfg = null) {
+  const raw = await fs.promises.readFile(file, 'utf8');
+  const { messages, corrupt, corruptSample } = parseSessionMessages(raw);
+  if (corrupt > 0) warnCorruptSessionLines(String(file), corrupt, raw.length, corruptSample);
+  let result = messages;
+  const wantEvents = normalizeEventSource(cfg?.eventSource) === EVENT_SOURCE_EVENTS;
+  const eventFile = eventFileFor(file);
+  let parsed = null;
+  if (wantEvents && eventFile) {
+    try {
+      await fs.promises.access(eventFile);
+      parsed = await readEventsAsync(eventFile);
+    } catch {
+      parsed = null; // 无侧车（旧会话正常形态）/ 不可访问 → 静默回退消息数组
+    }
+  }
+  const events = parsed && parsed.ok ? parsed.events : null;
+  if (wantEvents) {
+    // 只有本次异步解析成功才派生：绝不在异步路径里回落到 messagesFromEvents 的同步 readEvents。
+    const derived = events ? messagesFromEvents(file, events) : null;
+    if (derived) {
+      const d = diffMessages(messages, derived);
+      if (d.ok) result = derived;
+      else {
+        const at = d.index >= 0 ? `第 ${d.index + 1} 条` : '未知';
+        try {
+          console.warn(
+            `[MingDao] ⚠ 会话事件源对拍不一致（${file}）：${d.reason}；差异位置：${at}——已回退到消息数组` +
+              `（消息数组始终是兜底真源；可设 MINGDAO_EVENT_SOURCE=messages 强制回退）。`
+          );
+        } catch {}
+      }
+    }
+  }
+  // 与同步版同序：派生之后再修补（派生读到的是修补前的日志，与 event-parity 同口径）。
+  await repairSessionEventsAsync(file, cfg, parsed && parsed.ok ? parsed : null);
   return { file, messages: result };
 }
 

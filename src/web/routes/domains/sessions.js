@@ -3,10 +3,13 @@
 // v0.7.0 §1.1 切片 B1：`GET /api/events?file=&after=` 按 seq 游标只读事件日志（SSE 续订 / 跳号整窗重取）。
 import fs from 'node:fs';
 import path from 'node:path';
-import { eventFileFor, readAfter, readLastEventSeq } from '../../../session-events.js';
+// readAfter 仍保留导入：batch87 ② 的变异锚点会把路由回退成 readAfter(...)（同步全量），
+// 该变异必须仍可运行并被 session-read-path ⑰ 的读取计数抓到（v0.13.2 M-14）。
+import { eventFileFor, readAfter, readAfterAsync, readLastEventSeq } from '../../../session-events.js';
 import {
   listSessions,
   loadSession,
+  loadSessionAsync,
   rewriteSession,
   searchSessionsAsync,
   relativeTime,
@@ -502,7 +505,8 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
     const file = url.searchParams.get('file');
     if (!file) return json(res, 400, { error: '缺少 file 参数' });
     try {
-      const loaded = loadSession(path.join(home, 'sessions', path.basename(file)), deps.cfg);
+      // v0.13.2（M-14）：/api/session 读路径走真正异步版（fs.promises 读会话 + 异步事件读/修补）。
+      const loaded = await loadSessionAsync(path.join(home, 'sessions', path.basename(file)), deps.cfg);
       // 载入会话时聚焦其工作空间（P3-4）：全局默认切到该会话的目录，前端下拉同步显示
       const wsDir = getSessionWorkspace(path.basename(file));
       const ws = workspaceForDir(wsDir);
@@ -510,19 +514,34 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
         state.workingDir = wsDir; // 审计 P2-5：仅在目录不同时才切换，减少全局状态抖动
         if (ws) await touchWorkspace(ws.name);
       }
+      // v0.13.2（M-14）：长会话可选分页/限制——`limit=N` 只回最后 N 条 user/assistant 消息
+      // （响应附 totalMessages/truncated）。**不传 limit = 旧全量行为，响应字段原样不变**。
+      const limitRaw = url.searchParams.get('limit');
+      let limit = 0;
+      if (limitRaw !== null) {
+        if (!/^\d+$/.test(limitRaw) || !Number.isSafeInteger(Number(limitRaw)) || Number(limitRaw) < 1) {
+          return json(res, 400, { error: 'limit 必须是正整数（可省略 = 返回全部消息）' });
+        }
+        limit = Number(limitRaw);
+      }
+      const allMessages = loaded.messages
+        .filter((m) => m.role === 'user' || m.role === 'assistant')
+        .map((m) => ({ role: m.role, content: m.content ?? '', ts: typeof m.ts === 'string' && m.ts ? m.ts : null }));
+      const truncated = limit > 0 && allMessages.length > limit;
       json(res, 200, {
         ok: true,
         // v0.6.22（§3.84）：只增 ts。旧会话消息没有 ts → **null**（前端据此不显示时间），
         // 绝不在这里用文件 mtime 冒充消息时间，也绝不因缺字段报错。
-        messages: loaded.messages
-          .filter((m) => m.role === 'user' || m.role === 'assistant')
-          .map((m) => ({ role: m.role, content: m.content ?? '', ts: typeof m.ts === 'string' && m.ts ? m.ts : null })),
+        messages: truncated ? allMessages.slice(-limit) : allMessages,
+        ...(limitRaw !== null ? { totalMessages: allMessages.length, truncated } : {}),
         workspace: ws?.name || null,
         // v0.3.0 P0-2：未完成检查点（供前端提示续跑）
         taskState: loadTaskState(path.basename(file)),
         // v0.7.0 §1.1 切片 B1：**事件游标**（event seq）——该会话事件日志的最大 seq；无日志为 0。
         // 注意：这是「每个会话跨轮单调」的事件日志编号，**不是** SSE 帧的 streamSeq（每个 task 从 1 起），
         // 两者互不推导；前端不得拿它去校验帧号（见 server.js#createSseWriter 的双游标说明）。
+        // v0.13.2（M-14）：lastEventSeq 仍复用 readLastEventSeq 的 64KB 尾窗（不整份解析；
+        // session-read-path ⑰ 用 readFileSync 计数钉住「尾窗而非全量」）。
         lastEventSeq: readLastEventSeq(eventFileFor(path.join(home, 'sessions', path.basename(file)))).lastSeq,
       });
     } catch {
@@ -560,7 +579,8 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
     }
     const full = path.join(home, 'sessions', file);
     if (!fs.existsSync(full)) return json(res, 404, { error: '会话不存在' });
-    const read = readAfter(eventFileFor(full), after);
+    // v0.13.2（M-14）：/api/events 游标读取走异步版（尾窗探测与整份解析都不再同步读）。
+    const read = await readAfterAsync(eventFileFor(full), after);
     if (!read.ok) return json(res, 500, { error: `读取事件日志失败：${read.error || '未知原因'}` });
     // `seqKind:'event'`：机器可读地声明 lastSeq/events[].seq 是**事件日志**编号（不是 streamSeq）。
     return json(res, 200, { ok: true, file, seqKind: 'event', lastSeq: read.lastSeq, events: read.events });
@@ -702,7 +722,7 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
       return json(res, 404, { error: `会话不存在：${file}` });
     }
     try {
-      const loaded = loadSession(path.join(home, 'sessions', file), deps.cfg);
+      const loaded = await loadSessionAsync(path.join(home, 'sessions', file), deps.cfg);
       if (loaded.messages.length) {
         const wsDir = getSessionWorkspace(file) || state.workingDir;
         const { finalizeSession } = await import('../../../memory.js');
