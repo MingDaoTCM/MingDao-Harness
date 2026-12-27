@@ -21,11 +21,13 @@ M.mutate({
 });
 
 // ② 旧会话报错：缺 ts 时直接 .trim() —— 旧会话载入变 404/500
+// v0.13.2 M-14：/api/session 的读取链从 loadSession 换成 loadSessionAsync，响应用的
+// `.map(...)` 少了一层缩进（10 空格 → 8 空格）；锚点同步，语义不变。
 M.mutate({
   name: '② 旧会话（无 ts）载入报错（ts 缺失时直接 .trim()）',
   file: 'src/web/routes/domains/sessions.js',
-  from: "          .map((m) => ({ role: m.role, content: m.content ?? '', ts: typeof m.ts === 'string' && m.ts ? m.ts : null })),",
-  to: "          .map((m) => ({ role: m.role, content: m.content ?? '', ts: m.ts.trim() })),",
+  from: "        .map((m) => ({ role: m.role, content: m.content ?? '', ts: typeof m.ts === 'string' && m.ts ? m.ts : null }));",
+  to: "        .map((m) => ({ role: m.role, content: m.content ?? '', ts: m.ts.trim() }));",
   expect: ['旧会话（无 ts）必须 200，不得报错'],
   run: SEC,
 });

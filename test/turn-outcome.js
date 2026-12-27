@@ -131,10 +131,13 @@ function lastRunEvents(/** @type {string} */ home) {
   // 且 io.renderTool 必须单独包 try（展示层失败不得中断审计/账本/tool 回填）。
   // 注意：不能用一个「后面才出现的函数名」当边界——`async function runTool(` 在 createAgent 内部，
   // 这样切会跨越半个 agent.js，任何 try/catch 都能让守卫通过（本守卫第一版就这么逃逸了）。
-  // runToolBatch 是模块级函数，边界取它后面紧跟的 createAgent JSDoc 起点。
+  // runToolBatch 是模块级函数。v0.13.2 起它与 createAgent 之间还夹着 createStepTracker /
+  // toolFinishFailureEntry / warnRenderToolFailure 等模块级 helper，按 `createAgent` 切会把
+  // warnRenderToolFailure 自己的 try/catch 也包含进来——即使逐项 try/catch 被删，这个结构守卫
+  // 仍会「通过」（v0.13.2 变异验证实测逃逸）。边界改取 runToolBatch 函数体收尾的行首 `}`。
   const batchStart = agentSrc.indexOf('async function runToolBatch(');
-  const createAt = agentSrc.indexOf('export function createAgent', batchStart);
-  const batchSrc = agentSrc.slice(batchStart, createAt > batchStart ? createAt : batchStart + 2000);
+  const batchEnd = agentSrc.indexOf('\n}\n', batchStart);
+  const batchSrc = agentSrc.slice(batchStart, batchEnd > batchStart ? batchEnd : batchStart + 2000);
   assert.ok(/try\s*\{/.test(batchSrc) && /catch\s*\(/.test(batchSrc), 'runToolBatch 必须逐项 try/catch（否则收尾抛错会让整批拒绝、兄弟结果全丢）');
   assert.ok(batchSrc.includes('onFinishError'), 'runToolBatch 的 catch 必须回调 onFinishError 回填失败 tool 消息（否则 tool_calls 无响应 → 下一轮 400）');
   const finishSrc = agentSrc.slice(agentSrc.indexOf('async function finishTool('), agentSrc.indexOf('function emitDeniedToolEvents('));

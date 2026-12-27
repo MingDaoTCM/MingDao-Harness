@@ -131,15 +131,19 @@ M.mutate({
 });
 
 // ⑨ 读取路径改写旧文件：打开一次旧会话就把历史文件永久回填（不可逆）
+// v0.13.2 M-14：Web 读取链（§157 的 /api/session 用例）改走 loadSessionAsync；原锚点在同步
+// loadSession 上，已观测不到 → 逃逸。行为守卫（读取不得改文件）对异步读路径同样适用，锚点随
+// Web 读取路径搬到 loadSessionAsync 的收尾（旧会话返回 null 的口径由 ⑧ / §157 钉住）。
 M.mutate({
   name: '⑨ 读取路径改写旧会话文件（回填 ts 落盘）',
   file: 'src/session.js',
   // v0.7.0 B2-b：loadSession 的返回值改成 `messages: result`（事件派生开关），锚点同步更新。
   // v0.7.1 性能：loadSession 一次解析复用，`repairSessionEvents` 加第三参（预解析产物），锚点再次同步。
+  // v0.13.2 M-14：Web 读路径异步化 → 锚点改到 loadSessionAsync 收尾（见上）。
   // 记住：**锚点失配要让批次红**（"变异点未找到"），不要写成"找不到就跳过"——那等于守卫消失。
-  from: ['  repairSessionEvents(file, cfg, parsed && parsed.ok ? parsed : null);', '  return { file, messages: result };', '}'].join('\n'),
+  from: ['  await repairSessionEventsAsync(file, cfg, parsed && parsed.ok ? parsed : null);', '  return { file, messages: result };', '}'].join('\n'),
   to: [
-    '  repairSessionEvents(file, cfg, parsed && parsed.ok ? parsed : null);',
+    '  await repairSessionEventsAsync(file, cfg, parsed && parsed.ok ? parsed : null);',
     '  if (result.some((m) => !m.ts)) {',
     "    fs.writeFileSync(file, result.map((m) => JSON.stringify({ ...m, ts: new Date().toISOString() })).join('\\n') + '\\n');",
     '  }',
@@ -154,8 +158,9 @@ M.mutate({
 M.mutate({
   name: '⑩ 非法 ts 读取崩溃（强转 ISO）',
   file: 'src/web/routes/domains/sessions.js',
-  from: "          .map((m) => ({ role: m.role, content: m.content ?? '', ts: typeof m.ts === 'string' && m.ts ? m.ts : null })),",
-  to: "          .map((m) => ({ role: m.role, content: m.content ?? '', ts: m.ts ? new Date(m.ts).toISOString() : null })),",
+  // v0.13.2 M-14：/api/session 走 loadSessionAsync 后 `.map(...)` 缩进为 8 空格（原 10 空格）。
+  from: "        .map((m) => ({ role: m.role, content: m.content ?? '', ts: typeof m.ts === 'string' && m.ts ? m.ts : null }));",
+  to: "        .map((m) => ({ role: m.role, content: m.content ?? '', ts: m.ts ? new Date(m.ts).toISOString() : null }));",
   expect: ['读取 badts-157.jsonl 必须 200'],
   run: SEC,
 });

@@ -50,9 +50,11 @@ M.mutate({
 });
 
 // ③ HTML 转义不再转义 `<`（XSS）
+// v0.13.2 U6：`escHtml` 的实现搬进 `markdown-core.js#escapeHtml`（preview.js 仍导出同名函数，
+// 但只是转调）；锚点随实现迁移到共享模块。
 M.mutate({
   name: '③ escHtml 不再转义 `<`（Markdown 预览里的原始标签直接进 DOM）',
-  file: 'src/web/preview.js',
+  file: 'src/web/markdown-core.js',
   from: "    .replace(/</g, '&lt;')\n    .replace(/>/g, '&gt;')",
   to: "    .replace(/>/g, '&gt;')",
   expect: ['正文里的 <img> 必须被转义', '代码块内容必须转义'],

@@ -111,33 +111,13 @@ M.mutate({
 });
 
 // ⑦ P2：云端 507 出口退回 markOutcome('done') → 账本把失败记成正常完成。
+// v0.13.2 M-13：出口返回值改成 `return settled({...})`（status 由 outcome 单源派生）；
+// 锚点随之改成 `markOutcome('error');` + `return settled({` + `text: null,` 的前缀，语义不变。
 M.mutate({
   name: '⑦ 云端 507 出口退回 markOutcome(\'done\')（账本与真实结局分裂）',
   file: AGENT,
-  from: [
-    "          markOutcome('error');",
-    '          return {',
-    '            text: null,',
-    "            reasoning: '',",
-    '            usage,',
-    '            steps,',
-    '            finish,',
-    '            truncated: false,',
-    '            aborted: false,',
-    '            upstreamTruncated,',
-  ].join('\n'),
-  to: [
-    "          markOutcome('done'); // 变异：507 失败记成 done",
-    '          return {',
-    '            text: null,',
-    "            reasoning: '',",
-    '            usage,',
-    '            steps,',
-    '            finish,',
-    '            truncated: false,',
-    '            aborted: false,',
-    '            upstreamTruncated,',
-  ].join('\n'),
+  from: ["          markOutcome('error');", '          return settled({', '            text: null,'].join('\n'),
+  to: ["          markOutcome('done'); // 变异：507 失败记成 done", '          return settled({', '            text: null,'].join('\n'),
   expect: ['507 出口真实结局是失败'],
   run: TURN_SUITE,
 });
