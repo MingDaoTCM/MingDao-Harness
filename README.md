@@ -21,7 +21,7 @@
 - 🖼 **多模态**：DeepSeek-V4-Flash-Vision-Exp 视觉模型内置，WebUI 直接上传图片；模型列表以官方 `/models` 线上名单为准，新模型发布自动出现
 - ♻ **长会话不丢上下文**：超预算自动压缩——早期段落由 executor 模型压成摘要注入（`/compact` 可手动），绝不静默失忆
 - 🔎 **历史会话秒搜**：增量索引全文检索（中文 bigram 分词，`mingdao sessions search` / WebUI 搜索框共用）；WebUI **会话级工作空间**——每个会话记住自己的项目目录，多任务并行互不串目录
-- 🌍 **真·跨平台**：Linux / macOS / Windows 全程实测，CI 矩阵常驻守护——Linux（Node 18/20/22）+ Windows（Node 20）+ macOS（Node 20）；覆盖率门禁只在 Linux/Node 20 腿执行（`--coverage` 需要 v8 覆盖率数据，其它腿跑普通测试）
+- 🌍 **真·跨平台**：Linux / macOS / Windows 全程实测，CI 矩阵常驻守护——Linux（Node 18/20/22/24）+ Windows（Node 20）+ macOS（Node 20）；覆盖率门禁只在 Linux/Node 20 腿执行（`--coverage` 需要 v8 覆盖率数据，其它腿跑普通测试）
 
 ## 快速开始（3 步）
 

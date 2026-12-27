@@ -8,6 +8,7 @@
 //
 // 运行：node test/verify-release.js
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -307,6 +308,21 @@ const greenChecks = () => [
   assert.equal(makeNpmLatestCheck({ version: '0.10.1', latest: '0.10.1' }).status, STATUS.OK);
   assert.equal(makeNpmLatestCheck({ version: '0.10.1', latest: '' }).status, STATUS.MISMATCH, '没有 latest 也是 mismatch');
   ok('⑨ feed 版本/.sig 可达 + npm latest 严格相等；404→mismatch、超时/5xx→unreachable 仍区分');
+}
+
+
+// —— ⑩ v0.13.2（审计 L-01）：Gitee token 走 Authorization 头，绝不进 URL query ——
+{
+  const top = M.makeGiteeReleaseRequest('v0.13.2', 'gitee-secret-token-xyz');
+  assert.ok(!top.url.includes('gitee-secret-token-xyz'), 'Gitee token 绝不能拼进 URL（访问日志/代理日志会记录）');
+  assert.ok(!/[?&]access_token=/.test(top.url), 'Gitee Release URL 不得带 access_token query');
+  assert.equal(top.headers.Authorization, 'token gitee-secret-token-xyz', 'Gitee token 必须放 Authorization: token 头（publish 脚本已实测）');
+  assert.ok(top.url.endsWith('/releases/tags/v0.13.2'), 'Gitee Release URL 形态保持');
+  assert.deepEqual(M.makeGiteeReleaseRequest('v0.13.2', '').headers, {}, '无 token 时不带 Authorization 头（匿名 401 仍可判 unreachable/mismatch）');
+  // 源码级绊线：verify-release 里不能再出现 access_token query 的拼接（helper 泄漏也算）
+  const vsrc = fs.readFileSync(path.join(root, 'scripts', 'verify-release.mjs'), 'utf8');
+  assert.ok(!/[?&]access_token=/.test(vsrc), 'verify-release.mjs 不得再把 access_token 拼进 URL query');
+  ok('⑩ Gitee token 走 Authorization 头（不进 URL query）；无 token 匿名；源码绊线');
 }
 
 console.log(`\n发布校验三态测试全部通过：${passed} 项 ✓`);

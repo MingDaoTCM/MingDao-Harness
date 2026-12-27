@@ -366,6 +366,38 @@ export function evaluateRatchet(current, baseline) {
   return out;
 }
 
+/**
+ * 采集环境对比（v0.13.2 / M-17-c）：基线记录 `node` / `platform`，但 CI 覆盖率腿是 Linux/Node 20，
+ * 基线可能生成自 macOS/Node 24。报告里必须**显式**说明这一差异（只提示，不参与棘轮判定）：
+ * 跨平台 / 跨 V8 大版本的块覆盖区间一致性未验证，码行数轻微漂移可能是环境而非代码回退。
+ *
+ * @param {{node?: string, platform?: string}|null} baseline
+ * @param {{node?: string, platform?: string}} [env]
+ */
+export function describeCoverageEnv(baseline, env = {}) {
+  const node = env.node || process.version;
+  const platform = env.platform || `${process.platform} ${process.arch}`;
+  if (!baseline) {
+    return { node, platform, baselineNode: '', baselinePlatform: '', same: false, mismatch: true, detail: '没有基线，无法比较环境' };
+  }
+  const baselineNode = typeof baseline.node === 'string' ? baseline.node : '';
+  const baselinePlatform = typeof baseline.platform === 'string' ? baseline.platform : '';
+  const parts = [];
+  if (!baselineNode) parts.push('基线未记录 node');
+  else if (baselineNode !== node) parts.push(`node ${baselineNode} → ${node}`);
+  if (!baselinePlatform) parts.push('基线未记录 platform');
+  else if (baselinePlatform !== platform) parts.push(`platform ${baselinePlatform} → ${platform}`);
+  return {
+    node,
+    platform,
+    baselineNode,
+    baselinePlatform,
+    same: parts.length === 0,
+    mismatch: parts.length > 0,
+    detail: parts.join('；'),
+  };
+}
+
 /** 生成基线对象（供 --update-baseline 与测试使用）。 */
 export function buildBaseline(totals, { generatedAt = new Date().toISOString(), nodeVersion = process.version, srcFiles = 0, platform = `${process.platform} ${process.arch}`, note = '' } = {}) {
   /** @type {Record<string, any>} */
@@ -595,9 +627,19 @@ export function runReport(argv = process.argv.slice(2), io = {}) {
   const ratchet = evaluateRatchet(totals, baseline);
   log(
     baseline
-      ? `三口径（ratchet 基线 scripts/coverage-baseline.json，生成于 ${baseline.generatedAt || '未知'}，node ${baseline.node || '未知'}）：`
+      ? `三口径（ratchet 基线 scripts/coverage-baseline.json，生成于 ${baseline.generatedAt || '未知'}，node ${baseline.node || '未知'} / ${baseline.platform || '未知 platform'}）：`
       : '三口径（未找到 scripts/coverage-baseline.json：本次不做棘轮比较，建议先跑 --update-baseline 建立基线）：'
   );
+  // v0.13.2（M-17-c）：把「基线环境 vs 本次采集环境」显式打出来。只提示、不改棘轮判定。
+  const envInfo = describeCoverageEnv(baseline);
+  log(`采集环境：${envInfo.platform} / ${envInfo.node}${envInfo.mismatch ? '（与基线不同：' + envInfo.detail + '）' : '（与基线一致）'}`);
+  if (envInfo.mismatch) {
+    log(
+      '⚠ 环境差异提示：基线与本次采集不在同一平台/Node 版本，V8 块覆盖区间跨平台、跨大版本的一致性未验证；' +
+        'code-lines 的轻微漂移可能来自环境而非代码回退。棘轮与阈值仍按基线执行（不因此放宽）；' +
+        '若确认是环境差异导致点红，按 docs/DEVELOPER.md §7.4 在同一次提交按该环境实测值重建基线并写明原因。'
+    );
+  }
   for (const r of ratchet) {
     const m = totals[r.metric];
     const head = `  · ${r.metric.padEnd(10)} ${String(m.pct).padStart(5)}%（${m.covered}/${m.total}${r.metric === 'functions' ? ' 个' : ' 行'}）`;

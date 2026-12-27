@@ -1,4 +1,4 @@
-# Linux(Node 18/20/22) + Windows(Node 20) + macOS(Node 20)
+# Linux(Node 18/20/22/24) + Windows(Node 20) + macOS(Node 20)
 # Windows 平台缺陷（评估 D1–D5）此前因 CI 只有 Linux 而结构性无法发现，现永久守住。
 name: CI
 
@@ -33,7 +33,12 @@ jobs:
       matrix:
         include:
           # v0.12.3：`shard` 决定这条腿跑哪一片变异（4 片覆盖全量）。
-          # 5 条腿 / 4 片 → macOS 与 ubuntu-18 共用 shard 0（多跑一次，但 mac 腿其余步骤本来就短）。
+          # v0.13.2（报告1 M-01）：ubuntu 腿新增 Node 24（当前 LTS 线）。6 条腿 / 4 片：
+          #   shard 0 = ubuntu-18 + macOS；shard 1 = ubuntu-20 + ubuntu-24；shard 2 = ubuntu-22；
+          #   shard 3 = windows-20。
+          # 4 个 shard 值在矩阵里**都至少出现一次** → 无分片漏跑；shard 0/1 各在两条腿上重复跑
+          # （同一分片多跑一遍，只增加覆盖、不减少覆盖）。分片清单只按 batch 文件体积 LPT 分桶，
+          # 与 OS/Node 版本无关，所以各腿对同一 shard 拿到的是同一批文件。
           - os: ubuntu-latest
             node: 18
             shard: 0
@@ -43,6 +48,10 @@ jobs:
           - os: ubuntu-latest
             node: 22
             shard: 2
+          # M-01：Node 24 与 ubuntu-20 共用 shard 1（矩阵仍是 4 个 shard 全覆盖）。
+          - os: ubuntu-latest
+            node: 24
+            shard: 1
           - os: windows-latest
             node: 20
             shard: 3

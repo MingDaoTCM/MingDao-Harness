@@ -555,6 +555,21 @@ export async function fetchJson(url, { headers = {}, timeoutMs = DEFAULT_TIMEOUT
 }
 
 /**
+ * Gitee Release 查询请求（v0.13.2，审计 L-01）：token 只放 `Authorization: token …` 头，
+ * **绝不**拼进 URL query——query 会进代理/服务端访问日志与错误上报（同仓 publish-mirror-releases.sh
+ * 早已实测 Gitee API v5 接受该头：真 token 200 / 假 token 401 / 匿名 401）。
+ * @param {string} tag
+ * @param {string} giteeToken
+ * @returns {{url: string, headers: Record<string, string>}}
+ */
+export function makeGiteeReleaseRequest(tag, giteeToken) {
+  return {
+    url: `https://gitee.com/api/v5/repos/${REPO.owner}/${REPO.name}/releases/tags/${encodeURIComponent(tag)}`,
+    headers: giteeToken ? { Authorization: `token ${giteeToken}` } : {},
+  };
+}
+
+/**
  * 取文本（feed 清单用）：与 fetchJson 同一套超时/错误归类，只是不解 JSON。
  * @returns {Promise<{ok: boolean, status: number, text?: string, error?: string}>}
  */
@@ -773,10 +788,10 @@ async function checkReleases({ version, timeoutMs, retryOpts }) {
     checks.push(makeReleaseAssetsCheck({ platform: 'GitHub', assets: ghAssetNames, version }));
   }
 
-  // Gitee（token 走 query）
-  const giteeQ = token.gitee ? `?access_token=${token.gitee}` : '';
+  // Gitee（token 走 Authorization 头；审计 L-01：不得拼进 URL query → 会进访问日志/代理日志）
+  const giteeReq = makeGiteeReleaseRequest(tag, token.gitee);
   const giteeTask = async () => {
-    const ge = await fetchJson(`https://gitee.com/api/v5/repos/${REPO.owner}/${REPO.name}/releases/tags/${tag}${giteeQ}`, { timeoutMs });
+    const ge = await fetchJson(giteeReq.url, { headers: giteeReq.headers, timeoutMs });
     // ⚠ Gitee 对「不存在的 Release」返回 HTTP 200 + **null 体**（实测），
     // 只看 r.ok 会把「没有发布」判成「已发布」——必须同时判 body 是否为对象。
     if (!ge.ok) {

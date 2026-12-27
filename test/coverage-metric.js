@@ -27,6 +27,7 @@ import {
   buildBaseline,
   computeFunctionCoverage,
   computeLineCoverage,
+  describeCoverageEnv,
   evaluateRatchet,
   loadBaseline,
   metricOf,
@@ -285,6 +286,32 @@ const at = (src, needle) => {
 
   assert.equal(loadBaseline(path.join(os.tmpdir(), 'definitely-missing-baseline.json')), null, '基线缺失时 loadBaseline 返回 null（不崩）');
   ok('棘轮：低于基线失败、相等/更高通过、基线含时间与 node 版本');
+}
+
+
+// ---------------------------------------------------------------------------
+// ⑨ v0.13.2（M-17-c）：基线环境 vs 本次采集环境必须显式对比（只提示，不参与棘轮）
+// ---------------------------------------------------------------------------
+{
+  const same = describeCoverageEnv({ node: 'v24.20.0', platform: 'darwin arm64' }, { node: 'v24.20.0', platform: 'darwin arm64' });
+  assert.equal(same.mismatch, false, '环境一致时不应报差异');
+  assert.equal(same.same, true);
+  const diff = describeCoverageEnv({ node: 'v24.20.0', platform: 'darwin arm64' }, { node: 'v20.19.5', platform: 'linux x64' });
+  assert.equal(diff.mismatch, true, '基线 darwin/24 vs 采集 linux/20 必须提示环境差异');
+  assert.ok(diff.detail.includes('darwin arm64') && diff.detail.includes('linux x64'), '差异文案必须同时给出基线与当前平台');
+  assert.ok(diff.detail.includes('v24.20.0') && diff.detail.includes('v20.19.5'), '差异文案必须同时给出基线与当前 Node');
+  const missing = describeCoverageEnv({}, { node: 'v20.0.0', platform: 'linux x64' });
+  assert.equal(missing.mismatch, true, '基线缺 node/platform 元数据也必须提示（不能假装一致）');
+  assert.ok(/未记录/.test(missing.detail), '缺元数据时应明确写「未记录」');
+  assert.equal(describeCoverageEnv(null).mismatch, true, '无基线时提示无法比较环境（不崩）');
+  // 环境提示不改变棘轮判定：同一组数字，带环境字段的基线仍按原阈值卡
+  const envBaseline = { node: 'v24.20.0', platform: 'darwin arm64', metrics: { 'code-lines': { pct: 63.9 } } };
+  assert.equal(
+    evaluateRatchet({ 'code-lines': metricOf(63, 100) }, envBaseline).find((r) => r.metric === 'code-lines').ok,
+    false,
+    '环境字段不得放宽棘轮（63.0 < 63.9 仍失败）'
+  );
+  ok('⑨ 覆盖率环境对比：一致/不一致/缺元数据；只提示不改棘轮');
 }
 
 console.log(`\n覆盖率口径：${passed} 项通过`);
