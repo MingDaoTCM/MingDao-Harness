@@ -11,6 +11,25 @@
 > tarball 与 tag 树的 sha256，已写入 RELEASE-CHECKLIST），并在下一个版本重新发布修正后的包。
 > 桌面版 / GitHub Release / feed / 镜像的 0.9.0 **没有**此问题。**已在 v0.9.1 修正 npm 包。**
 
+## v0.13.1（2026-12-27）— 桌面热修：UOS 20 安装器 as user（不套 pkexec）+ 开发构建更新守卫 + 视觉 flake 重试
+
+> patch。修 v0.13.0 真机反馈的两处失败（UOS 20 应用内 deb 更新 exit 1；macOS 本机 `--dir` 构建更新 ENOENT）。
+>
+> - **UOS 20 deb 更新 exit 1（v0.12.4 回归）**：v0.12.4 为 UOS 25 不可变系统加了「探到系统安装器就优先」→ 非不可变的 UOS 20 也走了
+>   `pkexec /usr/bin/deepin-deb-installer <deb>`；**pkexec 清 GUI 环境**（DISPLAY/XAUTHORITY/WAYLAND_DISPLAY/DBUS）→ 安装器起不来 → 退出码 1。
+>   用户真机确认：**官网下载 .deb 手动安装可正常更新**（= 安装器以普通用户身份运行可行）。
+>   修：`installPlan` —— 探到系统安装器 → **一律以当前用户身份直接运行**（`cmd=installer`, `args=[installer, deb]`，**不套 pkexec**，无论是否 immutable）；
+>   无安装器才回退 `pkexec <dpkg 绝对路径> -i`；不可变且无安装器 → `manual(immutable)`。`fallbackHint` 不带 pkexec；失败弹窗给 `<installer> <path>` + 双击提示。
+> - **macOS `--dir` 开发构建更新 ENOENT（app-update.yml）**：`electron-builder --dir` 产出的本地构建没有 `app-update.yml` → electron-updater 读它 ENOENT
+>   （正式 0.13.0 mac zip 有该文件，已核对；`/Applications` 的 0.12.6 也有 → 正式安装包自动更新不受影响）。
+>   修：新 `desktop/updater-config.js::updaterConfigPresent()`；`setupAutoUpdate` 缺 yml → 日志 + 跳过；`checkUpdatesFromMenu` 在 deb 分支之后、electron-updater 之前
+>   弹「此构建不支持自动更新」（版本/官网/日志），不再抛 raw ENOENT。deb 分支不受影响。
+> - **视觉门禁 flake 重试**：`scripts/ui-visual-check.mjs` 对**单个组合 UI 启动类失败**（`ui-shot` exit 5 / exit 1 / `UnknownVizError`）自动重试 1 次；
+>   断言失败、exit 2/3/4、超时不重试；`--no-retry` 可关；report 带 `retries`/`attempts`。测试 11→15。
+> - 测试：`test/desktop-update-guard.js` 9 项（新）；`test/deb-update.js` 24 项；`batch107` 按新规则重写（9 条）；新 `batch122-desktop-hotfix` 19 条（A 6 + B 13）。
+> - 门禁：run-all **100 套**（99 + desktop-update-guard）；变异 **1287 条**（1267 + batch107 +1 + batch122 19）。
+> - 未验证：UOS 20 真机（待用户）；`--dir` 守卫在正式安装包路径未重测；visual CI 重试待下次实跑。
+
 ## v0.13.0（2026-12-26）— 审计驱动的 UI/UX 收口 + Electron 45 升级 + 剩余 P1（可访问性 / 窄屏 / 应用模式可视化 / 成本 / 安全中危）
 
 > **minor**。v0.12.6 之后按 `docs/PLAN-v0.13.0.md` 执行（U1–U3、U5 已做；**U4 长会话/SSE 与 H-07 / M-08 留 v0.13.1**）。

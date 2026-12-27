@@ -161,6 +161,7 @@ const SUITES = [
   ['app-ui-tokens', 'node', ['test/app-ui-tokens.js']],
   // 桌面：H-01/M-04 精确 origin + IPC 发送方 + 可信 root
   ['desktop-origin-ipc', 'node', ['test/desktop-origin-ipc.js']],
+  ['desktop-update-guard', 'node', ['test/desktop-update-guard.js']],
   // 发布/依赖/变异判定：H-06 postversion、H-01 依赖审计门禁、M-11 判定、MDH-L-004 发布状态
   ['release-scripts', 'node', ['test/release-scripts.js']],
   ['dependency-audit', 'node', ['test/dependency-audit.js']],
