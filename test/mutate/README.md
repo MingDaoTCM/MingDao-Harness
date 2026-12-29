@@ -31,7 +31,7 @@ node test/mutate/run.mjs batch12    # 只跑某一批
 
 ## 变异总数
 
-变异总数：1452（由 `scripts/doc-lint.mjs` 守卫：文档里的数字必须等于各 `batch*.mjs` 里真实的 `name:` 条数，漂移即 CI 红）。
+变异总数：1594（由 `scripts/doc-lint.mjs` 守卫：文档里的数字必须等于各 `batch*.mjs` 里真实的 `name:` 条数，漂移即 CI 红）。
 
 > v2 M2（UI v2 主界面重排：工具行 / 消息节奏 / 流式增量 / 内联确认卡）：在既有
 > `batch45-visual` 上追加 §165 的 9 条——⑩ 工具行成功默认展开（折叠策略失效）/
@@ -100,6 +100,12 @@ adapter 识别、系统安装器优先、manual(immutable)、kind 标记、安�
 > `batch128-h07-m08-u6`（32 条）——H-07 生成中切会话 / M-08 应用模式附件 / U6 设置分组·Markdown 合并·四态矩阵 / appApi 设置面板开关 / markdown-core 白名单。
 > `batch129-web-async-io`（14 条）——M-14 事件批写 / 异步读 / 分页。
 > `batch130-residual-low`（21 条）——L-03 TTFT / MDH-L-007 LRU / MDH-L-005 计时 / M-07 同步事务回滚。
+> `batch131-appmode-lifecycle`（26 条）——H-01 停止 / M-01 截断 / M-02 重试空闲超时 / M-03 usage 合并 / M-04 用户消息落盘 / M-06 聚合上限 / L-02 L-03。
+> `batch132-security-core`（18 条）——H-02 跨模式投影 / H-03 沙箱凭证屏蔽 / M-10 CSP。
+> `batch133-desktop-menu`（27 条）——§6.1 帮助菜单 + 快捷键兜底 + M-09 托盘降级。
+> `batch134-enhance-ui`（26 条）——§6.2 增强提示词 + §6.3 Web 帮助入口/应用模式 chip。
+> `batch135-release-governance`（27 条）——论坛公告自动化 / RELEASE-POLICY / SHA256SUMS / 覆盖率元数据。
+> `batch136-perf-markdown`（18 条）——M-07 行内 code span / M-05 会话/事件读取尾读。
 
 > v0.11.2（UI v2 §13.1，编辑用户消息后重发 —— 服务端原子截断 + 可撤销恢复）：新增
 > `batch102-session-edit`（9 条）——① `file` 不校验路径字符（`../x.jsonl` 被 `path.basename`
@@ -304,7 +310,7 @@ node test/mutate/run.mjs --changed HEAD~1 --select-only   # 只看会跑哪些�
 | --- | --- | --- |
 | **提交前**（2 秒，只查结构） | `npm run preflight` | **0.03 秒** |
 | **日常迭代**（只跑受影响的批次） | `npm run mutate:changed` | 1–6 分钟（6–17/70 批） |
-| **发版前**（全量，必须） | `node test/mutate/run.mjs`（103 批 1452 条） | ~25 分钟 |
+| **发版前**（全量，必须） | `node test/mutate/run.mjs`（109 批 1594 条） | ~25 分钟 |
 | **发版前（推荐，并行）** | `npm run mutate:shard`（默认 4 片） | **约 8 分钟**（实测 73 批全中） |
 
 `shard.mjs` 的做法：按批次体积做 LPT 分桶 → 每片一个 **独立 `git worktree`**（HEAD）+ 独立

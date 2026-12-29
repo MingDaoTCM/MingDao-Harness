@@ -199,6 +199,15 @@ const SUITES = [
   ['ui-visual-check', 'node', ['test/ui-visual-check.js']],
   ['security-medium', 'node', ['test/security-medium.js']],
   ['readonly-subagent-fetch', 'node', ['test/readonly-subagent-fetch.js']],
+  // —— v0.14.0（minor：v0.13.2 审计修复 + UI 优化 + 增强提示词）——
+  ['cross-mode-projection', 'node', ['test/cross-mode-projection.js']],
+  ['sandbox-secrets', 'node', ['test/sandbox-secrets.js']],
+  ['web-security-headers', 'node', ['test/web-security-headers.js']],
+  ['desktop-menu-help', 'node', ['test/desktop-menu-help.js']],
+  ['forum-announce', 'node', ['test/forum-announce.js']],
+  ['release-governance', 'node', ['test/release-governance.js']],
+  ['markdown-inline-code', 'node', ['test/markdown-inline-code.js']],
+  ['session-read-perf', 'node', ['test/session-read-perf.js']],
   // Windows 上 npm 需以 npm.cmd 调用（workbuddy 报告：spawn('npm') 无 shell 在 Windows 必 ENOENT）
   ['bench', process.platform === 'win32' ? 'npm.cmd' : 'npm', ['run', 'bench']],
 ];
