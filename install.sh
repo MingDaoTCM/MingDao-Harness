@@ -113,7 +113,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-}")" && pwd)"
 #       独立运行（curl 下载到 /tmp 的 install.sh）时没有 package.json，只能靠这个常量定 tag。
 #   · 未做边界：tag 名不是内容摘要——同名 tag 被强推或镜像返回不同内容时无法发现；
 #       还没有「官方 sha256 / 签名清单」可校验源码包（见 docs/INSTALL-SUPPLY-CHAIN.md 的边界）。
-MINGDAO_DEFAULT_VERSION="v0.13.2"
+MINGDAO_DEFAULT_VERSION="v0.14.0"
 if [ -z "${MINGDAO_VERSION:-}" ]; then
   _pkg_ver="$(sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$SCRIPT_DIR/package.json" 2>/dev/null | head -n 1 || true)"
   if [ -n "$_pkg_ver" ]; then
