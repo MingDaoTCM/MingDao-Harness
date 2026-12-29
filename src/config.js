@@ -11,6 +11,9 @@ import { setEventLogEnabled } from './session-events.js';
 import {
   APP_DEFAULT_MODEL,
   APP_API_DEFAULT_BASE_URL,
+  APP_DEFAULT_MAX_TOKENS,
+  APP_DEFAULT_TIMEOUT_MS,
+  APP_DEFAULT_IDLE_TIMEOUT_MS,
   APP_FILE_DEFAULT_EXPIRES_SECONDS,
   APP_FILE_MIN_EXPIRES_SECONDS,
   APP_FILE_MAX_EXPIRES_SECONDS,
@@ -328,6 +331,11 @@ export const DEFAULT_APP_API = Object.freeze({
   cleanupFiles: true,
   // v0.12.6（审计 H-05）：上传文件默认 1 小时过期（官方 3600–2592000 秒）；非法值回落 3600。
   fileExpiresSeconds: APP_FILE_DEFAULT_EXPIRES_SECONDS,
+  // v0.14.0（审计 M-01）：应用请求默认下发 max_tokens（保守 8192）；非法值回落默认。
+  maxTokens: APP_DEFAULT_MAX_TOKENS,
+  // v0.14.0（审计 M-02）：应用请求总超时 / 流空闲超时（毫秒）；非法值回落默认。
+  timeoutMs: APP_DEFAULT_TIMEOUT_MS,
+  idleTimeoutMs: APP_DEFAULT_IDLE_TIMEOUT_MS,
 });
 
 /** safetyLevel 白名单：其余值一律回落 high。 */
@@ -336,7 +344,7 @@ const APP_SAFETY_LEVELS = new Set(['high', 'low', 'off']);
 /**
  * 归一化 `appApi` 配置：任何非法值都回落到安全默认，绝不抛错（配置坏了只降级）。
  * @param {any} raw
- * @returns {{enabled: boolean, model: string, search: boolean, readUrl: boolean, thinking: boolean, safetyLevel: 'high'|'low'|'off', title: boolean, baseUrl: string, cleanupFiles: boolean, fileExpiresSeconds: number}}
+ * @returns {{enabled: boolean, model: string, search: boolean, readUrl: boolean, thinking: boolean, safetyLevel: 'high'|'low'|'off', title: boolean, baseUrl: string, cleanupFiles: boolean, fileExpiresSeconds: number, maxTokens: number, timeoutMs: number, idleTimeoutMs: number}}
  */
 export function normalizeAppApi(raw) {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
@@ -348,6 +356,17 @@ export function normalizeAppApi(raw) {
     Number.isFinite(expires) && expires >= APP_FILE_MIN_EXPIRES_SECONDS && expires <= APP_FILE_MAX_EXPIRES_SECONDS
       ? Math.round(expires)
       : APP_FILE_DEFAULT_EXPIRES_SECONDS;
+  // v0.14.0（M-01）：maxTokens 只接受正整数（上限 131072，避免异常配置顶爆服务端/账单）；
+  // 缺省/0/负值/非数字一律回落 8192。
+  const maxTokensRaw = Number(src.maxTokens);
+  const maxTokens =
+    Number.isFinite(maxTokensRaw) && maxTokensRaw > 0 ? Math.min(131072, Math.floor(maxTokensRaw)) : APP_DEFAULT_MAX_TOKENS;
+  // v0.14.0（M-02）：总超时（默认 10 分钟）与流空闲超时（默认 60 秒）；只接受正整数毫秒，
+  // 非法值回落默认——0/负值绝不能变成「立刻超时」。
+  const timeoutRaw = Number(src.timeoutMs);
+  const timeoutMs = Number.isFinite(timeoutRaw) && timeoutRaw > 0 ? Math.floor(timeoutRaw) : APP_DEFAULT_TIMEOUT_MS;
+  const idleRaw = Number(src.idleTimeoutMs);
+  const idleTimeoutMs = Number.isFinite(idleRaw) && idleRaw > 0 ? Math.floor(idleRaw) : APP_DEFAULT_IDLE_TIMEOUT_MS;
   return {
     enabled: src.enabled === true,
     model,
@@ -361,6 +380,9 @@ export function normalizeAppApi(raw) {
     // 默认 true 的开关：键缺省才取 true，显式给出时只认字面量 true（"false" 字符串不会被当成关）。
     cleanupFiles: src.cleanupFiles === undefined || src.cleanupFiles === null ? true : src.cleanupFiles === true,
     fileExpiresSeconds,
+    maxTokens,
+    timeoutMs,
+    idleTimeoutMs,
   };
 }
 

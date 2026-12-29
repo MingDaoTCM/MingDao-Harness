@@ -240,8 +240,13 @@ const web = {};
   eq([refusal.entry.prompt, refusal.entry.completion, refusal.entry.usageUnknown], [30, 5, undefined], '拒答：usage 30/5 正常入账（无 usageUnknown）');
   eq(typeof refusal.entry.cost, 'number', '拒答：完整 usage cost=数字');
   assert.equal(refusal.run.sent.some((f) => f.type === 'appRefusal'), true, '拒答发 appRefusal 撤回帧');
-  assert.equal(fs.existsSync(path.join(home, 'sessions', 'web-refusal.jsonl')), false, '拒答不落盘正文（既有撤回语义不变）');
-  ok('⑧ Web 拒答：appRefusal 撤回 + 不落盘，但 usage 仍入账（30/5，有价）');
+  // v0.14.0（审计 M-04）：拒答仍撤回正文、不写 assistant，但**用户消息在发请求前已落盘**——
+  // 刷新会话后问题仍在、可编辑重发；被撤下的拒答正文绝不能出现在会话里。
+  const refusalLoaded = S.loadSession(path.join(home, 'sessions', 'web-refusal.jsonl')).messages;
+  eq(refusalLoaded.map((m) => m.role), ['user'], '拒答只落盘 user 消息（不写 assistant 正文）');
+  eq(refusalLoaded[0].content, '用量问题', '拒答后 user 消息内容保持本轮问题原文');
+  assert.equal(JSON.stringify(refusalLoaded).includes('拒答'), false, '拒答正文不得落盘');
+  ok('⑧ Web 拒答：appRefusal 撤回 + 只保留 user 消息、不写 assistant，usage 仍入账（30/5，有价）');
 
   // 流内失败：半截回答失败，但 usage 仍入账（旧实现也会记，但依赖 appUsageToCost 非 null）
   const fail = await webLedger(framesOf('streamfail'), 'web-streamfail');

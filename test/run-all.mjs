@@ -145,6 +145,10 @@ const SUITES = [
   // v0.11.1（审计 C-1/H-4/M-9）：应用模式**往返**——真实 SSE → 落盘 → 回放含 signature；
   // latest_reminder 消息接线；模型回落可见（假 fetch + 临时 home，零网络）
   ['app-mode-roundtrip', 'node', ['test/app-mode-roundtrip.js']],
+  // v0.14.0（审计 H-01）：Web 应用模式停止生成集成回归（真实 HTTP + 慢 SSE + /api/abort）
+  ['app-mode-abort', 'node', ['test/app-mode-abort.js']],
+  // v0.14.0（审计 M-01/M-02/M-03/M-04/M-06/L-02/L-03）：应用模式生命周期与协议边界
+  ['app-mode-lifecycle', 'node', ['test/app-mode-lifecycle.js']],
   // —— v0.12.6 审计修复批次（三份 v0.12.5 审计）——
   // 持久化/锁/同步：S-01 会话删除围栏、M-02 分享写锁、M-06 锁 ENOENT 重试、MDH-M-008 非回环明文拒启
   ['session-delete-fence', 'node', ['test/session-delete-fence.js']],

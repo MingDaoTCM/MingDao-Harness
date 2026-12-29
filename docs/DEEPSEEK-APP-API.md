@@ -79,6 +79,10 @@
     （含 `server_tool_use` 的次数统计：`web_search_requests` / `tool_search` /
     `web_fetch_requests` / `tool_fetch` / `tool_image_search`；仅任一项 > 0 时出现）。
 11. **`max_tokens` 停止原因**：搜索/读链接后上下文耗尽也会是 `max_tokens`，别一概当成「输出太长」。
+    v0.14.0（审计 M-01）：MDH 现在默认下发 `max_tokens`（`appApi.maxTokens`，默认保守 8192），
+    `streamAppChat` 返回 `truncatedByLength`；Web `done` 帧带 `{status:'capped', truncated:true,
+    note:'达到输出上限，回答可能不完整'}`（前端既有 `ev.truncated`/`ev.note` 渲染），CLI 人读模式
+    打印 `⚠ 达到输出上限（max_tokens），回答可能不完整。`，`--json` 追加 `truncated:true`。
 12. **带 web 工具的回复不能续写**（continue → 400），要重发上一轮请求。
 13. **上传文件的生命周期（v0.12.6，审计 H-05）**：官方 Files API 在**不传 `expires_after` 时文件永久保存**。
     MDH 上传默认带 `expires_after[anchor]=created_at` + `expires_after[seconds]=3600`（1 小时；
@@ -90,6 +94,15 @@
     `appApi.cleanupFiles=false` 可关闭 DELETE 调用（上传仍默认 1 小时过期，不会变成永久）。
     **假设边界**：以上字段名按官方 Files API 文档（`expires_after[anchor]`/`expires_after[seconds]`）；
     若旧服务端/第三方网关忽略该字段，文件会按官方默认永久保存——本地假 fetch 只能验证我们发送了字段。
+14. **重试与超时（v0.14.0，审计 M-02）**：`streamAppChat` 仅在**尚未收到任何 SSE 数据前**对网络错误与
+    HTTP 429/502/503/504 做最多 2 次指数退避重试（1s/2s，尊重 `Retry-After` 秒数或 HTTP 日期，上限 60s）；
+    流内 `error` 帧不重试（避免重复内容/重复计费）。流空闲超时 `idleTimeoutMs`（默认 60s，每次收到数据重置）
+    与总超时 `timeoutMs`（默认 600s）都会 abort 并返回可读错误（`应用接口流空闲超时（N 秒未收到数据）` /
+    `应用接口请求超时`）；Web 空闲时先发 `banner` 提示再中止。CLI/Web 都传 `appApi.timeoutMs` /
+    `appApi.idleTimeoutMs`。
+15. **流式聚合上限（v0.14.0，审计 M-06）**：`MAX_AGG_TEXT_BYTES=8 MiB`（正文/思考 delta + 引用 + 原始块）、
+    `MAX_SSE_LINE_BYTES=1 MiB`（单行无换行即中止）、`MAX_BLOCKS=500`（原始内容块数量）。超限返回
+    `outcome:'failed'` + 可读错误，并**保留已产出的可读前文**（`out.text`/`rawBlocks` 不丢已收部分）。
 
 响应块到 UI 的映射（详见 [官方 Build a Chatbot](https://api-docs.deepseek.com/guides/build_a_chatbot)）：
 
@@ -121,7 +134,8 @@
   `withLatestReminder(buildAppMessages(...), appLatestReminder())` 注入；
 - `withLatestReminder` **幂等**：同一文本已在位时不重复插入，文本变化只替换那一条；
 - 地点是可选字段：本机没有可靠来源，只从环境变量 `MINGDAO_APP_LOCATION` 读取（可留空），
-  绝不按 IP/时区猜城市；日期取**本地**时区；
+  绝不按 IP/时区猜城市；日期取**本地**时区；**地点不能含逗号**（五段逗号结构会被破坏，含逗号时
+  整段丢弃并在进程内告警一次，v0.14.0 L-03）；
 - 历史里旧轮次的 reminder 可以不补回（官方允许，只降低前缀缓存命中）。
 
 ## 5. MDH 里怎么用
@@ -142,7 +156,12 @@ mingdao app "问题" --file report.pdf  # 文件输入（自动上传 + 引用 f
     fail-closed（可读错误、零请求）——防止 DeepSeek Key 被发往其他服务商 baseUrl。
   - `cleanupFiles`（默认 `true`）：对话结束后是否删除本次上传的 Files。
   - `fileExpiresSeconds`（默认 `3600`）：上传文件过期秒数（3600–2592000；0/负值/非法值回落 3600）。
+  - `maxTokens`（默认 `8192`，上限 131072）：应用请求下发的 `max_tokens`（v0.14.0 M-01；非法/0/负值回落 8192）。
+  - `timeoutMs`（默认 `600000`）：应用请求总超时毫秒（v0.14.0 M-02；非法/0/负值回落默认）。
+  - `idleTimeoutMs`（默认 `60000`）：流空闲超时毫秒（v0.14.0 M-02；每次收到数据重置；非法/0/负值回落默认）。
   - 既有字段：`enabled`（默认 false）、`model`、`search`、`readUrl`、`thinking`、`safetyLevel`、`title`。
+  - `baseUrl` 是 API **根**，不得带 query（`?…`）或 hash（`#…`）——`checkAppEndpointUrl` 直接拒绝并
+    fail-closed（v0.14.0 L-03）。
 - **分工**：需要工具/改文件/多步操作的走 **Agent 工具循环**；纯问答、搜索、读链接、文件问答走
   **app 模式**。原因是 §3.1 的互斥——两者不可能塞进同一个请求。
 
@@ -231,6 +250,19 @@ webFetchPer1k, filePagePer1k, asrPerSecond, ttsPer1kBilledChar }`。
 - 已知边界：`--json` 的完整 `text` 由 `streamAppChat` 聚合（无 delta 缓冲）；文件页数 API 不返回
   → 富解析文件 `filePages:null` → `complete:false`（显示「未完整计价」）；价格未核实。
 
+### 6.3 应用模式回合生命周期（v0.14.0，审计 H-01/M-01/M-02/M-03/M-04/M-06）
+
+- **停止生成（H-01）**：Web 应用模式在创建 `appAbort` 后立即注册 `entry.abortHandler`，`/api/abort`
+  能真正中止上游（返回 `stopped:1`）；中止按取消收尾：`entry.status='aborted'`、发
+  `done{ok:false, aborted:true, status:'aborted', note:'已停止本轮生成。'}`、**不发 error 帧、不写
+  assistant**；已入账 usage 仍保留。`res.on('close')` 断连兜底保留。
+- **已停止/失败不丢问题（M-04）**：`runAppModeChat` 在调用 `streamAppChat` **之前**用
+  `withSessionLock` 把 user 消息落盘；成功只追加 assistant；失败/拒答/停止保留 user、不写被撤正文
+  （与 Agent 路径一致，刷新后可编辑重发）。
+- **流内 error 用量（M-03）**：`error` 帧的 usage 与 `message_start` 的 input/cache 浅合并
+  （不再整对象覆盖），已计费调用不再被记成「用量未知」。
+- **重试/超时/聚合上限**：见 §3.14、§3.15；ASR 失败**不写成本记录**（与 TTS 一致，v0.14.0 L-02）。
+
 ## 7. 合规
 
 - **对外提供服务必须开 `safety_check: {level:'high'}`**。它只提供基础风控，不替代你的主体责任：
@@ -256,11 +288,14 @@ webFetchPer1k, filePagePer1k, asrPerSecond, ttsPer1kBilledChar }`。
   `node test/cli-app-buffer.js`（MDH-M-004：有界缓冲 / 阶段 / SIGINT 取消 / 拒答不泄漏，14 项）；
   变异 `node test/mutate/batch115-cost-cli.mjs`（28 条）。改 `pricing.js` / `app-protocol.js` /
   `commands/app.js` / `web/app-mode-run.js` / `cachestats.js` 的成本/缓冲锚点时同步更新该批次。
+- v0.14.0 新增：`node test/app-mode-abort.js`（H-01：真实 HTTP + 慢 SSE + `/api/abort` 集成：stopped:1 /
+  上游中止 / 1s 收尾 / 任务表 / 下一轮可发）、`node test/app-mode-lifecycle.js`（M-01/M-02/M-03/M-04/M-06/
+  L-02/L-03 生命周期与协议边界）；变异 `node test/mutate/batch131-appmode-lifecycle.mjs`。
 - 已知未覆盖：ASR 的 `Bearer` 头没有独立断言（改坏不会被现有测试抓到），见 `batch90` 注释。
 - 多轮回放（v0.11.1 已修）：`applyAppEvent` 额外产出 `out.rawBlocks`——`content_block_start` 的
   **原始协议块深拷贝**（`server_tool_use` / `web_*_tool_result` / `thinking` / `text`，含
   `id`/`tool_use_id`/`kind`/`signature`/未知字段），`content_block_delta` 按 `index` 回填
   `text`/`thinking`/`signature`；Web 成功回合落盘 `content: rawBlocks`（无原始块才退回纯文本）。
   `out.blocks/searches/fetches` 仍是 UI 口径（`tool_use`/`fetch_result`），**不要**拿它们回传。
-- 已知边界：WebUI 重新打开历史会话时前端按纯文本渲染 `content`；应用模式落盘的是协议块数组，
-  会话回显需要前端补数组→文本的投影（不在 v0.11.1 范围，见 `test/app-mode.js` ④-3 的落盘断言）。
+- 历史会话展示（v0.12.6 起）：应用模式落盘的是协议块数组，WebUI 重新打开历史会话时由
+  `src/web/app-projection.js` 投影为展示/索引文本，**原始块仍原样保留在磁盘**（多轮回传真源）。

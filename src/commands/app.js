@@ -73,10 +73,12 @@ const HELP = `用法：
   --tts      只合成（≤10000 计费字符：汉字 2、其它 1；请求体 ≤64 KiB；超限本地失败）
 
 安全拒答：上游返回拒答（stop_reason=refusal）时，已流出的正文会被撤回——终端只打印固定拒答
-文案、退出码非零、会话不落盘；--json 输出 outcome:"refused" 且不含被撤回的正文。
+文案、退出码非零、被撤下的正文不落盘；--json 输出 outcome:"refused" 且不含被撤回的正文。
 
-配置（可选）：config.json 的 appApi 提供默认值（model/search/readUrl/thinking/safetyLevel/title），
-未配置时命令默认 search=false、readUrl=true、thinking=false、safetyLevel=high。
+配置（可选）：config.json 的 appApi 提供默认值（model/search/readUrl/thinking/safetyLevel/title/
+maxTokens/timeoutMs/idleTimeoutMs），未配置时命令默认 search=false、readUrl=true、thinking=false、
+safetyLevel=high、maxTokens=8192、timeoutMs=600000、idleTimeoutMs=60000。
+输出达到上限（stop_reason=max_tokens）时，人读模式会提示「回答可能不完整」，--json 带 truncated:true。
 应用模式端点只由 appApi.baseUrl（默认 https://api.deepseek.com）或 MINGDAO_APP_BASEURL 决定，
 不受全局 baseUrl 影响。上传文件默认在 DeepSeek 服务端保留 1 小时，并在对话结束后删除
 （appApi.cleanupFiles=false 可关闭删除；删除失败会打印含 file_id 的告警）。
@@ -805,6 +807,11 @@ async function runAppChatStream(ctx) {
         readUrl,
         safetyLevel: appCfg.safetyLevel,
         title: appCfg.title,
+        // v0.14.0（M-01）：默认下发 max_tokens（appApi.maxTokens，默认 8192）。
+        maxTokens: appCfg.maxTokens,
+        // v0.14.0（M-02）：总超时与流空闲超时（appApi 可配；空闲 abort 错误可读）。
+        timeoutMs: appCfg.timeoutMs,
+        idleTimeoutMs: appCfg.idleTimeoutMs,
         hasFiles: attachments.length > 0,
         onDelta,
         signal: ac.signal,
@@ -901,9 +908,12 @@ async function runAppChatStream(ctx) {
 
   const ok = result?.ok === true;
   const shaped = formatAppResult(result || {});
+  // v0.14.0（M-01）：`stop_reason='max_tokens'` 仍是成功（正文可读），但必须明确提示可能不完整；
+  // `--json` 只在截断时追加 `truncated:true`（正常输出保持既有 8 字段形状不变）。
+  const truncatedByLength = ok && (result?.truncatedByLength === true || result?.stopReason === 'max_tokens');
   if (parsed.json) {
     if (ok) {
-      out.print(JSON.stringify({ ...shaped.json, ...fallbackJson, ...truncatedJson }, null, 2));
+      out.print(JSON.stringify({ ...shaped.json, ...fallbackJson, ...truncatedJson, ...(truncatedByLength ? { truncated: true } : {}) }, null, 2));
     } else {
       out.print(
         JSON.stringify(
@@ -927,6 +937,7 @@ async function runAppChatStream(ctx) {
   } else {
     if (outputOpen) out.write('\n');
     for (const line of shaped.lines) out.print(line);
+    if (truncatedByLength) out.print(style('⚠ 达到输出上限（max_tokens），回答可能不完整。', C.yellow));
   }
 
   // 流内 error / 上游拒绝：已产出的正文与思考已经打出来了（半截回答要让用户看见），
@@ -1231,8 +1242,15 @@ export async function handleApp(cmd, args, overrides = {}) {
       fail(out, `语音转写失败：${describeError(err)}`);
       return true;
     }
+    // v0.14.0（审计 L-02）：ASR 失败**不写成本记录**（与 TTS 一致）——此前在判 r?.ok 前就记账，
+    // 失败时 durationMs 缺失 → 写出一条 usageUnknown/未完整计价记录，污染「今日未完整计价次数」。
+    // 若将来确认官方失败也计费，应改成 perf.failed:true 且不计入未完整计价，而不是现在这样混记。
+    if (!r?.ok) {
+      fail(out, `语音转写失败：${r?.error || '未知错误'}`);
+      return true;
+    }
     // v0.13.0（H-03）：ASR 按秒计费（不足 1 秒进 1）；保留官方 duration_ms 并接进 breakdown。
-    // 没有 token 用量是 ASR 的常态（不是「用量未知」）；duration_ms 缺失时才标 unknown。
+    // 没有 token 用量是 ASR 的常态（不是「用量未知」）；成功但 duration_ms 缺失时才标 unknown。
     const asrDurationRaw = Number(r?.durationMs ?? r?.duration_ms);
     const asrSeconds = Number.isFinite(asrDurationRaw) && asrDurationRaw >= 0 ? Math.ceil(asrDurationRaw / 1000) : null;
     recordCostUsage(r?.usage, startedAt, {
@@ -1241,10 +1259,6 @@ export async function handleApp(cmd, args, overrides = {}) {
       tokenUsageApplicable: false,
       filePages: 0,
     });
-    if (!r?.ok) {
-      fail(out, `语音转写失败：${r?.error || '未知错误'}`);
-      return true;
-    }
     const text = String(r.text || '');
     if (parsed.json) out.print(JSON.stringify({ text }, null, 2));
     else out.print(text);

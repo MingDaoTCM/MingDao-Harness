@@ -24,6 +24,27 @@
 export const APP_DEFAULT_MODEL = 'deepseek-flash';
 
 /**
+ * 应用请求的默认 `max_tokens`（v0.14.0，审计 M-01）。
+ *
+ * 此前全仓没有任何调用方传 `max_tokens`，输出上限完全由平台默认值决定、用户不可控。
+ * 保守取 8192（官方文档未给统一默认上限；需要更长输出时用 `appApi.maxTokens` 调大）。
+ */
+export const APP_DEFAULT_MAX_TOKENS = 8192;
+/** 应用请求总时长默认上限（毫秒；`appApi.timeoutMs` 可配置；v0.14.0，M-02）。 */
+export const APP_DEFAULT_TIMEOUT_MS = 600000;
+/** 应用流空闲超时默认值（毫秒；每次收到数据重置；`appApi.idleTimeoutMs` 可配置；v0.14.0，M-02）。 */
+export const APP_DEFAULT_IDLE_TIMEOUT_MS = 60000;
+/**
+ * 单轮流式聚合内容上限：8 MiB（v0.14.0，审计 M-06）。
+ * 统计正文/思考 delta、引用与原始内容块的字节；超限立即中止并保留已产出的可读前文。
+ */
+export const MAX_AGG_TEXT_BYTES = 8 * 1024 * 1024;
+/** SSE 单行上限：1 MiB（v0.14.0，M-06：无换行的超长行不得无限撑大缓冲）。 */
+export const MAX_SSE_LINE_BYTES = 1024 * 1024;
+/** 单轮原始内容块数量上限：500（v0.14.0，M-06）。 */
+export const MAX_BLOCKS = 500;
+
+/**
  * 官方明确支持应用全家桶（server tools / safety_check / title）的模型 ID **精确表**。
  *
  * 为什么必须是精确表而不是子串匹配：v0.8.1 用 `/deepseek-flash/i`，会让
@@ -125,6 +146,12 @@ export function checkAppEndpointUrl(raw) {
   }
   if (u.username || u.password) {
     return { ok: false, error: '应用接口地址不得包含用户名/口令（userinfo）' };
+  }
+  // 审计 L-03（v0.14.0）：baseUrl 是「API 根」而不是完整端点——`apiRoot()` 用字符串拼
+  // `/anthropic/v1/messages`，带 `?query` / `#hash` 会把路径拼到查询/片段里（上游 404/422，
+  // 错误信息难懂）。这里在解析阶段直接拒绝，要求把参数放到请求侧而不是 baseUrl。
+  if (u.search || u.hash) {
+    return { ok: false, error: '应用接口地址不得包含查询参数（?…）或片段（#…），请只填 API 根（如 https://api.deepseek.com）' };
   }
   if (u.protocol !== 'https:' && u.protocol !== 'http:') {
     return { ok: false, error: `应用接口地址协议 ${u.protocol} 不受支持（仅 https；本机回环可 http）` };
@@ -405,8 +432,9 @@ export function isValidLatestReminder(/** @type {unknown} */ text) {
 /**
  * 本轮应用请求要注入的 latest_reminder 文本（CLI 与 Web 的唯一来源）。
  *
- * 地点是可选字段（官方允许为空，且可含逗号）：本机没有可靠的地点来源，所以只从环境变量
- * `MINGDAO_APP_LOCATION` 取（用户知情配置），缺省留空——绝不猜城市/时区名。
+ * 地点是可选字段（官方允许为空，但**不能含逗号**——latest_reminder 是五段逗号结构，
+ * 含逗号会整段被丢弃）：本机没有可靠的地点来源，所以只从环境变量 `MINGDAO_APP_LOCATION` 取
+ * （用户知情配置），缺省留空——绝不猜城市/时区名。含逗号时丢弃地点并告警一次（L-03）。
  * 日期仍取**本地**时区（官方明确：换 UTC 会在跨时区差一天）。
  * @param {{now?: Date, location?: string, channel?: string, language?: string}} [opts]
  * @returns {string}
@@ -417,8 +445,17 @@ export function appLatestReminder({
   channel = 'Web',
   language = '中文',
 } = {}) {
+  if (String(location || '').includes(',') && !appLocationCommaWarned) {
+    appLocationCommaWarned = true;
+    try {
+      console.warn('[MingDao] MINGDAO_APP_LOCATION 含逗号：latest_reminder 的地点会被整体丢弃（官方五段逗号结构不允许逗号）。请改成不含逗号的地名。');
+    } catch { /* 告警失败不影响请求 */ }
+  }
   return buildLatestReminder({ now, location, channel, language });
 }
+
+/** 含逗号地点只告警一次（避免每个回合刷屏；v0.14.0，L-03）。 */
+let appLocationCommaWarned = false;
 
 /**
  * 把 latest_reminder 文本按官方约定接进 `messages`（审计 H-4：此前 `buildLatestReminder`
@@ -528,6 +565,38 @@ function feedSseLine(state, line) {
 }
 
 /**
+ * 把字节数格式化成可读单位（错误文案里同时给阈值与单位）。
+ * @param {number} bytes
+ * @returns {string}
+ */
+function formatByteSize(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n < 0) return '0 B';
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MiB`;
+  if (n >= 1024) return `${(n / 1024).toFixed(2)} KiB`;
+  return `${n} B`;
+}
+
+/**
+ * 解析 `Retry-After` 响应头为毫秒（支持秒数与 HTTP 日期；上限 60 秒）。解析不了返回 0。
+ * @param {any} headers
+ * @returns {number}
+ */
+function retryAfterMsOf(headers) {
+  /** @type {any} */
+  const raw = headers?.get?.('retry-after');
+  if (raw === null || raw === undefined || raw === '') return 0;
+  const secs = Number(raw);
+  if (Number.isFinite(secs) && secs >= 0) return Math.min(60000, Math.round(secs * 1000));
+  const at = Date.parse(String(raw));
+  if (Number.isFinite(at)) return Math.max(0, Math.min(60000, at - Date.now()));
+  return 0;
+}
+
+/** 可重试的 HTTP 状态（仅在尚未收到任何 SSE 数据前；v0.14.0，M-02）。 */
+const APP_RETRYABLE_HTTP_STATUS = Object.freeze([429, 502, 503, 504]);
+
+/**
  * 流式调用 Messages API，边解析边回调；返回聚合结果 + 机器可读终态。
  *
  * `outcome` 是 T01 的单一真源：
@@ -537,14 +606,21 @@ function feedSseLine(state, line) {
  *   · `'refused'`   —— `stop_reason:'refusal'`（安全复审拒答，Web 层据此撤回已流出正文）。
  * `ok === true` **仅当** `outcome === 'ok'`；其余终态即使有部分正文也必须失败。
  *
+ * v0.14.0（M-01/M-02/M-06）新增：
+ *   · `truncatedByLength` —— `stop_reason === 'max_tokens'` 的机器可读标记（仍算 ok，但必须提示）；
+ *   · `idleTimeoutMs` —— 流空闲超时（每次收到 chunk 重置；超时 abort 并给出可读错误）；
+ *   · 最多 `retryMax` 次退避重试：仅尚未收到任何 SSE 数据前的网络错误与 HTTP 429/502/503/504，
+ *     尊重 `Retry-After`；流内 `error` 帧不重试（避免重复内容/重复计费）；
+ *   · 聚合上限 `MAX_AGG_TEXT_BYTES` / `MAX_SSE_LINE_BYTES` / `MAX_BLOCKS`（超限 failed，保留已产出正文）。
+ *
  * 回调 `onDelta` 收到的事件（全部可选，调用方按需渲染）：
  *   { type:'thinking', text } / { type:'text', text } / { type:'citation', url, title }
  *   { type:'search', queries, results } / { type:'fetch', action, url, title }
  *   { type:'title', title } / { type:'usage', usage } / { type:'stop', reason }
  *   { type:'refusal' }（拒答终态，UI 必须撤回已显示的正文）
  *
- * @param {{baseUrl: string, apiKey?: string, model?: string, system?: string, messages?: any[], thinking?: boolean, search?: boolean, readUrl?: boolean, safetyLevel?: 'high'|'low'|'off', title?: boolean, maxTokens?: number, signal?: AbortSignal, onDelta?: (e: any) => void, fetchImpl?: typeof fetch, timeoutMs?: number, hasFiles?: boolean}} p
- * @returns {Promise<{ok: boolean, outcome: 'ok'|'truncated'|'failed'|'refused', error?: string, status?: number, text: string, thinking: string, blocks: any[], rawBlocks: any[], citations: any[], searches: any[], fetches: any[], title: string, usage: any, stopReason: string}>}
+ * @param {{baseUrl: string, apiKey?: string, model?: string, system?: string, messages?: any[], thinking?: boolean, search?: boolean, readUrl?: boolean, safetyLevel?: 'high'|'low'|'off', title?: boolean, maxTokens?: number, signal?: AbortSignal, onDelta?: (e: any) => void, onIdle?: (info: {idleTimeoutMs: number}) => void, fetchImpl?: typeof fetch, timeoutMs?: number, idleTimeoutMs?: number, retryMax?: number, retryBaseDelayMs?: number, sleepImpl?: (ms: number, signal?: AbortSignal) => Promise<any>, hasFiles?: boolean, maxAggTextBytes?: number, maxSseLineBytes?: number, maxBlocks?: number}} p
+ * @returns {Promise<{ok: boolean, outcome: 'ok'|'truncated'|'failed'|'refused', error?: string, status?: number, text: string, thinking: string, blocks: any[], rawBlocks: any[], citations: any[], searches: any[], fetches: any[], title: string, usage: any, stopReason: string, truncatedByLength: boolean}>}
  */
 export async function streamAppChat({
   baseUrl,
@@ -560,9 +636,17 @@ export async function streamAppChat({
   maxTokens,
   signal,
   onDelta,
+  onIdle,
   fetchImpl = globalThis.fetch,
-  timeoutMs = 600000,
+  timeoutMs = APP_DEFAULT_TIMEOUT_MS,
+  idleTimeoutMs = APP_DEFAULT_IDLE_TIMEOUT_MS,
+  retryMax = 2,
+  retryBaseDelayMs = 1000,
+  sleepImpl,
   hasFiles = false,
+  maxAggTextBytes = MAX_AGG_TEXT_BYTES,
+  maxSseLineBytes = MAX_SSE_LINE_BYTES,
+  maxBlocks = MAX_BLOCKS,
 } = /** @type {any} */ ({})) {
   const root = apiRoot(baseUrl);
   if (!root) return appFail('缺少 baseUrl');
@@ -571,11 +655,77 @@ export async function streamAppChat({
   const headers = { 'Content-Type': 'application/json', Accept: 'text/event-stream' };
   if (apiKey) headers['x-api-key'] = String(apiKey);
   if (hasFiles) headers['anthropic-beta'] = FILES_BETA;
+
+  // 参数归一：非法/非正数一律回落默认，避免 0 毫秒定时器立刻误杀或 0 上限误报。
+  const totalLimit = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Number(timeoutMs) : APP_DEFAULT_TIMEOUT_MS;
+  const idleLimit = Number.isFinite(Number(idleTimeoutMs)) && Number(idleTimeoutMs) > 0 ? Number(idleTimeoutMs) : APP_DEFAULT_IDLE_TIMEOUT_MS;
+  const retryLimit = Number.isFinite(Number(retryMax)) && Number(retryMax) >= 0 ? Math.floor(Number(retryMax)) : 2;
+  const retryBase = Number.isFinite(Number(retryBaseDelayMs)) && Number(retryBaseDelayMs) > 0 ? Number(retryBaseDelayMs) : 1000;
+  const aggLimit = Number.isFinite(Number(maxAggTextBytes)) && Number(maxAggTextBytes) > 0 ? Number(maxAggTextBytes) : MAX_AGG_TEXT_BYTES;
+  const lineLimit = Number.isFinite(Number(maxSseLineBytes)) && Number(maxSseLineBytes) > 0 ? Number(maxSseLineBytes) : MAX_SSE_LINE_BYTES;
+  const blockLimit = Number.isFinite(Number(maxBlocks)) && Number(maxBlocks) > 0 ? Math.floor(Number(maxBlocks)) : MAX_BLOCKS;
+
   const ctrl = new AbortController();
-  const onAbort = () => ctrl.abort(signal?.reason);
+  /** 触发中止的来源：''（未中止）/ external（用户停止/断连）/ total（总超时）/ idle（流空闲超时）。 */
+  let abortKind = '';
+  let abortMessage = '';
+  const onAbort = () => {
+    abortKind = abortKind || 'external';
+    ctrl.abort(signal?.reason);
+  };
   if (signal?.aborted) onAbort();
   else signal?.addEventListener('abort', onAbort, { once: true });
-  const timer = setTimeout(() => ctrl.abort(new Error('应用接口请求超时')), timeoutMs);
+  const totalTimer = setTimeout(() => {
+    abortKind = abortKind || 'total';
+    abortMessage = abortMessage || '应用接口请求超时';
+    ctrl.abort(new Error(abortMessage));
+  }, totalLimit);
+  /** @type {any} */
+  let idleTimer = null;
+  const clearIdle = () => {
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
+  };
+  const resetIdle = () => {
+    clearIdle();
+    if (abortKind) return;
+    idleTimer = setTimeout(() => {
+      idleTimer = null;
+      if (abortKind) return;
+      abortKind = 'idle';
+      abortMessage = `应用接口流空闲超时（${Math.round(idleLimit / 1000)} 秒未收到数据）`;
+      try { onIdle?.({ idleTimeoutMs: idleLimit }); } catch { /* 提示失败不影响中止 */ }
+      try { ctrl.abort(new Error(abortMessage)); } catch { /* 已中止 */ }
+    }, idleLimit);
+  };
+  /** 等退避；外部取消/总超时会立刻醒来（随后由 abortKind 收尾）。 */
+  const wait = async (/** @type {number} */ ms) => {
+    if (!(ms > 0)) return;
+    if (typeof sleepImpl === 'function') {
+      await sleepImpl(ms, ctrl.signal);
+      return;
+    }
+    await new Promise((resolve) => {
+      /** @type {any} */
+      let timer = null;
+      const onStop = () => {
+        if (timer) clearTimeout(timer);
+        resolve(null);
+      };
+      if (ctrl.signal.aborted) { resolve(null); return; }
+      ctrl.signal.addEventListener('abort', onStop, { once: true });
+      timer = setTimeout(() => {
+        ctrl.signal.removeEventListener('abort', onStop);
+        resolve(null);
+      }, ms);
+    });
+  };
+  const retryDelay = (/** @type {number} */ attemptNumber, /** @type {number} */ retryAfter) =>
+    Math.min(60000, Math.max(retryBase * 2 ** (Math.max(1, attemptNumber) - 1), Number(retryAfter) || 0));
+  /** @param {any} err */
+  const abortOrError = (err) => abortMessage || errorText(err);
   /** @type {{text: string, thinking: string, blocks: any[], rawBlocks: any[], citations: any[], searches: any[], fetches: any[], title: string, usage: any, stopReason: string}} */
   const out = { text: '', thinking: '', blocks: [], rawBlocks: [], citations: [], searches: [], fetches: [], title: '', usage: null, stopReason: '' };
   /** @type {Map<number, any>} */
@@ -584,137 +734,240 @@ export async function streamAppChat({
   let reader = null;
   let streamError = '';
   let badFrame = '';
+  let limitError = '';
   let sawMessageStop = false;
   let refused = false;
-  try {
-    let res;
-    try {
-      res = await fetchImpl(`${root}/anthropic/v1/messages`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(body),
-        signal: ctrl.signal,
-      });
-    } catch (err) {
-      return appFail(errorText(err));
-    }
-    if (!res.ok) {
-      const raw = await res.text().catch(() => '');
-      return appFail(appErrorMessage(raw) || `HTTP ${res.status}`, res.status);
-    }
-    // T01：读 body **之前**校验成功响应必须是 SSE。v0.8.1 对 2xx JSON 直接 getReader()，
-    // 流里没有 SSE 行 → 空正文 + ok:true（把“非流式回包”静默当成功）。
-    const contentType = String(res.headers?.get?.('content-type') || '');
-    if (!/text\/event-stream/i.test(contentType)) {
-      return appFail(
-        `响应不是 SSE（Content-Type: ${contentType || '缺失'}），拒绝把非流式响应当成流式成功`,
-        res.status,
-      );
-    }
-    reader = /** @type {any} */ (res.body)?.getReader?.();
-    if (!reader) return appFail('响应没有可读流');
+  let started = false;
+  let aggBytes = 0;
+  /**
+   * @param {string} error
+   * @param {number} [status]
+   * @returns {{ok: false, outcome: 'failed', error: string, status: number|undefined, text: string, thinking: string, blocks: any[], rawBlocks: any[], citations: any[], searches: any[], fetches: any[], title: string, usage: any, stopReason: string, truncatedByLength: boolean}}
+   */
+  const failed = (error, status) => ({ ...out, ok: false, outcome: 'failed', error, status, truncatedByLength: out.stopReason === 'max_tokens' });
+  /** @param {string} text */
+  const byteLen = (text) => Buffer.byteLength(String(text || ''), 'utf8');
 
-    /**
-     * 处理一个完整 SSE 事件。返回 true 表示遇到终态，停止继续读取。
-     * @param {{event: string, data: string}} evt
-     * @returns {boolean}
-     */
-    const dispatch = (evt) => {
-      const raw = evt.data;
-      if (!raw) {
-        if (evt.event === 'error') {
-          streamError = '流内 error 事件没有 data';
+  try {
+    let attempt = 1;
+    let done = false;
+    while (!done) {
+      clearIdle();
+      resetIdle();
+      /** @type {any} */
+      let res;
+      try {
+        res = await fetchImpl(`${root}/anthropic/v1/messages`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+          signal: ctrl.signal,
+        });
+      } catch (err) {
+        clearIdle();
+        // 仅尚未收到任何 SSE 数据前对网络错误重试（M-02）；外部停止/超时绝不重试。
+        if (!abortKind && !signal?.aborted && attempt <= retryLimit) {
+          await wait(retryDelay(attempt, 0));
+          attempt += 1;
+          continue;
+        }
+        return failed(abortOrError(err));
+      }
+      if (!res.ok) {
+        const raw = await res.text().catch(() => '');
+        clearIdle();
+        const retryable = APP_RETRYABLE_HTTP_STATUS.includes(res.status);
+        // 仅 429/502/503/504 且尚未收到事件前重试；尊重 Retry-After（M-02）。
+        if (retryable && !abortKind && !signal?.aborted && attempt <= retryLimit) {
+          await wait(retryDelay(attempt, retryAfterMsOf(res.headers)));
+          attempt += 1;
+          continue;
+        }
+        return failed(appErrorMessage(raw) || `HTTP ${res.status}`, res.status);
+      }
+      // T01：读 body **之前**校验成功响应必须是 SSE。v0.8.1 对 2xx JSON 直接 getReader()，
+      // 流里没有 SSE 行 → 空正文 + ok:true（把“非流式回包”静默当成功）。
+      const contentType = String(res.headers?.get?.('content-type') || '');
+      if (!/text\/event-stream/i.test(contentType)) {
+        clearIdle();
+        return failed(
+          `响应不是 SSE（Content-Type: ${contentType || '缺失'}），拒绝把非流式响应当成流式成功`,
+          res.status,
+        );
+      }
+      reader = /** @type {any} */ (res.body)?.getReader?.();
+      if (!reader) {
+        clearIdle();
+        return failed('响应没有可读流', res.status);
+      }
+
+      /**
+       * 处理一个完整 SSE 事件。返回 true 表示遇到终态，停止继续读取。
+       * @param {{event: string, data: string}} evt
+       * @returns {boolean}
+       */
+      const dispatch = (evt) => {
+        started = true;
+        const raw = evt.data;
+        if (!raw) {
+          if (evt.event === 'error') {
+            streamError = '流内 error 事件没有 data';
+            return true;
+          }
+          return false;
+        }
+        let payload;
+        try {
+          payload = JSON.parse(raw);
+        } catch {
+          // T01：坏帧不得静默跳过——即使后面还有 message_stop，也不能把这次回答判成功。
+          badFrame = raw.length > 200 ? `${raw.slice(0, 200)}…` : raw;
           return true;
         }
+        if (!payload || typeof payload !== 'object') {
+          badFrame = raw.length > 200 ? `${raw.slice(0, 200)}…` : raw;
+          return true;
+        }
+        /** @type {string} */
+        const type = typeof payload.type === 'string' ? payload.type : '';
+        if (type === 'message_stop') {
+          sawMessageStop = true;
+          return true;
+        }
+        // 官方：生成中途失败时 HTTP 仍是 200，流以错误帧收尾（可能带 usage）。
+        // 三种形状都算失败：`event:error`、`{type:'error'}`、无顶层 `type` 但含 `{error:…}`。
+        if (evt.event === 'error' || type === 'error' || (!type && payload.error)) {
+          streamError = String(payload?.error?.message || payload?.error?.type || payload?.message || '生成中途失败');
+          // 审计 M-03（v0.14.0）：error 帧的 usage 只带 output 侧——必须与 message_start 的
+          // input/cache **浅合并**（与 message_delta 同口径），否则已计费调用被记成「用量未知」。
+          if (payload.usage) out.usage = { ...(out.usage || {}), ...payload.usage };
+          return true;
+        }
+        // 安全拒答：官方先给 `message_delta.delta.stop_reason='refusal'`，再收 `message_stop`。
+        // 已流出的正文撤不回——这里先发拒答终态通知，由 Web 层撤回并改显固定文案。
+        if (type === 'message_delta' && payload.delta?.stop_reason === 'refusal' && !refused) {
+          refused = true;
+          onDelta?.({ type: 'refusal' });
+        }
+        // 审计 M-06（v0.14.0）：聚合上限（原始块字节 + 正文/思考/引用 delta 字节 + 内容块数量）
+        // 在并入前检查——超限立即停止并保留已产出的可读正文，绝不无界累加。
+        if (type === 'content_block_start') {
+          if (rawBlocksOf(out).length >= blockLimit) {
+            limitError = `应用接口响应内容块数量超过上限（${blockLimit} 个），已中止读取`;
+            return true;
+          }
+          aggBytes += byteLen(JSON.stringify(payload.content_block || {}));
+        } else if (type === 'content_block_delta') {
+          const d = payload.delta || {};
+          let add = 0;
+          if (typeof d.text === 'string') add += byteLen(d.text);
+          if (typeof d.thinking === 'string') add += byteLen(d.thinking);
+          if (d.citation && typeof d.citation === 'object') {
+            add += byteLen(d.citation.cited_text || '') + byteLen(d.citation.url || '') + byteLen(d.citation.title || '');
+          }
+          if (aggBytes + add > aggLimit) {
+            limitError = `应用接口响应内容超过大小上限（${formatByteSize(aggLimit)}），已保留已产出的前文`;
+            return true;
+          }
+          aggBytes += add;
+        }
+        applyAppEvent(payload, out, openBlocks, onDelta);
         return false;
-      }
-      let payload;
-      try {
-        payload = JSON.parse(raw);
-      } catch {
-        // T01：坏帧不得静默跳过——即使后面还有 message_stop，也不能把这次回答判成功。
-        badFrame = raw.length > 200 ? `${raw.slice(0, 200)}…` : raw;
-        return true;
-      }
-      if (!payload || typeof payload !== 'object') {
-        badFrame = raw.length > 200 ? `${raw.slice(0, 200)}…` : raw;
-        return true;
-      }
-      /** @type {string} */
-      const type = typeof payload.type === 'string' ? payload.type : '';
-      if (type === 'message_stop') {
-        sawMessageStop = true;
-        return true;
-      }
-      // 官方：生成中途失败时 HTTP 仍是 200，流以错误帧收尾（可能带 usage）。
-      // 三种形状都算失败：`event:error`、`{type:'error'}`、无顶层 `type` 但含 `{error:…}`。
-      if (evt.event === 'error' || type === 'error' || (!type && payload.error)) {
-        streamError = String(payload?.error?.message || payload?.error?.type || payload?.message || '生成中途失败');
-        if (payload.usage) out.usage = payload.usage;
-        return true;
-      }
-      // 安全拒答：官方先给 `message_delta.delta.stop_reason='refusal'`，再收 `message_stop`。
-      // 已流出的正文撤不回——这里先发拒答终态通知，由 Web 层撤回并改显固定文案。
-      if (type === 'message_delta' && payload.delta?.stop_reason === 'refusal' && !refused) {
-        refused = true;
-        onDelta?.({ type: 'refusal' });
-      }
-      applyAppEvent(payload, out, openBlocks, onDelta);
-      return false;
-    };
+      };
 
-    const decoder = new TextDecoder();
-    const sse = createSseState();
-    let buf = '';
-    let stopped = false;
-    while (!stopped) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      buf += decoder.decode(chunk.value, { stream: true });
-      let idx = buf.indexOf('\n');
-      while (idx >= 0) {
-        let line = buf.slice(0, idx);
-        buf = buf.slice(idx + 1);
-        if (line.endsWith('\r')) line = line.slice(0, -1); // CRLF
-        const evt = feedSseLine(sse, line);
-        if (evt && dispatch(evt)) { stopped = true; break; }
-        idx = buf.indexOf('\n');
-      }
-    }
-    if (!stopped) {
-      // EOF：flush 解码器，把末尾没有换行符的残行也交给解析器，再兜底没有空行收尾的事件。
-      buf += decoder.decode();
-      if (buf) {
-        const line = buf.endsWith('\r') ? buf.slice(0, -1) : buf;
-        buf = '';
-        const evt = feedSseLine(sse, line);
-        if (evt && dispatch(evt)) stopped = true;
-      }
-      if (!stopped) {
-        const tail = finishSseEvent(sse);
-        if (tail) dispatch(tail);
+      let stopped = false;
+      try {
+        const decoder = new TextDecoder();
+        const sse = createSseState();
+        let buf = '';
+        while (!stopped) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          resetIdle();
+          started = true;
+          buf += decoder.decode(chunk.value, { stream: true });
+          // M-06：缓冲里还没有换行且累计已超单行上限 → 立刻中止，不等 \n（否则内存无界）。
+          if (buf.length > lineLimit && buf.indexOf('\n') < 0 && byteLen(buf) > lineLimit) {
+            limitError = `应用接口响应单行超过上限（${formatByteSize(lineLimit)}），已中止读取`;
+            stopped = true;
+            break;
+          }
+          let idx = buf.indexOf('\n');
+          while (idx >= 0) {
+            let line = buf.slice(0, idx);
+            buf = buf.slice(idx + 1);
+            if (line.endsWith('\r')) line = line.slice(0, -1); // CRLF
+            if (byteLen(line) > lineLimit) {
+              limitError = `应用接口响应单行超过上限（${formatByteSize(lineLimit)}），已中止读取`;
+              stopped = true;
+              break;
+            }
+            const evt = feedSseLine(sse, line);
+            if (evt && dispatch(evt)) { stopped = true; break; }
+            idx = buf.indexOf('\n');
+          }
+        }
+        if (!stopped) {
+          // EOF：flush 解码器，把末尾没有换行符的残行也交给解析器，再兜底没有空行收尾的事件。
+          buf += decoder.decode();
+          if (buf) {
+            const line = buf.endsWith('\r') ? buf.slice(0, -1) : buf;
+            buf = '';
+            if (byteLen(line) > lineLimit) {
+              limitError = `应用接口响应单行超过上限（${formatByteSize(lineLimit)}），已中止读取`;
+            } else {
+              const evt = feedSseLine(sse, line);
+              if (evt && dispatch(evt)) stopped = true;
+            }
+          }
+          if (!stopped) {
+            const tail = finishSseEvent(sse);
+            if (tail) dispatch(tail);
+          }
+        }
+        clearIdle();
+        if (limitError) return failed(limitError);
+        if (abortKind) return failed(abortOrError(null));
+        done = true;
+      } catch (err) {
+        clearIdle();
+        if (abortKind) return failed(abortOrError(err));
+        // 尚未收到任何数据（started=false）的读取失败可重试；已流出内容绝不重试（防重复计费）。
+        if (!started && attempt <= retryLimit) {
+          try { await reader?.cancel?.(); } catch { /* 已关闭 */ }
+          reader = null;
+          await wait(retryDelay(attempt, 0));
+          attempt += 1;
+          continue;
+        }
+        return failed(errorText(err));
       }
     }
   } catch (err) {
-    return { ...out, ok: false, outcome: 'failed', error: errorText(err) };
+    return failed(abortOrError(err));
   } finally {
-    // T01：无论成功/失败/提前返回，reader、timeout、外部 abort listener 都必须释放。
-    clearTimeout(timer);
+    // T01：无论成功/失败/提前返回，reader、timeout、idle、外部 abort listener 都必须释放。
+    clearTimeout(totalTimer);
+    clearIdle();
     signal?.removeEventListener?.('abort', onAbort);
     try { await reader?.cancel?.(); } catch { /* 已关闭/已取消 */ }
   }
-  if (badFrame) return { ...out, ok: false, outcome: 'failed', error: `应用接口返回无法解析的帧：${badFrame}` };
-  if (streamError) return { ...out, ok: false, outcome: 'failed', error: streamError };
-  if (refused) return { ...out, ok: false, outcome: 'refused', error: '安全拒答：服务端撤回了本次回答' };
+  if (limitError) return { ...out, ok: false, outcome: 'failed', error: limitError, truncatedByLength: out.stopReason === 'max_tokens' };
+  if (badFrame) return { ...out, ok: false, outcome: 'failed', error: `应用接口返回无法解析的帧：${badFrame}`, truncatedByLength: out.stopReason === 'max_tokens' };
+  if (streamError) return { ...out, ok: false, outcome: 'failed', error: streamError, truncatedByLength: out.stopReason === 'max_tokens' };
+  if (refused) return { ...out, ok: false, outcome: 'refused', error: '安全拒答：服务端撤回了本次回答', truncatedByLength: false };
   if (!sawMessageStop) {
     return {
       ...out,
       ok: false,
       outcome: 'truncated',
       error: '流在 message_stop 之前结束（响应被截断）',
+      truncatedByLength: out.stopReason === 'max_tokens',
     };
   }
-  return { ...out, ok: true, outcome: 'ok' };
+  // 审计 M-01（v0.14.0）：`stop_reason:'max_tokens'` 不再静默当普通成功——ok 仍为 true（正文可读），
+  // 但 `truncatedByLength` 让 Web done / CLI 输出明确提示「达到输出上限，回答可能不完整」。
+  return { ...out, ok: true, outcome: 'ok', truncatedByLength: out.stopReason === 'max_tokens' };
 }
 
 /**
@@ -881,12 +1134,12 @@ function errorText(err) {
 /**
  * @param {string} error
  * @param {number} [status]
- * @returns {{ok: false, outcome: 'failed', error: string, status: number|undefined, text: string, thinking: string, blocks: any[], rawBlocks: any[], citations: any[], searches: any[], fetches: any[], title: string, usage: any, stopReason: string}}
+ * @returns {{ok: false, outcome: 'failed', error: string, status: number|undefined, text: string, thinking: string, blocks: any[], rawBlocks: any[], citations: any[], searches: any[], fetches: any[], title: string, usage: any, stopReason: string, truncatedByLength: boolean}}
  */
 function appFail(error, status) {
   return {
     ok: false, outcome: 'failed', error, status,
-    text: '', thinking: '', blocks: [], rawBlocks: [], citations: [], searches: [], fetches: [], title: '', usage: null, stopReason: '',
+    text: '', thinking: '', blocks: [], rawBlocks: [], citations: [], searches: [], fetches: [], title: '', usage: null, stopReason: '', truncatedByLength: false,
   };
 }
 

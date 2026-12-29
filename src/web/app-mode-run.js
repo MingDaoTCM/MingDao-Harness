@@ -15,11 +15,20 @@
 //
 // v0.8.2（T02/T06 接线）：
 //   · 拒答（stop_reason:'refusal' / outcome:'refused'）是**撤回**终态：发 `appRefusal` 帧，
-//     不落盘 user/assistant、不发 `done.ok:true`，走唯一失败收尾；
+//     不发 `done.ok:true`，走唯一失败收尾；v0.14.0（M-04）起 user 消息发请求前已落盘并保留，
+//     被撤下的 assistant 正文不落盘；
 //   · 发送前跑 `cost-guard` 判据；用量落 `cache-stats`（失败只 warn，绝不影响已产出的回答）。
 
 import { appFrameOf, buildAppMessages, appModelInfoOf, APP_NO_KEY_MESSAGE } from './app-mode.js';
-import { APP_DEFAULT_MODEL, appLatestReminder, streamAppChat, withLatestReminder } from '../deepseek-app.js';
+import {
+  APP_DEFAULT_MODEL,
+  APP_DEFAULT_MAX_TOKENS,
+  APP_DEFAULT_TIMEOUT_MS,
+  APP_DEFAULT_IDLE_TIMEOUT_MS,
+  appLatestReminder,
+  streamAppChat,
+  withLatestReminder,
+} from '../deepseek-app.js';
 import { resolveAppProviderConfig } from '../providers/index.js';
 import { recordUsageAsync } from '../cachestats.js';
 import { checkCostGuard } from '../cost-guard.js';
@@ -149,8 +158,16 @@ export async function runAppModeChat(deps) {
       srvlog(`chat 应用模式费用护栏检查失败（忽略，继续）：${String(err?.message || err)}`);
     }
     // 上游请求的 AbortController：客户端断开（res close）→ 中止生成，避免白烧 token。
+    // v0.14.0（审计 H-01）：`/api/abort` 只调 `entry.abortHandler`——此前这里只监听 res close、
+    // 从未注册 abortHandler，导致 Web 应用模式点「停止」必定返回 stopped:0、上游继续计费。
+    // 创建后**立即**注册取消器；finishChat 幂等收尾时会清空 abortHandler。
     // finishChat 幂等，连接关闭后的收尾仍由它统一负责（与 agent 路径同一收尾出口）。
     const appAbort = new AbortController();
+    entry.abortHandler = () => {
+      try {
+        appAbort.abort(new Error('用户停止'));
+      } catch { /* 已中止 */ }
+    };
     res.on('close', () => {
       try {
         appAbort.abort();
@@ -204,6 +221,13 @@ export async function runAppModeChat(deps) {
     };
     /** 拒答撤回帧是否已由 onDelta 发过（同一条拒答只发一次）。 */
     let refusalSent = false;
+    // v0.14.0（审计 M-04）：先把本轮 user 消息落盘（与 Agent 路径同一把锁 / 同一个写入口）——
+    // 失败 / 拒答 / 停止后刷新会话问题仍在，可编辑重发；成功时只追加 assistant（拒答不写被撤正文）。
+    // M-08：落盘必须与**实际发送**的首轮正文逐字一致（文本附件已含在内）。
+    /** @type {any} */
+    const persistUser = { role: 'user', content: appUser.text };
+    await withSessionLock(session.file, () => appendMessages(session.file, [persistUser]));
+    // 发送前的审计注释：user 已在发请求前持久化，下面的失败/拒答/停止分支都保留它、不写 assistant。
     const r = await streamAppChat({
       baseUrl: appBaseUrl,
       apiKey: appApiKey,
@@ -218,6 +242,18 @@ export async function runAppModeChat(deps) {
       readUrl: appCfg.readUrl !== false,
       safetyLevel: appCfg.safetyLevel || 'high',
       title: appCfg.title !== false,
+      // v0.14.0（M-01）：默认下发 max_tokens（8192），CLI/Web 同一配置源 appApi.maxTokens。
+      maxTokens: Number.isFinite(Number(appCfg.maxTokens)) && Number(appCfg.maxTokens) > 0 ? Number(appCfg.maxTokens) : APP_DEFAULT_MAX_TOKENS,
+      // v0.14.0（M-02）：总超时与流空闲超时（appApi 可配；空闲时先发 banner 再中止）。
+      timeoutMs: Number.isFinite(Number(appCfg.timeoutMs)) && Number(appCfg.timeoutMs) > 0 ? Number(appCfg.timeoutMs) : APP_DEFAULT_TIMEOUT_MS,
+      idleTimeoutMs: Number.isFinite(Number(appCfg.idleTimeoutMs)) && Number(appCfg.idleTimeoutMs) > 0 ? Number(appCfg.idleTimeoutMs) : APP_DEFAULT_IDLE_TIMEOUT_MS,
+      onIdle: (/** @type {any} */ info) => {
+        const secs = Math.max(1, Math.round(Number(info?.idleTimeoutMs || 0) / 1000));
+        send({
+          type: 'banner',
+          text: `⚠ 应用接口长时间未收到数据（${secs} 秒），已中止本轮；可重试。`,
+        });
+      },
       onDelta: (/** @type {any} */ d) => {
         const f = appFrameOf(d);
         if (!f) return;
@@ -227,24 +263,45 @@ export async function runAppModeChat(deps) {
       signal: appAbort.signal,
     });
     lastAppResult = r;
+    // v0.14.0（审计 H-01）：用户点「停止」（/api/abort → entry.abortHandler）或断连导致的中止，
+    // 不能走失败提示、也不能写 assistant 正文：保留已入账 usage、置 aborted 终态并发 aborted done 帧
+    // （前端既有 done.aborted 渲染据此显示「已中止」）；user 消息已在发请求前落盘（M-04）。
+    if (appAbort.signal.aborted) {
+      await recordAppUsage(r?.usage);
+      entry.status = 'aborted';
+      entry.durationMs = Date.now() - entry.startedAt;
+      srvlog(`chat 应用模式已停止 ${taskId} ${entry.durationMs}ms`);
+      send({
+        type: 'done',
+        ok: false,
+        aborted: true,
+        session: path.basename(session.file),
+        status: 'aborted',
+        note: '已停止本轮生成。',
+        model: appModel,
+        usage: r?.usage,
+        durationMs: entry.durationMs,
+        ...(lastCostBreakdown ? { costBreakdown: lastCostBreakdown, costComplete: lastCostBreakdown.complete === true } : {}),
+      });
+      finishChat();
+      return;
+    }
     // v0.8.2（T02）：拒答是撤回终态——即使传输层还没给出 `outcome`（依赖 T01 落地），
     // `stopReason:'refusal'` 也必须按拒答收尾，绝不能落盘正文/发成功 done。
     const refused = r?.outcome === 'refused' || r?.stopReason === 'refusal';
     if (refused) {
       if (!refusalSent) send({ type: 'appRefusal', message: APP_REFUSAL_MESSAGE });
       // 拒答也是一次真实上游调用：保留 usage 入账（审计需要），但**不落正文**。
+      // v0.14.0（M-04）：user 消息已在发请求前落盘（保留问题、可编辑重发）；这里绝不写 assistant 正文。
       await recordAppUsage(r.usage);
       entry.status = 'failed';
       entry.durationMs = Date.now() - entry.startedAt;
-      srvlog(`chat 应用模式拒答 ${taskId} 已撤回已流出正文，未写入会话 ${entry.durationMs}ms`);
+      srvlog(`chat 应用模式拒答 ${taskId} 已撤回已流出正文，会话保留 user 消息、不写 assistant ${entry.durationMs}ms`);
       finishChat(chatFailure(APP_REFUSAL_MESSAGE, ''));
       return;
     }
     if (r.ok) {
-      // 成功才把「user + assistant」两条落进会话（与 agent 路径同一把锁 / 同一个写入口）。
-      /** @type {any} */
-      // M-08：落盘必须与**实际发送**的首轮正文逐字一致（文本附件已含在内）。
-      const persistUser = { role: 'user', content: appUser.text };
+      // 成功：user 已在发请求前落盘（M-04），这里**只追加** assistant（同一把锁 / 同一个写入口）。
       // 审计 C-1（v0.11.1）：落盘必须是**原始协议块数组**（server_tool_use / web_*_tool_result /
       // thinking / text，含 id / tool_use_id / kind / signature），否则下一轮回放拿不到上一轮读过的
       // 网页内容（官方：丢 server_tool_calls 不报错，但页面静默丢失）。无原始块时才退回纯文本。
@@ -253,7 +310,7 @@ export async function runAppModeChat(deps) {
         role: 'assistant',
         content: Array.isArray(r.rawBlocks) && r.rawBlocks.length ? r.rawBlocks : (r.text || ''),
       };
-      await withSessionLock(session.file, () => appendMessages(session.file, [persistUser, persistAssistant]));
+      await withSessionLock(session.file, () => appendMessages(session.file, [persistAssistant]));
       // 应用接口在一次请求里顺带返回会话标题：只在会话还是「默认时间戳名」时采用，
       // 绝不覆盖用户自己起的名字（与 Web 自动标题共用 renameSessionFile）。
       if (r.title && /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-/.test(path.basename(session.file))) {
@@ -268,9 +325,11 @@ export async function runAppModeChat(deps) {
       }
       // 成功回合的 usage 落账（cache-stats）；失败只 warn。
       await recordAppUsage(r.usage);
-      entry.status = 'done';
+      // v0.14.0（M-01）：`stop_reason:'max_tokens'` 明确标 capped（正文可读，但提示可能不完整）。
+      const truncatedByLength = r.truncatedByLength === true || r.stopReason === 'max_tokens';
+      entry.status = truncatedByLength ? 'capped' : 'done';
       entry.durationMs = Date.now() - entry.startedAt;
-      srvlog('chat 应用模式完成 ' + taskId + ' text=' + String(r.text || '').length + ' ' + entry.durationMs + 'ms');
+      srvlog('chat 应用模式完成 ' + taskId + ' text=' + String(r.text || '').length + ' status=' + entry.status + ' ' + entry.durationMs + 'ms');
       send({
         type: 'done',
         ok: true,
@@ -280,6 +339,11 @@ export async function runAppModeChat(deps) {
         model: appModel,
         usage: r.usage,
         durationMs: entry.durationMs,
+        // v0.14.0（M-01）：前端既有 done 渲染读 `ev.truncated` / `ev.note`（app.js 的 endStatus=capped、
+        // 消息下方 warning 行）；`status:'capped'` 供日志/任务面板同口径。
+        ...(truncatedByLength
+          ? { truncated: true, status: 'capped', note: '达到输出上限，回答可能不完整' }
+          : { status: 'done' }),
         // v0.13.0（H-03）：本轮成本明细（token + 搜索/抓取；完整/未知都在 complete/total 里）——
         // UI 运行条/费用明细可直接用，无需再读账本；旧前端忽略未知字段即可。
         ...(lastCostBreakdown ? { costBreakdown: lastCostBreakdown, costComplete: lastCostBreakdown.complete === true } : {}),
@@ -288,6 +352,7 @@ export async function runAppModeChat(deps) {
       return;
     }
     // 失败：正文/思考已经通过 onDelta 发完（先发完再报错），这里只补一条错误；
+    // v0.14.0（M-04）：user 消息已在发请求前落盘并保留，失败不写 assistant；
     // prefix='' 表示沿用 streamAppChat 的错误原文（不加「对话失败：」前缀，与 CLI 输出同款）。
     // 流内错误也计费（上游可能已跑完一段）：保留 usage 入账，便于审计对账。
     await recordAppUsage(r.usage);

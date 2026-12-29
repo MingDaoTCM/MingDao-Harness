@@ -269,7 +269,9 @@ test('DS-09 阳性对照：带 type:error 的流内错误必须失败', async ()
   ]));
   assertFailure(result, '显式流内错误必须保持失败');
   assert.match(String(result.error), /generation failed/);
-  assert.deepEqual(result.usage, { output_tokens: 1 });
+  // v0.14.0（审计 M-03）：error 帧 usage 只带 output 侧，必须与 message_start 的 input/cache
+  // **浅合并**——旧断言 `{output_tokens:1}` 把「整对象覆盖」这个 bug 钉成了期望。
+  assert.deepEqual(result.usage, { input_tokens: 1, output_tokens: 1 }, 'error 帧 usage 必须与 message_start 浅合并（保留 input_tokens）');
 });
 
 // ---------- 内容安全拒答：H-02 ----------
@@ -296,7 +298,7 @@ test('DS-11 Web 映射必须产生 appRefusal 撤回帧', () => {
   assert.deepEqual(W.appFrameOf({ type: 'refusal' }), { type: 'appRefusal' });
 });
 
-test('DS-12 Web 拒答不得持久化 user/assistant 正文或发送成功 done', async () => {
+test('DS-12 Web 拒答不得持久化 assistant 正文或发送成功 done（v0.14.0 M-04：user 消息保留）', async () => {
   const sent = [];
   const persisted = [];
   const finished = [];
@@ -334,7 +336,11 @@ test('DS-12 Web 拒答不得持久化 user/assistant 正文或发送成功 done'
   } finally {
     globalThis.fetch = networkGuard;
   }
-  assert.equal(persisted.length, 0, '拒答不得调用正常消息落盘');
+  // v0.14.0（审计 M-04）：拒答是撤回终态——**不写 assistant 正文**；但 user 消息在发请求前落盘
+  // （与 Agent 路径一致，刷新后可编辑重发）。此前断言 persisted.length===0 把「丢问题」钉成了期望。
+  assert.deepEqual(persisted.map((m) => m.role), ['user'], '拒答只持久化 user 消息，不得写 assistant 正文');
+  assert.equal(persisted[0].content, '会触发拒答的问题', '拒答后保留用户问题原文');
+  assert.equal(JSON.stringify(persisted).includes('不得落盘的拒答正文'), false, '被撤回的拒答正文不得落盘');
   assert.equal(sent.some((frame) => frame.type === 'done' && frame.ok === true), false);
   assert.ok(sent.some((frame) => frame.type === 'appRefusal'), 'Web 必须发出撤回帧');
   assert.equal(finished.length, 1);

@@ -267,6 +267,10 @@ function virtualBytes(/** @type {number} */ byteLength) {
     baseUrl: 'https://api.deepseek.com',
     cleanupFiles: true,
     fileExpiresSeconds: 3600,
+    // v0.14.0（审计 M-01/M-02）：默认下发 max_tokens + 总超时/流空闲超时
+    maxTokens: 8192,
+    timeoutMs: 600000,
+    idleTimeoutMs: 60000,
   });
   assert.equal(normalizeAppApi({}).readUrl, true, 'readUrl 缺省默认 true');
   assert.equal(normalizeAppApi({}).title, true, 'title 缺省默认 true');
