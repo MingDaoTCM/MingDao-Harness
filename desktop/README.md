@@ -1,7 +1,7 @@
 # MingDao Harness 桌面版（Electron 薄壳）
 
 内置 WebUI 的桌面应用：主进程直接运行 MingDao 服务（127.0.0.1 随机端口 + 一次性访问令牌），
-窗口只加载本机地址；系统托盘常驻（关闭窗口最小化到托盘）、窗口大小/位置记忆、单实例锁、
+窗口只加载本机地址；系统托盘常驻（关闭窗口最小化到托盘；托盘图标缺失时降级为关窗即退出）、窗口大小/位置记忆、单实例锁、
 摄像头/通知等权限一律拒绝、外链走系统浏览器；打包版自动检查官网自托管 feed 更新（见下）。
 
 ## 开发运行
@@ -93,9 +93,27 @@ npm run dist:mac          # dmg（macOS 上运行）
 - **诚实边界**：本轮发布链路还没接入签名（feed 里没有 `.sig`），所以默认档仍是 `warn-and-install`；
   macOS/Windows 的**代码签名**（Gatekeeper/SmartScreen）是另一件事。
 
+## 原生菜单与快捷键（v0.14.0，审计 §6.1 / L-01）
+
+原生菜单**只保留「帮助」**（官网 / 检查更新 / 文档（Gitee）/ 问题反馈 / 分隔线 / 关于MingDao Harness）：
+- macOS：顶级菜单为 `[appMenu, 帮助]`——系统「应用菜单」承载 Cmd+Q/隐藏等，保留；「帮助」位于菜单栏最右。
+- Windows/Linux：顶级菜单只有「帮助」；窗口 `autoHideMenuBar: true` + `setMenuBarVisibility(false)`，
+  菜单栏默认隐藏，按 **Alt** 唤出。
+- 菜单数据/顺序/回调分派与快捷键判定在 `help-menu.js`（纯函数，零 Electron，`test/desktop-menu-help.js` 钉住）；
+  `main.js` 只负责接 Electron 对象。
+- **删菜单后的快捷键兜底**（`before-input-event` → `shortcutAction`）：剪贴板/撤销重做 Cmd/Ctrl+C/X/V/A/Z
+  （Shift+Z = redo）；关闭窗口 Cmd/Ctrl+W；缩放 Cmd/Ctrl + `=`/`+`/`-`/`0`；全屏 macOS Cmd+Ctrl+F、Windows/Linux F11；
+  开发态保留 Cmd/Ctrl+R 刷新与 F12 开发者工具（生产态不接管）。
+- 托盘菜单保持原有「打开 / 隐藏窗口 / 退出 MingDao Harness」。托盘图标缺失（`build/tray.png` 读不到/损坏）
+  时记日志 `托盘图标缺失：关闭窗口将直接退出` 并降级：关闭窗口不再拦截，Windows/Linux 关闭全部窗口即退出
+  （macOS 按系统惯例仍由 Dock/activate 重新打开，Cmd+Q 由 appMenu 提供）。
+- **未验证边界**：真实 Electron 各平台/输入法/多行选区下的快捷键分发、macOS 真机 Cmd+C/V/X/A/Z 与
+  Cmd+Q/Cmd+W、Windows/Linux Alt 唤出菜单栏需真机人工验收；单测只覆盖纯逻辑与源码接线。
+
 ## 结构
 
 - `main.js`：主进程（内置服务、窗口、托盘、菜单、自动更新）
+- `help-menu.js`：帮助菜单纯数据/纯函数、删菜单后的快捷键判定、托盘降级退出判定（零 Electron，可单测）
 - `deb-update.js`：deb 安装形态的更新纯函数（feed 解析 / 版本比较 / sha512 / 签名 URL / 安装计划）
 - `endpoint.js`：更新线路选择纯函数（香港/深圳候选、探测排序、24h 缓存、env 覆盖、镜像 404 回退链）
 - `update-verify.js`：更新包来源签名校验（ed25519 纯函数 + 内置公钥常量 + 三态决策 + 文案单源）

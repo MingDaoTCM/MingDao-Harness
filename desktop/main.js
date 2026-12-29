@@ -44,6 +44,10 @@ import {
 // v0.12.6（审计 H-01 / M-04）：导航 origin 精确比较、IPC 发送方校验、可信 root 白名单、
 // 统一 IPC 门也在这个纯逻辑层里（test/desktop-origin-ipc.js 逐条钉边界）。
 import { resolveInside, safeFileNameForSave, isAllowedAppOrigin, isTrustedIpcSender, createFileIpcGate } from './file-actions.js';
+// v0.14.0（审计 §6.1 / L-01 / M-09）：原生菜单只保留「帮助」、删菜单后的快捷键兜底、托盘降级时
+// 关窗即退出。判据都是纯函数（可零 Electron 单测），本文件只负责接 Electron 对象。
+// ⚠ 顶部静态 import 必须同步进 electron-builder.yml 的 files 白名单（smoke §138 派生式守卫）。
+import { applicationMenuTemplate, shortcutAction, shouldQuitOnAllClosed } from './help-menu.js';
 
 /**
  * v0.11.0（审计 P1）：**签名要求的唯一决策点**——打包版默认要求来源签名，无签名即拒绝；
@@ -109,6 +113,9 @@ function updLog(/** @type {string} */ msg) {
 let mainWindow = null;
 let tray = null;
 let quitting = false;
+// M-09：托盘图标缺失/损坏（负载降级）标志。为 true 时关闭窗口不拦截、全部窗口关闭即退出，
+// 与托盘的「关闭最小化到托盘」彻底互斥——不会出现无托盘却进程常驻后台的孤儿进程。
+let trayDegraded = false;
 
 // —— 窗口状态记忆（大小/位置，userData 下 JSON）——
 function windowStateFile() {
@@ -214,51 +221,25 @@ async function collectTrustedRoots() {
   return roots;
 }
 
+// v0.14.0（审计 §6.1）：原生菜单只保留「帮助」：macOS 为 [appMenu, help]（系统 appMenu 承载
+// Cmd+Q/隐藏，不属于被删的业务菜单），Windows/Linux 仅 [help]（菜单栏默认隐藏，Alt 唤出）。
+// 菜单项数据、顺序、分隔线与回调分派都在 help-menu.js（纯函数单测），这里只接 Electron 对象。
 function buildMenu() {
-  const template = [
-    ...(process.platform === 'darwin' ? [{ role: 'appMenu' }] : []),
-    { label: '文件', submenu: [{ role: 'quit', label: '退出 MingDao Harness' }] },
-    {
-      label: '编辑',
-      submenu: [
-        { role: 'undo', label: '撤销' },
-        { role: 'redo', label: '重做' },
-        { type: 'separator' },
-        { role: 'cut', label: '剪切' },
-        { role: 'copy', label: '复制' },
-        { role: 'paste', label: '粘贴' },
-        { role: 'selectAll', label: '全选' },
-      ],
-    },
-    {
-      label: '视图',
-      submenu: [
-        { role: 'reload', label: '刷新' },
-        { role: 'zoomIn', label: '放大' },
-        { role: 'zoomOut', label: '缩小' },
-        { role: 'resetZoom', label: '重置缩放' },
-        { type: 'separator' },
-        { role: 'togglefullscreen', label: '全屏' },
-        ...(isDev ? [{ role: 'toggleDevTools', label: '开发者工具' }] : []),
-      ],
-    },
-    {
-      label: '窗口',
-      submenu: [{ role: 'minimize', label: '最小化' }, { role: 'close', label: '关闭窗口' }],
-    },
-    {
-      role: 'help',
-      label: '帮助',
-      submenu: [
-        { label: '官网', click: () => shell.openExternal('https://harness.mingdao.ai') },
-        { label: '检查更新', click: () => checkUpdatesFromMenu() },
-        { label: '文档（Gitee）', click: () => shell.openExternal('https://gitee.com/MingDaoTCM/MingDao-harness') },
-        { label: '问题反馈（社区论坛）', click: () => shell.openExternal('https://harness.mingdao.ai/forum/') },
-        { label: '关于 MingDao Harness', click: () => dialog.showMessageBox({ title: '关于', message: 'MingDao Harness 桌面版', detail: `版本 v${app.getVersion()}\n零依赖 DeepSeek-V4 智能体框架\nhttps://harness.mingdao.ai` }) },
-      ],
-    },
-  ];
+  const template = applicationMenuTemplate(process.platform, {
+    openExternal: (url) => shell.openExternal(url),
+    checkUpdates: () => { void checkUpdatesFromMenu(); },
+    showAbout: () => showAboutDialog(),
+  });
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+/** 帮助菜单「关于MingDao Harness」：版本 / 简介 / 官网（沿用原有弹窗文案）。 */
+function showAboutDialog() {
+  dialog.showMessageBox({
+    title: '关于',
+    message: 'MingDao Harness 桌面版',
+    detail: `版本 v${app.getVersion()}\n零依赖 DeepSeek-V4 智能体框架\nhttps://harness.mingdao.ai`,
+  });
 }
 
 // 图标读取：打包后 build/ 位于 app.asar 内——nativeImage.createFromPath 对 asar 路径
@@ -277,7 +258,14 @@ function trayIcon() {
 
 function buildTray() {
   const icon = trayIcon();
-  if (!icon) return;
+  if (!icon) {
+    // M-09：托盘图标资源缺失/损坏，或 asar 打包异常 → 不能假装「最小化到托盘」。
+    // 留痕 + 置降级标志：close 不再拦截、window-all-closed 直接退出（见 shouldQuitOnAllClosed）。
+    trayDegraded = true;
+    appLog('托盘图标缺失：关闭窗口将直接退出');
+    return;
+  }
+  trayDegraded = false;
   tray = new Tray(icon);
   tray.setToolTip('MingDao Harness');
   tray.setContextMenu(
@@ -308,7 +296,8 @@ async function createWindow() {
     y: st.y,
     minWidth: 900,
     minHeight: 600,
-    autoHideMenuBar: false,
+    // v0.14.0（审计 §6.1）：只保留「帮助」顶级菜单，菜单栏默认隐藏（Alt 可唤出，见 setMenuBarVisibility）。
+    autoHideMenuBar: true,
     backgroundColor: '#0b0e14',
     title: 'MingDao Harness',
     icon: loadIcon('icon.png') || undefined,
@@ -325,6 +314,8 @@ async function createWindow() {
     },
   });
   mainWindow = win;
+  // 菜单栏默认不可见（Windows/Linux 按 Alt 唤出「帮助」）；macOS 无窗口内菜单栏，调用无副作用。
+  win.setMenuBarVisibility(false);
   // v0.9.2：下载期间窗口标题要显示"正在下载更新 NN%"（Linux 任务栏进度条多半不显示）。
   // 页面自身的 title 更新会把标题抢回去，所以下载期间拦掉 page-title-updated。
   win.on('page-title-updated', (e) => {
@@ -335,10 +326,40 @@ async function createWindow() {
   win.on('resize', () => saveWindowState(win));
   win.on('move', () => saveWindowState(win));
   win.on('close', (e) => {
-    // 关闭窗口 → 最小化到托盘（托盘菜单/菜单退出/Cmd+Q 才真正退出）
-    if (!quitting && tray) {
+    // 关闭窗口 → 最小化到托盘（托盘菜单「退出 MingDao Harness」/ Cmd+Q 才真正退出）。
+    // M-09：托盘降级（图标缺失）时不拦截——窗口真正销毁，交由 window-all-closed 退出进程。
+    if (!quitting && tray && !trayDegraded) {
       e.preventDefault();
       win.hide();
+    }
+  });
+
+  // v0.14.0（审计 §6.1 / L-01）：删除「编辑 / 视图 / 窗口」菜单后，macOS 上 Cmd+C/V/X/A/Z 的
+  // 菜单加速键随「编辑」菜单一起消失（Electron 已知行为）——用 before-input-event 兜底。
+  // 判定是纯函数 shortcutAction（test/desktop-menu-help.js 钉三平台矩阵）；这里只执行动作。
+  // 开发态保留 Cmd/Ctrl+R 刷新与 F12 DevTools；同时映射缩放（Cmd/Ctrl + =/-/0）、全屏
+  // （macOS Cmd+Ctrl+F、Windows/Linux F11）与关闭窗口（Cmd/Ctrl+W，原「窗口」菜单已删），
+  // 无菜单后这些能力不丢。
+  win.webContents.on('before-input-event', (event, input) => {
+    const decision = shortcutAction(input, process.platform, isDev);
+    if (!decision) return;
+    if (decision.preventDefault) event.preventDefault();
+    const wc = win.webContents;
+    switch (decision.action) {
+      case 'copy': wc.copy(); break;
+      case 'cut': wc.cut(); break;
+      case 'paste': wc.paste(); break;
+      case 'selectAll': wc.selectAll(); break;
+      case 'undo': wc.undo(); break;
+      case 'redo': wc.redo(); break;
+      case 'reload': wc.reload(); break;
+      case 'toggleDevTools': wc.toggleDevTools(); break;
+      case 'zoomIn': wc.setZoomLevel(Math.min(3, wc.getZoomLevel() + 0.5)); break;
+      case 'zoomOut': wc.setZoomLevel(Math.max(-3, wc.getZoomLevel() - 0.5)); break;
+      case 'resetZoom': wc.setZoomLevel(0); break;
+      case 'toggleFullscreen': win.setFullScreen(!win.isFullScreen()); break;
+      case 'closeWindow': win.close(); break;
+      default: break;
     }
   });
 
@@ -1884,8 +1905,10 @@ if (process.env.MINGDAO_DESKTOP_SMOKE === '1') {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
     else showMainWindow();
   });
-  // macOS 关闭全部窗口不退出（托盘/菜单退出）；其他平台托盘常驻
+  // v0.14.0（M-09）：macOS 关窗不退出（Dock 可重新激活）；Windows/Linux 有托盘则驻留托盘，
+  // 托盘图标缺失（降级）时关闭最后一个窗口必须退出——否则进程在后台常驻且没有任何可见入口。
+  // 判定逻辑在纯函数 shouldQuitOnAllClosed（test/desktop-menu-help.js 钉平台 × 托盘矩阵）。
   app.on('window-all-closed', () => {
-    // 交给托盘：不退出
+    if (shouldQuitOnAllClosed(process.platform, !!tray && !trayDegraded)) app.quit();
   });
 }

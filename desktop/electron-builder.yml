@@ -38,6 +38,8 @@ files:
   - file-actions.js
   # v0.13.1：自动更新配置（app-update.yml）存在性判定，main.js 顶部静态 import（--dir 开发构建守卫）。
   - updater-config.js
+  # v0.14.0：帮助菜单数据/快捷键兜底/托盘降级判定的纯函数层，main.js 顶部静态 import（审计 §6.1 / M-09）。
+  - help-menu.js
   - package.json
   - build/icon.png
   - build/tray.png
