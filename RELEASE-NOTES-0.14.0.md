@@ -66,7 +66,9 @@
 ## 7. 门禁（发布前本机）
 
 - typecheck 0 / strict 0 / doc-lint ✓ / preflight ✓ / smoke ✓ / run-all **126/126** / 视觉门禁 108/108 / 变异 **1622**（4 片）；
-- CI 六腿、Desktop、npm、feed、官网、镜像与 verify-release 实测见发布状态记录。
+- **CI 实测**（run 52565290696 @ 5d46f21，attempt 1）：六腿（Ubuntu 18/20/22/**24** + Windows 20 + macOS 20）全绿 **36m41s**（ubuntu20 36m19 最长、ubuntu24 28m42、ubuntu18 25m21、windows 19m43、ubuntu22 18m15、macOS 16m24）；dependency-audit ✓；`visual` 4 组合 / 20 屏 / 108 断言 ✓（attempt 1，1m18s）；38 套件步 3 条 Linux 腿 ✓；Windows shard3 32 批全过。
+- **coverage**：**76.1%**（CI ubuntu20 实测 29287/38497 code-lines；基线 74.8%，**+1.3pp**）· all-lines 53% · functions 82.9%。
+- **Windows 腿修复（test-only，2 个 commit）**：`1b56a57`（release-scripts 用 `cmd.exe /d /s /c + windowsVerbatimArguments` 调 npm.cmd；deb-update 补 `copy="$d/update.deb"` 静态断言）+ `5d46f21`（Windows 下 postversion 提交信息容忍 cmd 不展开 `$npm_package_version`）。
 
 ## 8. 未做 / 未验证（如实）
 
