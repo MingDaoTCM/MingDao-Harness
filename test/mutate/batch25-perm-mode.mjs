@@ -60,8 +60,8 @@ M.mutate({
 M.mutate({
   name: '⑥ 可见说明算出来却不再随 SSE 流下发',
   file: 'src/web/server.js',
-  from: '            : turnPerm.banner,',
-  to: "            : '',",
+  from: ': turnPerm.banner) + (riskOn ?',
+  to: ": '') + (riskOn ?",
   expect: ['可见说明（turnPerm.banner）必须真的随 SSE 流下发'],
   run: SEC,
 });

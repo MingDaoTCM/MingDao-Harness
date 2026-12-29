@@ -200,8 +200,8 @@ M.mutate({
 M.mutate({
   name: '⑭ E5 跳过文件不打印可见 warning',
   file: 'src/session.js',
-  from: '  if (skipped.length) {',
-  to: '  if (false) { // 变异：跳过时不再告警',
+  from: '  if (!skipped.length) return;',
+  to: '  if (true) return; // 变异：跳过时不再告警',
   expect: ['E5：必须打印可见 warning'],
   run: RUN,
 });

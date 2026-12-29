@@ -149,7 +149,8 @@ M.mutate({
   from: [
     '    // v0.13.0（MDH-L-007）：按当前 sessions 目录真实文件集合清理消息计数缓存——',
     '    // 外部删除/批量改名不留下的旧键（LRU 上限之外的又一道治理）。',
-    '    reconcileMessageCountCache(home);',
+    '    // v0.14.0（M-05）：列表请求路径全程异步——readdir/stat/计数读/头部预览都用 fs.promises。',
+    '    await reconcileMessageCountCacheAsync(home);',
   ].join('\n'),
   to: '    // 变异：不做 reconcile（旧键残留）',
   expect: ['GET /api/sessions 必须 reconcile 掉外部删除的缓存键'],

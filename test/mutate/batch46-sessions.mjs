@@ -106,8 +106,8 @@ M.mutate({
 M.mutate({
   name: '⑩ 缺失 ts 返回空串而不是 null',
   file: 'src/web/routes/domains/sessions.js',
-  from: "ts: typeof m.ts === 'string' && m.ts ? m.ts : null",
-  to: "ts: typeof m.ts === 'string' && m.ts ? m.ts : ''",
+  from: "      const allMessages = loaded.messages\n        .filter((m) => m.role === 'user' || m.role === 'assistant')\n        .map((m) => ({ role: m.role, content: m.content ?? '', ts: typeof m.ts === 'string' && m.ts ? m.ts : null }));",
+  to: "      const allMessages = loaded.messages\n        .filter((m) => m.role === 'user' || m.role === 'assistant')\n        .map((m) => ({ role: m.role, content: m.content ?? '', ts: m.ts.trim() }));",
   expect: ['缺失 ts 必须返回 null'],
   run: SEC,
 });

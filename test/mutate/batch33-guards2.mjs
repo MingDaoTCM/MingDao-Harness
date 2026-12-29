@@ -71,8 +71,8 @@ M.mutate({
 M.mutate({
   name: '⑥ §137 权限说明不再随 SSE 下发（turnPerm.banner 被替换）→ §144 banner 拒收',
   file: 'src/web/server.js',
-  from: '            : turnPerm.banner,',
-  to: '            : \'变异：丢失权限说明\',',
+  from: ': turnPerm.banner) + (riskOn ?',
+  to: ": '变异：丢失权限说明') + (riskOn ?",
   expect: ['显式权限必须压过预设声明的只读档'],
   run: SEC('144'),
 });

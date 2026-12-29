@@ -172,8 +172,8 @@ M.mutate({
 M.mutate({
   name: '⑮ 拒答仍走成功/落盘路径（DS-12 回归）',
   file: RUN,
-  from: "    if (refused) {\n      if (!refusalSent) send({ type: 'appRefusal', message: APP_REFUSAL_MESSAGE });\n      // 拒答也是一次真实上游调用：保留 usage 入账（审计需要），但**不落正文**。\n      await recordAppUsage(r.usage);\n      entry.status = 'failed';\n      entry.durationMs = Date.now() - entry.startedAt;\n      srvlog(`chat 应用模式拒答 ${taskId} 已撤回已流出正文，未写入会话 ${entry.durationMs}ms`);\n      finishChat(chatFailure(APP_REFUSAL_MESSAGE, ''));\n      return;\n    }\n    if (r.ok) {",
-  to: "    if (false) {\n      if (!refusalSent) send({ type: 'appRefusal', message: APP_REFUSAL_MESSAGE });\n      await recordAppUsage(r.usage);\n      entry.status = 'failed';\n      entry.durationMs = Date.now() - entry.startedAt;\n      srvlog(`chat 应用模式拒答 ${taskId} 已撤回已流出正文，未写入会话 ${entry.durationMs}ms`);\n      finishChat(chatFailure(APP_REFUSAL_MESSAGE, ''));\n      return;\n    }\n    if (r.ok || refused) { // 变异：拒答仍走成功/落盘路径",
+  from: "    if (refused) {\n      if (!refusalSent) send({ type: 'appRefusal', message: APP_REFUSAL_MESSAGE });\n      // 拒答也是一次真实上游调用：保留 usage 入账（审计需要），但**不落正文**。\n      // v0.14.0（M-04）：user 消息已在发请求前落盘（保留问题、可编辑重发）；这里绝不写 assistant 正文。\n      await recordAppUsage(r.usage);\n      entry.status = 'failed';\n      entry.durationMs = Date.now() - entry.startedAt;\n      srvlog(`chat 应用模式拒答 ${taskId} 已撤回已流出正文，会话保留 user 消息、不写 assistant ${entry.durationMs}ms`);\n      finishChat(chatFailure(APP_REFUSAL_MESSAGE, ''));\n      return;\n    }\n    if (r.ok) {",
+  to: "    if (false) {\n      if (!refusalSent) send({ type: 'appRefusal', message: APP_REFUSAL_MESSAGE });\n      // 拒答也是一次真实上游调用：保留 usage 入账（审计需要），但**不落正文**。\n      // v0.14.0（M-04）：user 消息已在发请求前落盘（保留问题、可编辑重发）；这里绝不写 assistant 正文。\n      await recordAppUsage(r.usage);\n      entry.status = 'failed';\n      entry.durationMs = Date.now() - entry.startedAt;\n      srvlog(`chat 应用模式拒答 ${taskId} 已撤回已流出正文，会话保留 user 消息、不写 assistant ${entry.durationMs}ms`);\n      finishChat(chatFailure(APP_REFUSAL_MESSAGE, ''));\n      return;\n    }\n    if (r.ok || refused) { // 变异：拒答仍走成功/落盘路径",
   expect: ['拒答不得调用正常消息落盘'],
   run: CONTRACT,
 });
