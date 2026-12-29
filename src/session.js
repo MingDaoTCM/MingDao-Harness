@@ -63,21 +63,73 @@ export function listSessionsDetailed(home) {
     }
   }
   list.sort((a, b) => b.mtime - a.mtime);
-  if (skipped.length) {
-    try {
-      const sample = skipped.slice(0, 3).map((s) => `${s.name}（${s.error}）`).join('、');
-      console.warn(
-        `[MingDao] ⚠ 会话列表：${skipped.length} 个会话文件无法读取，已跳过，不影响其余 ${list.length} 个会话：${sample}` +
-          (skipped.length > 3 ? ` 等 ${skipped.length} 个` : '')
-      );
-    } catch {}
+  warnSkippedSessionEntries(list, skipped);
+  return { list, skipped };
+}
+
+/**
+ * 会话列表的「跳过条目」可见告警（同步/异步共用同一文案）。
+ * @param {{file:string,name:string,mtime:number,size:number}[]} list
+ * @param {{file:string,name:string,error:string}[]} skipped
+ */
+function warnSkippedSessionEntries(list, skipped) {
+  if (!skipped.length) return;
+  try {
+    const sample = skipped.slice(0, 3).map((s) => `${s.name}（${s.error}）`).join('、');
+    console.warn(
+      `[MingDao] ⚠ 会话列表：${skipped.length} 个会话文件无法读取，已跳过，不影响其余 ${list.length} 个会话：${sample}` +
+        (skipped.length > 3 ? ` 等 ${skipped.length} 个` : '')
+    );
+  } catch {}
+}
+
+/**
+ * v0.14.0（M-05）：`listSessionsDetailed` 的**异步版**（`fs.promises.readdir/stat`）。
+ *
+ * 语义与同步版逐项一致：排除事件侧车/冲突备份；每个条目独立容错（失败只跳过并计数，绝不清空
+ * 整个列表）；按 mtime 降序；跳过条目打同一句可见告警。Web 请求路径（`GET /api/sessions`、
+ * `searchSessionsAsync`）必须用这一版——同步 readdir/stat 在网络盘/大量会话时同样会冻结事件循环。
+ * @param {any} home
+ * @returns {Promise<{list: {file:string,name:string,mtime:number,size:number}[], skipped: {file:string,name:string,error:string}[]}>}
+ */
+export async function listSessionsDetailedAsync(home) {
+  const dir = path.join(home, 'sessions');
+  /** @type {{file:string,name:string,mtime:number,size:number}[]} */
+  const list = [];
+  /** @type {{file:string,name:string,error:string}[]} */
+  const skipped = [];
+  let entries;
+  try {
+    entries = await fs.promises.readdir(dir);
+  } catch {
+    // 目录不存在/不可读：与同步版同语义，空列表是正确返回值。
+    return { list, skipped };
   }
+  for (const f of entries) {
+    if (!f.endsWith('.jsonl') || isEventLogName(f) || isConflictBackupName(f)) continue;
+    const file = path.join(dir, f);
+    try {
+      const st = await fs.promises.stat(file);
+      list.push({ file, name: f, mtime: st.mtimeMs, size: st.size });
+    } catch (err) {
+      const e = /** @type {any} */ (err);
+      skipped.push({ file, name: f, error: String(e?.code || e?.message || err) });
+    }
+  }
+  list.sort((a, b) => b.mtime - a.mtime);
+  warnSkippedSessionEntries(list, skipped);
   return { list, skipped };
 }
 
 /** @param {any} home */
 export function listSessions(home) {
   return listSessionsDetailed(home).list;
+}
+
+/** v0.14.0（M-05）：`listSessions` 的异步版（Web 请求路径用；CLI/REPL 继续用同步版）。
+ * @param {any} home @returns {Promise<{file:string,name:string,mtime:number,size:number}[]>} */
+export async function listSessionsAsync(home) {
+  return (await listSessionsDetailedAsync(home)).list;
 }
 
 /** @param {any} home */
@@ -534,6 +586,30 @@ function previewFromText(text) {
 }
 
 /**
+ * 头部没有首条 user 时的**有界摘要**（v0.14.0 M-05）：只从已读到的头部文本里取第一条有内容的
+ * 消息，绝不为了预览回退读整份文件。头部只有被截断的半行时返回 null（调用方折成 `(无内容)`）。
+ * @param {string} text
+ * @returns {string|null}
+ */
+function previewSummaryFromText(text) {
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    let m;
+    try {
+      m = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!m || typeof m !== 'object') continue;
+    if (!['system', 'user', 'assistant', 'tool'].includes(m.role)) continue;
+    const content = m.content == null ? '' : String(m.content);
+    const s = content.split('\n')[0].trim().slice(0, 60);
+    if (s) return s;
+  }
+  return null;
+}
+
+/**
  * 只读文件头 PREVIEW_HEAD_BYTES 字节（v0.7.1 性能：会话列表 N×2 全文件读的一半来源）。
  * 头部没覆盖整个文件时，丢弃被截断的最后半行，避免把它当坏行误判。
  * @param {string} file
@@ -559,13 +635,58 @@ function readPreviewHead(file) {
   }
 }
 
+/**
+ * v0.14.0（M-05）：`readPreviewHead` 的异步版（`fs.promises` open/fstat/read）。
+ * 同样只读头部 PREVIEW_HEAD_BYTES 字节，并丢弃被截断的最后半行。
+ * @param {string} file
+ * @returns {Promise<string>}
+ */
+async function readPreviewHeadAsync(file) {
+  let fh = null;
+  try {
+    fh = await fs.promises.open(file, 'r');
+    const size = (await fh.stat()).size;
+    const len = Math.min(size, PREVIEW_HEAD_BYTES);
+    const buf = Buffer.alloc(len);
+    if (len > 0) await fh.read(buf, 0, len, 0);
+    let text = buf.toString('utf8');
+    if (len < size && !text.endsWith('\n')) {
+      const cut = text.lastIndexOf('\n');
+      text = cut >= 0 ? text.slice(0, cut) : '';
+    }
+    return text;
+  } finally {
+    if (fh) {
+      try {
+        await fh.close();
+      } catch {}
+    }
+  }
+}
+
 /** @param {any} file */
 export function sessionPreview(file) {
   try {
-    // 首条用户消息必在头部：找到即返回；找不到（首条超长 / 首条非 user / 文件极小）再读全量兜底。
+    // v0.14.0（M-05）：只读头部 PREVIEW_HEAD_BYTES 字节；头部没有首条 user 时按头部摘要/空返回，
+    // **不再回退整文件 readFileSync**（长会话/超长首行会让会话列表 N×全量读）。
     const found = previewFromText(readPreviewHead(file));
     if (found) return found;
-    return previewFromText(fs.readFileSync(file, 'utf8')) || '(无内容)';
+    return previewSummaryFromText(readPreviewHead(file)) || '(无内容)';
+  } catch {
+    return '(无法读取)';
+  }
+}
+
+/**
+ * v0.14.0（M-05）：`sessionPreview` 的异步版——Web 会话列表（`GET /api/sessions`）必须用它。
+ * 只读头部 PREVIEW_HEAD_BYTES 字节（`fs.promises`），找不到首条 user 就返回头部摘要/空。
+ * @param {any} file
+ * @returns {Promise<string>}
+ */
+export async function sessionPreviewAsync(file) {
+  try {
+    const head = await readPreviewHeadAsync(file);
+    return previewFromText(head) || previewSummaryFromText(head) || '(无内容)';
   } catch {
     return '(无法读取)';
   }
@@ -636,8 +757,9 @@ export function searchSessions(home, keyword, { limit = 20 } = {}) {
  * @param {any} home @param {any} keyword */
 export async function searchSessionsAsync(home, keyword, { limit = 20 } = {}) {
   const kw = String(keyword ?? '').trim();
-  if (!kw) return listSessions(home).slice(0, limit);
-  const sessions = listSessions(home);
+  // v0.14.0（M-05）：Web 检索的列表遍历也必须走异步版（readdir/stat 不再阻塞事件循环）。
+  const sessions = (await listSessionsDetailedAsync(home)).list;
+  if (!kw) return sessions.slice(0, limit);
   const idx = await syncSessionIndexAsync(home, sessions);
   return matchSessions(sessions, idx, kw, limit);
 }

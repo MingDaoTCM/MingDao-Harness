@@ -1028,6 +1028,161 @@ export async function readEventsAsync(eventFile) {
 }
 
 /**
+ * 尾读块大小（v0.14.0 M-05）：`readAfter` 从 EOF 反向按块扫描游标边界，只读 `[offset, EOF)`。
+ * 与 `TAIL_BYTES` 同量级（64KB）：近尾游标（断线重连/游标补齐）读取量只与「after 之后的事件」有关，
+ * 不再随整份日志线性增长。
+ */
+const AFTER_TAIL_BLOCK = 64 * 1024;
+
+/**
+ * 读文件指定字节区间（同步；读取量 = 调用方要求的区间，不整份读）。
+ * 循环读满：`readSync` 对普通文件通常一次读满，但不假设它一定读满。
+ * @param {string} file @param {number} start @param {number} len
+ * @returns {Buffer}
+ */
+function readByteRangeSync(file, start, len) {
+  let fd = -1;
+  try {
+    fd = fs.openSync(file, 'r');
+    const buf = Buffer.alloc(len);
+    let off = 0;
+    while (off < len) {
+      const n = fs.readSync(fd, buf, off, len - off, start + off);
+      if (!n) break;
+      off += n;
+    }
+    return off === len ? buf : buf.subarray(0, off);
+  } finally {
+    if (fd >= 0) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
+/**
+ * v0.14.0（M-05）：`readByteRangeSync` 的异步版（`fs.promises`；Web 请求路径用）。
+ * @param {string} file @param {number} start @param {number} len
+ * @returns {Promise<Buffer>}
+ */
+async function readByteRangeAsync(file, start, len) {
+  let fh = null;
+  try {
+    fh = await fs.promises.open(file, 'r');
+    const buf = Buffer.alloc(len);
+    let off = 0;
+    while (off < len) {
+      const { bytesRead } = await fh.read(buf, off, len - off, start + off);
+      if (!bytesRead) break;
+      off += bytesRead;
+    }
+    return off === len ? buf : buf.subarray(0, off);
+  } finally {
+    if (fh) {
+      try {
+        await fh.close();
+      } catch {}
+    }
+  }
+}
+
+/**
+ * 在覆盖文件 `[windowStart, EOF)` 的 `buf` 里，从后往前找**最后一条 seq<=after 的完整行**，
+ * 返回**该行行首**的文件字节偏移（即尾读起点，边界行本身也读进来、由最终 `seq>after` 过滤掉）。
+ * 判据：
+ *   · 找到 seq<=after → 按 seq 单调，该行及其后续行才可能含 `seq>after` 的事件，更早的字节无需读取；
+ *   · 扫到文件头都没找到 → 0（整份都是 `seq>after`，需要读全文，如 after=0 以外的极小游标）；
+ *   · 窗口首行行首不可确认（可能跨块被截断）→ null，由调用方向前扩窗后再扫。
+ * 行首是否可确认只看两个事实：窗口内看到了前一个 `\n`，或窗口就是文件头——不做启发式猜测。
+ * 空行/坏行（seq 解析不出）跳过；与 `lastSeqInWindow` 一样只认可解析正整数 seq。
+ * @param {Buffer} buf @param {number} windowStart @param {number} after
+ * @returns {number|null}
+ */
+function tailReadBoundary(buf, windowStart, after) {
+  let lineEnd = buf.length;
+  if (lineEnd > 0 && buf[lineEnd - 1] === 0x0a) lineEnd -= 1; // 末尾换行不属于最后一行
+  while (lineEnd > 0) {
+    const nl = buf.lastIndexOf(0x0a, lineEnd - 1);
+    if (nl < 0) {
+      if (windowStart > 0) return null; // 行首不可确认，需向前扩窗
+      const seq = seqOfLine(buf.toString('utf8', 0, lineEnd));
+      if (seq > 0 && seq <= after) return windowStart;
+      return 0;
+    }
+    // 当前完整行 = [nl+1, lineEnd)；行首是 nl+1。
+    const seq = seqOfLine(buf.toString('utf8', nl + 1, lineEnd));
+    if (seq > 0 && seq <= after) return windowStart + nl + 1;
+    lineEnd = nl; // 上一行的末尾（不含这个 \n）
+    if (lineEnd === 0) {
+      if (windowStart > 0) return null;
+      return 0;
+    }
+  }
+  return windowStart > 0 ? null : 0;
+}
+
+/**
+ * 尾读并解析 `[boundary, EOF)`（同步）。返回值形状与 `readEvents` 一致：
+ * 文件不存在按空流（旧会话正常形态），其余读失败 `{ok:false}`。
+ * `skipped` 只统计**实际读到的后缀**里的坏行/未知类型行（更早的字节不再读取）。
+ * @param {string} file @param {number} after @param {number} size
+ * @returns {ReadEventsResult}
+ */
+function readAfterSuffixSync(file, after, size) {
+  try {
+    let windowStart = Math.max(0, size - AFTER_TAIL_BLOCK);
+    let buf = readByteRangeSync(file, windowStart, size - windowStart);
+    for (;;) {
+      const boundary = tailReadBoundary(buf, windowStart, after);
+      if (boundary !== null) {
+        const { events, skipped } = parseEventsText(buf.subarray(Math.max(0, boundary - windowStart)).toString('utf8'));
+        return { ok: true, error: null, events, skipped };
+      }
+      // 只读新露出的前缀并拼到已读文本前面：总读取量 = 最终窗口大小，而不是每次扩窗都重读。
+      const grow = Math.min(windowStart, Math.max(buf.length, AFTER_TAIL_BLOCK));
+      const nextStart = windowStart - grow;
+      const prefix = readByteRangeSync(file, nextStart, grow);
+      buf = Buffer.concat([prefix, buf]);
+      windowStart = nextStart;
+    }
+  } catch (err) {
+    const e = /** @type {any} */ (err);
+    if (String(e?.code || '') === 'ENOENT') return { ok: true, error: null, events: [], skipped: 0 };
+    return { ok: false, error: String(e?.message ?? err), events: [], skipped: 0 };
+  }
+}
+
+/**
+ * v0.14.0（M-05）：`readAfterSuffixSync` 的异步版（`fs.promises`；Web `/api/events` 用）。
+ * 与同步版同一边界判据、同一解析函数、同一读取量上界。
+ * @param {string} file @param {number} after @param {number} size
+ * @returns {Promise<ReadEventsResult>}
+ */
+async function readAfterSuffixAsync(file, after, size) {
+  try {
+    let windowStart = Math.max(0, size - AFTER_TAIL_BLOCK);
+    let buf = await readByteRangeAsync(file, windowStart, size - windowStart);
+    for (;;) {
+      const boundary = tailReadBoundary(buf, windowStart, after);
+      if (boundary !== null) {
+        const { events, skipped } = parseEventsText(buf.subarray(Math.max(0, boundary - windowStart)).toString('utf8'));
+        return { ok: true, error: null, events, skipped };
+      }
+      const grow = Math.min(windowStart, Math.max(buf.length, AFTER_TAIL_BLOCK));
+      const nextStart = windowStart - grow;
+      const prefix = await readByteRangeAsync(file, nextStart, grow);
+      buf = Buffer.concat([prefix, buf]);
+      windowStart = nextStart;
+    }
+  } catch (err) {
+    const e = /** @type {any} */ (err);
+    if (String(e?.code || '') === 'ENOENT') return { ok: true, error: null, events: [], skipped: 0 };
+    return { ok: false, error: String(e?.message ?? err), events: [], skipped: 0 };
+  }
+}
+
+/**
  * 从游标处读取事件（v0.7.0 §1.1 切片 B1）：`GET /api/events?after=` 的数据源。
  *
  * **两套编号域（别混）**：本文件所有的 seq 都是**事件日志游标**——每个会话跨轮单调
@@ -1063,9 +1218,11 @@ export function readAfter(eventFile, afterSeq = 0) {
   if (tail.lastSeq === 0 || after >= tail.lastSeq) {
     return { ok: true, error: null, events: [], lastSeq: tail.lastSeq, skipped: 0 };
   }
-  // 需要中间段：尾窗给不出 `after` 之后的事件，退化为整份解析（after 远离末尾时的既有全量路径；
-  // `events.idx` 字节偏移侧车是 v0.8 的事，本版只做到「近尾不整份」）。
-  const read = readEvents(file);
+  // v0.14.0（M-05）：需要 after 之后的事件时不再整份读+filter——从 EOF 反向按 64KB 块定位
+  // 「最后一条 seq<=after」的行边界，只读并解析 `[offset, EOF)`。after=0 本来就要全部事件，
+  // 直接整份读（省掉一次反向扫描）；after>0 的近尾读取量只与「after 之后的事件」有关。
+  // skipped 只统计实际读到的后缀里的坏行（更早的字节不再读取；与追平路径 skipped=0 同口径）。
+  const read = after === 0 ? readEvents(file) : readAfterSuffixSync(file, after, tail.size);
   if (!read.ok) return { ok: false, error: read.error, events: [], lastSeq: tail.lastSeq, skipped: read.skipped };
   return { ok: true, error: null, events: read.events.filter((ev) => ev.seq > after), lastSeq: tail.lastSeq, skipped: read.skipped };
 }
@@ -1090,7 +1247,8 @@ export async function readAfterAsync(eventFile, afterSeq = 0) {
   if (tail.lastSeq === 0 || after >= tail.lastSeq) {
     return { ok: true, error: null, events: [], lastSeq: tail.lastSeq, skipped: 0 };
   }
-  const read = await readEventsAsync(file);
+  // v0.14.0（M-05）：与同步版同一条尾读路径（异步 fs.promises 读块 + 同一尾读边界判据）。
+  const read = after === 0 ? await readEventsAsync(file) : await readAfterSuffixAsync(file, after, tail.size);
   if (!read.ok) return { ok: false, error: read.error, events: [], lastSeq: tail.lastSeq, skipped: read.skipped };
   return { ok: true, error: null, events: read.events.filter((ev) => ev.seq > after), lastSeq: tail.lastSeq, skipped: read.skipped };
 }

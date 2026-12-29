@@ -37,12 +37,61 @@ export function safeHref(url) {
  * 行内元素：**入参必须已经是转义后的文本**（顺序：先 esc 再转换，禁止把原文直插 HTML）。
  * 支持 `code` / **bold** / *italic* / [text](https?://url)。
  * 聊天正文与预览共用这一份规则（此前两套正则的斜体 / 链接判定不同）。
+ *
+ * v0.14.0（M-07）：先把 code span 提取成占位符，只对代码 span **之外**的文本执行
+ * bold/italic/link，最后回填 `<code>`——代码里的 `**a**` / `a*b*c` / `[x](url)`
+ * 不再被二次解析（v0.13.2 合并共享解析器时引入的回归）。
+ * 占位符由输入里不存在的哨兵拼成（不含 `*[]()` 等规则字符）；回填用 split 而非
+ * `replace` 的替换串，避免代码内容里的 `$&` / `$1` 被当成替换语法。
+ * 未闭合（或空）的反引号按字面量处理，后面的文本仍正常解析（与旧正则口径一致）。
  * @param {string} escaped
  * @returns {string}
  */
 export function inlineMarkdown(escaped) {
-  return escaped
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
+  const src = String(escaped ?? '');
+  // 从输入里挑一个**不存在的单个字符**作哨兵（私用区优先）。单字符且不在输入里，
+  // 所以与相邻输入字符拼接也不会意外组成哨兵（早期用「NUL 重复」会在输入含 NUL 时错位）。
+  let nonce = '';
+  for (let cp = 0xe000; cp <= 0xf8ff; cp += 1) {
+    const ch = String.fromCodePoint(cp);
+    if (!src.includes(ch)) {
+      nonce = ch;
+      break;
+    }
+  }
+  if (!nonce) {
+    // 极端输入（含全部私用区）：退回 ASCII 之外的控制字符（生成 HTML 用不到）。
+    for (let cp = 0x0001; cp <= 0x001f; cp += 1) {
+      const ch = String.fromCodePoint(cp);
+      if (!src.includes(ch)) {
+        nonce = ch;
+        break;
+      }
+    }
+  }
+  if (!nonce) nonce = '\u0000';
+  /** @type {string[]} */
+  const codes = [];
+  let masked = '';
+  let i = 0;
+  while (i < src.length) {
+    if (src[i] !== '`') {
+      masked += src[i];
+      i += 1;
+      continue;
+    }
+    const close = src.indexOf('`', i + 1);
+    // 未闭合 / 空 span：反引号按字面量保留，继续扫描后续文本（旧版 `[^`]+` 同样不匹配）。
+    if (close < 0 || close === i + 1) {
+      masked += '`';
+      i += 1;
+      continue;
+    }
+    masked += nonce + String(codes.length) + nonce;
+    codes.push(src.slice(i + 1, close));
+    i = close + 1;
+  }
+  let out = masked
     .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
     .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<i>$2</i>')
     .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, label, url) => {
@@ -51,6 +100,12 @@ export function inlineMarkdown(escaped) {
       if (!safeHref(raw)) return m;
       return '<a href="' + String(url) + '" target="_blank" rel="noopener">' + label + '</a>';
     });
+  if (codes.length) {
+    const parts = out.split(nonce);
+    // 占位符成对出现：parts = [文本, 索引, 文本, 索引, ..., 文本]。
+    out = parts.map((part, k) => (k % 2 === 1 ? '<code>' + (codes[Number(part)] ?? '') + '</code>' : part)).join('');
+  }
+  return out;
 }
 
 /**

@@ -7,13 +7,13 @@ import path from 'node:path';
 // 该变异必须仍可运行并被 session-read-path ⑰ 的读取计数抓到（v0.13.2 M-14）。
 import { eventFileFor, readAfter, readAfterAsync, readLastEventSeq } from '../../../session-events.js';
 import {
-  listSessions,
+  listSessionsAsync,
   loadSession,
   loadSessionAsync,
   rewriteSession,
   searchSessionsAsync,
   relativeTime,
-  sessionPreview,
+  sessionPreviewAsync,
 } from '../../../session.js';
 import { sanitizeTitle, renameSessionFile, titleModel } from '../../../titles.js';
 import { deleteSessionFamily } from '../../../session-files.js';
@@ -46,7 +46,19 @@ function sessionMeta(file, name, stat = null) {
 }
 
 /**
- * 进程内消息计数缓存：key=file → {mtimeMs, size, messageCount}（照 cachestats.js 的 mtime+size 范式）。
+ * v0.14.0（M-05）：`sessionMeta` 的异步版（Web 会话列表用；计数走 `sessionMessageCountAsync`）。
+ * @param {string} file @param {string} name
+ * @param {{mtimeMs?: number, size?: number}|null} [stat]
+ * @returns {Promise<{messageCount:number,title:string}>}
+ */
+async function sessionMetaAsync(file, name, stat = null) {
+  return { messageCount: await sessionMessageCountAsync(file, stat), title: name.replace(/\.jsonl$/, '') };
+}
+
+/**
+ * 进程内消息计数缓存：key=file → {mtimeMs, size, messageCount, chatCount}（照 cachestats.js 的 mtime+size 范式）。
+ * v0.14.0（M-05）：条目新增 `chatCount`（user/assistant 条数）——`/api/session?limit` 的
+ * `totalMessages` 直接取它，热路径才能只读尾部；与 `messageCount` 在同一次文件解析里算出。
  *
  * v0.13.0（报告1 MDH-L-007）：模块级 Map 必须有界。长期运行且会话被外部删除/批量变化时，
  * 旧键只增不减（常规 UI 删除虽有 delete，但外部删文件/重建不会走这些路径）。现在：
@@ -59,7 +71,7 @@ const messageCountCache = new Map();
 
 /**
  * 把键移到队尾并写入（最近使用）；超上限时淘汰队首最旧键。
- * @param {string} key @param {{mtimeMs:number, size:number, messageCount:number}} entry
+ * @param {string} key @param {{mtimeMs:number, size:number, messageCount:number, chatCount:number}} entry
  */
 function rememberMessageCount(key, entry) {
   messageCountCache.delete(key); // 先删再 set：Map 的插入顺序即 LRU 顺序
@@ -110,6 +122,59 @@ export function reconcileMessageCountCache(home) {
 }
 
 /**
+ * v0.14.0（M-05）：`reconcileMessageCountCache` 的异步版（`fs.promises.readdir`；Web 列表用）。
+ * 语义与同步版一致：只清本 home 的在缓存但磁盘已不存在的键；readdir 失败不动缓存。
+ * @param {string} home
+ * @returns {Promise<number>} 被清理的键数
+ */
+export async function reconcileMessageCountCacheAsync(home) {
+  const dir = path.resolve(home, 'sessions');
+  /** @type {string[]} */
+  let names;
+  try {
+    names = await fs.promises.readdir(dir);
+  } catch {
+    return 0;
+  }
+  const live = new Set(names.map((n) => path.join(dir, n)));
+  let removed = 0;
+  for (const key of [...messageCountCache.keys()]) {
+    if (path.dirname(key) !== dir) continue;
+    if (!live.has(key)) {
+      messageCountCache.delete(key);
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
+/**
+ * 解析 `.jsonl` 文本并统计消息数（同步/异步计数共用同一判据）。
+ *   · `messageCount`：四类角色（system/user/assistant/tool）消息总数——会话列表既有口径；
+ *   · `chatCount`：user/assistant 条数——`/api/session?limit` 的 `totalMessages` 口径。
+ * 坏行/空行跳过（与 `loadSession` / `parseSessionMessages` 同判据）；绝不让一行坏数据打挂计数。
+ * @param {string} raw
+ * @returns {{messageCount:number, chatCount:number}}
+ */
+function countSessionMessages(raw) {
+  let messageCount = 0;
+  let chatCount = 0;
+  for (const line of raw.split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const m = JSON.parse(line);
+      if (m && typeof m === 'object' && ['system', 'user', 'assistant', 'tool'].includes(m.role)) {
+        messageCount += 1;
+        if (m.role === 'user' || m.role === 'assistant') chatCount += 1;
+      }
+    } catch {
+      // 单行损坏只跳过该行：旧会话/半截写入都不能把整个列表打挂。
+    }
+  }
+  return { messageCount, chatCount };
+}
+
+/**
  * 读会话文件的消息计数。mtime+size 双键缓存：命中时不读文件；未命中才读全文件数行。
  * 追加/重写都会同时改 mtime 与 size，缓存自动失效（与 cachestats.js 的 `listCacheStatsStrict` 同款）。
  * @param {string} file 会话文件绝对路径
@@ -129,22 +194,64 @@ export function sessionMessageCount(file, stat = null) {
       rememberMessageCount(key, hit); // 命中即刷新 LRU 队尾
       return hit.messageCount;
     }
-    let messageCount = 0;
     const raw = fs.readFileSync(file, 'utf8');
-    for (const line of raw.split('\n')) {
-      if (!line.trim()) continue;
-      try {
-        const m = JSON.parse(line);
-        if (m && typeof m === 'object' && ['system', 'user', 'assistant', 'tool'].includes(m.role)) messageCount += 1;
-      } catch {
-        // 单行损坏只跳过该行：旧会话/半截写入都不能把整个列表打挂。
-      }
-    }
-    rememberMessageCount(key, { mtimeMs, size, messageCount });
+    const { messageCount, chatCount } = countSessionMessages(raw);
+    rememberMessageCount(key, { mtimeMs, size, messageCount, chatCount });
     return messageCount;
   } catch {
     // 文件在 readdir 之后被删除/无权限：计数按 0，元数据仍可返回。
     // 同时清掉旧键：外部删除后再以相同 mtime+size 重建时，绝不能用旧计数命中。
+    messageCountCache.delete(key);
+    return 0;
+  }
+}
+
+/** 异步计数的 in-flight 去重表（只存活于一次读期间；不参与 LRU/持久化）。 @type {Map<string, Promise<number>>} */
+const messageCountInflight = new Map();
+
+/**
+ * v0.14.0（M-05）：`sessionMessageCount` 的**异步版**（Web 列表请求路径用）。
+ *
+ * 与同步版共享同一份 mtime+size 缓存与同一 `countSessionMessages` 判据；缓存未命中时
+ * **仍要读并解析整份会话文件**（精确计数本质是 O(N)），但改用 `fs.promises.stat/readFile`
+ * 不再同步占用事件循环；同一文件的并发冷请求用 in-flight map 合并为一次读。
+ *
+ * 取舍（M-05 ①）：没有引入持久化 `.idx` 或「由事件日志增量维护计数」——它们会新增写入路径与
+ * 分叉风险（事件侧车可关闭/旧会话无事件），而列表热路径已经由 mtime+size 缓存做到 O(变更文件)；
+ * 冷路径只承担一次异步整文件读，峰值与旧实现相同但不阻塞 SSE/权限确认。
+ * @param {string} file 会话文件绝对路径
+ * @param {{mtimeMs?: number, size?: number}|null} [stat] listSessions 已拿到的 stat 信息（缺省内部异步 stat）
+ * @returns {Promise<number>}
+ */
+export async function sessionMessageCountAsync(file, stat = null) {
+  const key = path.resolve(String(file));
+  try {
+    const st = stat && Number.isFinite(Number(stat.mtimeMs)) && Number.isFinite(Number(stat.size))
+      ? stat
+      : await fs.promises.stat(file);
+    const mtimeMs = Number(st.mtimeMs);
+    const size = Number(st.size);
+    const hit = messageCountCache.get(key);
+    if (hit && hit.mtimeMs === mtimeMs && hit.size === size) {
+      rememberMessageCount(key, hit); // 命中即刷新 LRU 队尾
+      return hit.messageCount;
+    }
+    // 并发冷请求去重：同一文件同一 mtime+size 只读一次。
+    const pendingKey = `${key}\u0000${mtimeMs}\u0000${size}`;
+    const inflight = messageCountInflight.get(pendingKey);
+    if (inflight) return await inflight;
+    const task = (async () => {
+      const raw = await fs.promises.readFile(file, 'utf8');
+      const counts = countSessionMessages(raw);
+      rememberMessageCount(key, { mtimeMs, size, messageCount: counts.messageCount, chatCount: counts.chatCount });
+      return counts.messageCount;
+    })().finally(() => {
+      messageCountInflight.delete(pendingKey);
+    });
+    messageCountInflight.set(pendingKey, task);
+    return await task;
+  } catch {
+    // 与同步版同语义：文件在 readdir 之后被删除/无权限 → 计数按 0，并清掉旧键。
     messageCountCache.delete(key);
     return 0;
   }
@@ -533,6 +640,153 @@ function removeUndoBackup(backup) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// v0.14.0（M-05）：`/api/session?limit=N` 的尾读热路径
+// ---------------------------------------------------------------------------
+
+/** 会话尾读块大小（从 `.jsonl` EOF 反向按块定位最后 N 条 user/assistant 消息）。 */
+const CHAT_TAIL_BLOCK = 64 * 1024;
+
+/**
+ * 读文件指定字节区间（异步；仅读请求的区间，不整份读）。
+ * @param {string} file @param {number} start @param {number} len
+ * @returns {Promise<Buffer>}
+ */
+async function readSessionByteRangeAsync(file, start, len) {
+  let fh = null;
+  try {
+    fh = await fs.promises.open(file, 'r');
+    const buf = Buffer.alloc(len);
+    let off = 0;
+    while (off < len) {
+      const { bytesRead } = await fh.read(buf, off, len - off, start + off);
+      if (!bytesRead) break;
+      off += bytesRead;
+    }
+    return off === len ? buf : buf.subarray(0, off);
+  } finally {
+    if (fh) {
+      try {
+        await fh.close();
+      } catch {}
+    }
+  }
+}
+
+/**
+ * 在覆盖文件 `[windowStart, EOF)` 的 `buf` 里收集 user/assistant 消息（滚动只保留最后 `limit` 条）。
+ * `windowStart > 0` 时窗口首行可能跨块被截断：跳过它（`incompleteFirst:true` 表示连一个换行都没
+ * 看到），由调用方向前扩窗后重扫——绝不让半行 JSON 参与解析。
+ * @param {Buffer} buf @param {number} windowStart @param {number} limit
+ * @returns {{chatCount:number, last:any[], incompleteFirst:boolean}}
+ */
+function scanChatTail(buf, windowStart, limit) {
+  let from = 0;
+  if (windowStart > 0) {
+    const firstNl = buf.indexOf(0x0a);
+    if (firstNl < 0) return { chatCount: 0, last: [], incompleteFirst: true };
+    from = firstNl + 1;
+  }
+  let chatCount = 0;
+  /** @type {any[]} */
+  const last = [];
+  while (from < buf.length) {
+    let nl = buf.indexOf(0x0a, from);
+    if (nl < 0) nl = buf.length;
+    const line = buf.toString('utf8', from, nl);
+    from = nl + 1;
+    if (!line.trim()) continue;
+    let m;
+    try {
+      m = JSON.parse(line);
+    } catch {
+      continue; // 坏行跳过：与 loadSession 的 parseSessionMessages 同口径（不参与计数/返回）
+    }
+    if (!m || typeof m !== 'object') continue;
+    if (m.role !== 'user' && m.role !== 'assistant') continue;
+    chatCount += 1;
+    last.push({ role: m.role, content: m.content ?? '', ts: typeof m.ts === 'string' && m.ts ? m.ts : null });
+    if (last.length > limit) last.shift();
+  }
+  return { chatCount, last, incompleteFirst: false };
+}
+
+/**
+ * `/api/session?limit=N` 的**尾读热路径**（v0.14.0 M-05）。
+ *
+ * 仅在消息计数缓存已有该文件当前 mtime+size 的 `chatCount` 时生效（通常刚被 `/api/sessions`
+ * 列表或本会话上一次全量读预热）：
+ *   · `totalMessages` = 缓存的 `chatCount`（user/assistant 总数），保证响应字段与旧实现一致；
+ *   · 从 `.jsonl` 尾部按 64KB 块倒读并解析，只滚动保留最后 `limit` 条 user/assistant 消息——
+ *     **不整份解析、不保留全量消息数组**（长会话打开时峰值内存与读取量都只与尾部有关）；
+ *   · 若尾部核对发现条数与缓存不一致（文件在 stat 与读取间变化/缓存异常）或读取失败，
+ *     返回 `{ok:false}`，由调用方回退 `loadSessionAsync` 全量路径，绝不返回半份数据。
+ *
+ * 取舍：`totalMessages` 必须精确，冷缓存时无法只靠尾部得出；此时不做「半份计数」，
+ * 直接走原有全量异步读（保留事件源对拍/悬空修补语义）并预热缓存，后续 limit 才走尾读。
+ * 热路径只读 `.jsonl` 尾：不读事件侧车、不触发事件源派生/修补（消息文件是兜底真源，
+ * 事件派生仅在逐条对拍通过时采用，两者对拍等价——见 `src/session.js#loadSessionAsync`）。
+ * @param {string} sessionPath
+ * @param {number} limit
+ * @returns {Promise<{ok:true, messages:any[], total:number}|{ok:false}>}
+ */
+async function readTailMessagesAsync(sessionPath, limit) {
+  const key = path.resolve(String(sessionPath));
+  try {
+    const st = await fs.promises.stat(sessionPath);
+    const hit = messageCountCache.get(key);
+    if (!hit || hit.mtimeMs !== st.mtimeMs || hit.size !== st.size || !Number.isInteger(hit.chatCount)) {
+      return { ok: false };
+    }
+    const total = hit.chatCount;
+    let windowStart = Math.max(0, st.size - CHAT_TAIL_BLOCK);
+    let buf = await readSessionByteRangeAsync(sessionPath, windowStart, st.size - windowStart);
+    let scan = scanChatTail(buf, windowStart, limit);
+    for (;;) {
+      // 已收集够 limit 条，或窗口已覆盖到文件头 → 可以给出结果。
+      if (!scan.incompleteFirst && (scan.chatCount >= limit || windowStart === 0)) {
+        if (total < scan.chatCount) return { ok: false }; // 缓存少算了（不可能）：回退全量
+        if (windowStart === 0 && scan.chatCount !== total) return { ok: false }; // 缓存与文件不一致：回退全量
+        const st2 = await fs.promises.stat(sessionPath);
+        if (st2.mtimeMs !== st.mtimeMs || st2.size !== st.size) return { ok: false }; // 读期间被改：回退全量
+        return { ok: true, messages: scan.last, total };
+      }
+      if (windowStart === 0) return { ok: false };
+      // 只读新露出的前缀并拼到已读文本前面：总读取量 = 最终窗口大小，不重复读。
+      const grow = Math.min(windowStart, Math.max(buf.length, CHAT_TAIL_BLOCK));
+      const nextStart = windowStart - grow;
+      const prefix = await readSessionByteRangeAsync(sessionPath, nextStart, grow);
+      buf = Buffer.concat([prefix, buf]);
+      windowStart = nextStart;
+      scan = scanChatTail(buf, windowStart, limit);
+    }
+  } catch {
+    return { ok: false };
+  }
+}
+
+/**
+ * 用一次全量 load 的结果预热消息计数缓存（含 `chatCount`），供后续 `/api/session?limit` 走尾读。
+ * 计数口径与 `countSessionMessages` 一致（四类角色总数 / user+assistant 数）；失败静默——
+ * 缓存优化绝不能反过来让会话读取失败。
+ * @param {string} sessionPath @param {any[]} messages
+ * @returns {Promise<void>}
+ */
+async function warmMessageCountCacheAsync(sessionPath, messages) {
+  try {
+    const st = await fs.promises.stat(sessionPath);
+    let messageCount = 0;
+    let chatCount = 0;
+    for (const m of messages) {
+      if (m && typeof m === 'object' && ['system', 'user', 'assistant', 'tool'].includes(m.role)) {
+        messageCount += 1;
+        if (m.role === 'user' || m.role === 'assistant') chatCount += 1;
+      }
+    }
+    rememberMessageCount(path.resolve(String(sessionPath)), { mtimeMs: st.mtimeMs, size: st.size, messageCount, chatCount });
+  } catch {}
+}
+
 /**
  * 会话域路由。命中返回 true，未命中返回 false。
  * @param {{req:any,res:any,method:any,p:any,url:any}} ctx
@@ -549,11 +803,12 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
     const q = url.searchParams.get('q');
     // v0.13.0（MDH-L-007）：按当前 sessions 目录真实文件集合清理消息计数缓存——
     // 外部删除/批量改名不留下的旧键（LRU 上限之外的又一道治理）。
-    reconcileMessageCountCache(home);
+    // v0.14.0（M-05）：列表请求路径全程异步——readdir/stat/计数读/头部预览都用 fs.promises。
+    await reconcileMessageCountCacheAsync(home);
     // v0.6.22（§3.84）：每项**只增** updatedAt / messageCount / title 三个字段；
     // file / mtime / label 的既有语义与顺序不变（前端 crumb、命令面板、同步等仍按旧字段消费）。
-    const decorate = (/** @type {any} */ s, /** @type {string} */ label) => {
-      const meta = sessionMeta(path.join(home, 'sessions', path.basename(s.name)), s.name, { mtimeMs: s.mtime, size: s.size });
+    const decorate = async (/** @type {any} */ s, /** @type {string} */ label) => {
+      const meta = await sessionMetaAsync(path.join(home, 'sessions', path.basename(s.name)), s.name, { mtimeMs: s.mtime, size: s.size });
       return {
         file: s.name,
         mtime: s.mtime,
@@ -563,10 +818,18 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
         title: meta.title,
       };
     };
-    const found = q
+    let found;
+    if (q) {
       // v0.6.30（E3）：请求路径必须走异步版——索引进程锁争用时不能冻结事件循环。
-      ? (await searchSessionsAsync(home, q, { limit: 30 })).map((/** @type {any} */ s) => decorate(s, `${relativeTime(s.mtime)} · ${s.snippet}`))
-      : listSessions(home).slice(0, 30).map((s) => decorate(s, `${relativeTime(s.mtime)} · ${sessionPreview(s.file)}`));
+      const results = await searchSessionsAsync(home, q, { limit: 30 });
+      found = await Promise.all(results.map(async (/** @type {any} */ s) => decorate(s, `${relativeTime(s.mtime)} · ${s.snippet}`)));
+    } else {
+      // v0.14.0（M-05）：列表遍历（readdir/stat）与头部预览都异步；预览只读头 8KB、不回退全量。
+      const list = await listSessionsAsync(home);
+      found = await Promise.all(
+        list.slice(0, 30).map(async (/** @type {any} */ s) => decorate(s, `${relativeTime(s.mtime)} · ${await sessionPreviewAsync(s.file)}`))
+      );
+    }
     json(res, 200, { ok: true, sessions: found });
     return true;
   }
@@ -574,9 +837,52 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
   if (method === 'GET' && p === '/api/session') {
     const file = url.searchParams.get('file');
     if (!file) return json(res, 400, { error: '缺少 file 参数' });
+    // v0.13.2（M-14）：长会话可选分页/限制——`limit=N` 只回最后 N 条 user/assistant 消息
+    // （响应附 totalMessages/truncated）。**不传 limit = 旧全量行为，响应字段原样不变**。
+    // v0.14.0（M-05）：limit 校验提前到任何文件读取之前（非法 limit 不再先触发一次全量 load）。
+    const limitRaw = url.searchParams.get('limit');
+    let limit = 0;
+    if (limitRaw !== null) {
+      if (!/^\d+$/.test(limitRaw) || !Number.isSafeInteger(Number(limitRaw)) || Number(limitRaw) < 1) {
+        return json(res, 400, { error: 'limit 必须是正整数（可省略 = 返回全部消息）' });
+      }
+      limit = Number(limitRaw);
+    }
     try {
+      const sessionPath = path.join(home, 'sessions', path.basename(file));
+      // v0.14.0（M-05）：limit 尾读热路径——消息计数缓存命中时只从 `.jsonl` 尾部倒读最后 limit 条
+      // user/assistant 消息（不整份解析/不保留全量数组），命中即提前返回；冷缓存或尾部核对
+      // 不一致则落入下方全量异步读（保留事件源对拍/悬空修补语义），并预热计数缓存供后续尾读。
+      if (limitRaw !== null) {
+        const tail = await readTailMessagesAsync(sessionPath, limit);
+        if (tail.ok) {
+          // 载入会话时聚焦其工作空间（P3-4）：全局默认切到该会话的目录，前端下拉同步显示
+          const wsDir = getSessionWorkspace(path.basename(file));
+          const ws = workspaceForDir(wsDir);
+          if (wsDir && path.resolve(wsDir) !== path.resolve(state.workingDir)) {
+            state.workingDir = wsDir; // 审计 P2-5：仅在目录不同时才切换，减少全局状态抖动
+            if (ws) await touchWorkspace(ws.name);
+          }
+          const lastSeq = readLastEventSeq(eventFileFor(path.join(home, 'sessions', path.basename(file)))).lastSeq;
+          json(res, 200, {
+            ok: true,
+            // 热路径只返回尾部滚动窗口里的最后 limit 条（scanChatTail 已按 limit 截好）。
+            messages: tail.messages,
+            totalMessages: tail.total,
+            truncated: tail.total > limit,
+            workspace: ws?.name || null,
+            taskState: loadTaskState(path.basename(file)),
+            lastEventSeq: lastSeq,
+          });
+          return true;
+        }
+      }
       // v0.13.2（M-14）：/api/session 读路径走真正异步版（fs.promises 读会话 + 异步事件读/修补）。
       const loaded = await loadSessionAsync(path.join(home, 'sessions', path.basename(file)), deps.cfg);
+      // v0.14.0（M-05）：预热计数缓存（含 chatCount）——后续 limit 请求可走尾读，列表计数也可复用。
+      // 只在本次就是 limit 冷回退时预热：普通全量读取不改变后续 limit 的既有全量路径语义
+      // （web-async-io ㉒ / batch129 ⑪ 仍覆盖「limit 真正截断」这条路径）。
+      if (limitRaw !== null) await warmMessageCountCacheAsync(sessionPath, loaded.messages);
       // 载入会话时聚焦其工作空间（P3-4）：全局默认切到该会话的目录，前端下拉同步显示
       const wsDir = getSessionWorkspace(path.basename(file));
       const ws = workspaceForDir(wsDir);
@@ -586,14 +892,6 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
       }
       // v0.13.2（M-14）：长会话可选分页/限制——`limit=N` 只回最后 N 条 user/assistant 消息
       // （响应附 totalMessages/truncated）。**不传 limit = 旧全量行为，响应字段原样不变**。
-      const limitRaw = url.searchParams.get('limit');
-      let limit = 0;
-      if (limitRaw !== null) {
-        if (!/^\d+$/.test(limitRaw) || !Number.isSafeInteger(Number(limitRaw)) || Number(limitRaw) < 1) {
-          return json(res, 400, { error: 'limit 必须是正整数（可省略 = 返回全部消息）' });
-        }
-        limit = Number(limitRaw);
-      }
       const allMessages = loaded.messages
         .filter((m) => m.role === 'user' || m.role === 'assistant')
         .map((m) => ({ role: m.role, content: m.content ?? '', ts: typeof m.ts === 'string' && m.ts ? m.ts : null }));

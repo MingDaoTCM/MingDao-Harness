@@ -8,7 +8,8 @@
 //   ② `readAfter` 真游标化：after 追平/超尾时不再整份解析（坏行在中间、尾窗干净即可证明）；
 //   ③ `loadSession` 对同一会话只 `readEvents` 一次（派生与修补共用同一份产物）；
 //   ④ `diffMessages` 结构化比较：普通消息零序列化，且与原整段 stringify **逐字节等价**；
-//   ⑤ `sessionPreview` 只读文件头 8KB（找不到才读全量兜底）；消息计数用 mtime+size 缓存；
+//   ⑤ `sessionPreview` 只读文件头 8KB（找不到首条 user 也不回退全量：按头部摘要/空）；
+//      消息计数用 mtime+size 缓存；
 //   ⑥ 性能守卫：只断言「读取字节 < 全文件一半」，不断言具体毫秒（避免负载假红）。
 //
 // 运行：node test/session-read-path.js（不依赖网络）
@@ -262,8 +263,24 @@ const Routes = await import(pathToFileURL(path.join(srcDir, 'web', 'routes', 'do
   const huge = 'x'.repeat(20000);
   const long = path.join(base, 'preview-long.jsonl');
   fs.writeFileSync(long, JSON.stringify({ role: 'user', content: huge }) + '\n');
-  assert.equal(S.sessionPreview(long), huge.slice(0, 60), 'sessionPreview 首行超长（>8KB）时必须读全量兜底取到首条 user');
-  ok('⑬ sessionPreview 超长首行（>8KB）读全量兜底');
+  // v0.14.0（M-05）：头部没有首条 user（超长首行被截断）时不再整文件回退，按头部摘要/空返回。
+  let fullReads = 0;
+  const savedReadFileSync = fs.readFileSync;
+  fs.readFileSync = /** @type {any} */ (
+    function (...args) {
+      fullReads += 1;
+      return savedReadFileSync.apply(fs, /** @type {any} */ (args));
+    }
+  );
+  let longPreview = '';
+  try {
+    longPreview = S.sessionPreview(long);
+  } finally {
+    fs.readFileSync = savedReadFileSync;
+  }
+  assert.equal(longPreview, '(无内容)', 'sessionPreview 首行超长（>8KB）不得整文件回退，按头部摘要/空返回');
+  assert.equal(fullReads, 0, 'sessionPreview 首行超长不得调用 readFileSync 全量读');
+  ok('⑬ sessionPreview 超长首行（>8KB）：不整文件回退，按头部摘要/空返回');
 
   const nonUser = path.join(base, 'preview-nonuser.jsonl');
   fs.writeFileSync(nonUser, JSON.stringify({ role: 'system', content: 'sys' }) + '\n' + JSON.stringify({ role: 'user', content: 'hi' }) + '\n');
