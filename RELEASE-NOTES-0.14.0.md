@@ -1,6 +1,6 @@
 # MingDao Harness v0.14.0 发布说明
 
-> 状态：**已发布**（tag `v0.14.0`）
+> 状态：**已验证**（tag `v0.14.0`）
 > 主题：**v0.13.2 审计修复（H-01/H-02/H-03 等）+ UI 优化（帮助菜单 / 增强提示词）+ Web 应用模式图片（Files）+ 发布治理**
 > 性质：**minor**（含新功能与新配置）
 > 依据：`../MingDao-Harness-v0.13.2-代码审计报告.md`、`../MingDao-Harness-v0.13.2-UI优化示意.html`；分诊 `docs/PLAN-v0.14.0.md`
@@ -81,3 +81,4 @@
 ## 状态记录
 
 - 2026-12-29T17:17:51.576Z | 状态：已发布 | commit：29eef9588c530626bd91bc2ff4cb77539f50ea6d | runner：local/darwin/node24 | by：agent-60 | note：v0.14.0 版本 bump 提交；tag v0.14.0 随此树打
+- 2026-12-29T19:01:20.234Z | 状态：已验证 | commit：87e468885c36294d213bcd601a4449e89ca1b2af | runner：local/darwin/node24 | by：verify-release | note：verify-release：四平台/feed/npm 一致性校验通过
