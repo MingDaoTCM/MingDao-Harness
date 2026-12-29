@@ -11,19 +11,63 @@
 > tarball 与 tag 树的 sha256，已写入 RELEASE-CHECKLIST），并在下一个版本重新发布修正后的包。
 > 桌面版 / GitHub Release / feed / 镜像的 0.9.0 **没有**此问题。**已在 v0.9.1 修正 npm 包。**
 
-## v0.13.2（2026-12-27）— 真机 UOS 20 安装器 argv 修复（v0.13.1 的 args 仍是 pkexec 形态）
+## v0.14.0（2026-12-29）— v0.13.2 审计修复（H-01/H-02/H-03 等）+ UI 优化（帮助菜单 / 增强提示词）+ Web 应用模式图片（Files）+ 发布治理
 
-> patch。v0.13.1 的 UOS 20 修复没生效：用户真机仍「系统 deb 安装器返回退出码 1」；
-> **同一个 .deb 双击则正常**；macOS / Windows 更新正常。
+> **minor**。依据 `../MingDao-Harness-v0.13.2-代码审计报告.md` + `../MingDao-Harness-v0.13.2-UI优化示意.html`；分诊见 `docs/PLAN-v0.14.0.md`。
 >
-> - **根因（argv 形态）**：v0.13.1 把 `cmd` 从 `pkexec` 改成 `deepin-deb-installer`，却把 `args` 留成 pkexec 时代的
->   `[installer, deb]`。Node 的 `spawn(cmd, args)` 组成 `argv = [cmd, ...args]` → 安装器收到
->   `[installer, installer, deb]`：它把 argv[1]（安装器可执行文件自己）当待安装文件 → 校验失败、退出码 1（无日志/无窗口）。
->   手动双击时文件管理器传的是 `[installer, deb]` → 正常。**cmd 是安装器时 args 只能是 `[deb]`；cmd 是 pkexec 时 args 才是 `[installer, deb]`。**
-> - **修**：`desktop/deb-update.js` installer 分支 `args: [p]`（`fallbackHint` 仍是 `<installer> <deb>`，不变）；注释写明 Node spawn argv 语义。
-> - **守卫**：`test/deb-update.js` ⑪f 改断言 `args === ['/tmp/x.deb']` + **argv 形态断言**（`argv=[cmd,...args]` 恰好 `[installer, deb]`、argv[1] 是 .deb）；
->   `batch107` ③ 重新锚定（cmd 改回 pkexec + pkexec 形态 args）；`batch122` ② **反向**（`[p]` → `[installer, p]` 的回归变异，19/19 抓到）。
-> - 未验证：UOS 20 真机（待用户）；其余同 v0.13.1。
+> **审计高优先（H）**
+> - **H-01 应用模式无法停止**：`app-mode-run` 的 `appAbort` 现注册 `entry.abortHandler` → `/api/abort` 返回 `stopped:1`、上游 signal 中止、
+>   `done{aborted:true,status:'aborted'}`；新增 `test/app-mode-abort.js`（真 HTTP + mock 慢 SSE）。
+> - **H-02 跨模式协议投影**：`app-projection.js` 新增 `contentForAgent`/`projectHistoryForAgent`；Agent 路径请求边界把 Anthropic 块数组投影为纯文本（
+>   system 首条 / withJournal 之后，磁盘原样；`onCompact` 重写前还原 rawBlocks）；应用模式回放仍拿原始块含 `signature`。
+> - **H-03 沙箱凭证屏蔽**：`bash.js` 新增 `sandboxMaskPaths`/`buildBwrapArgs`/`guardSandboxCwd` —— bwrap 在 `--ro-bind / /` 与 cwd bind 之后用
+>   `--tmpfs`/`--ro-bind /dev/null` 遮蔽 `$MINGDAO_HOME`、`~/.ssh`、`~/.gnupg`、`~/.aws`、`~/.kube`、`~/.docker`、`~/.netrc`、`~/.git-credentials` 等 12 类；
+>   `safe` + `cwd=/` 降级 readonly 并可见；auto+沙箱 off 的权限 banner 附风险提示；SECURITY.md 边界表补第 6 条。
+>
+> **应用模式客户端收口（M-01..M-04、M-06、L-02、L-03）**
+> - **M-01**：`streamAppChat` 返回 `truncatedByLength`（`stop_reason=max_tokens`）；Web `done` 帧 `status:'capped'` + note；CLI 提示；新增 `appApi.maxTokens`（默认 8192）并真正下发。
+> - **M-02**：`idleTimeoutMs`（默认 60s）+ 总超时；仅「尚未收到任何 SSE 事件」前对 429/502/503/504/网络错误退避重试 ≤2 次（尊重 Retry-After）；Web idle banner。
+> - **M-03**：流内 `error` usage 改浅合并（保留 message_start 的 input/cache）。
+> - **M-04**：发送前先落盘 user（失败/拒答也保留问题）；成功只追加 assistant。
+> - **M-06**：聚合上限 8MiB / SSE 单行 1MiB / blocks 500，超限可读失败并保留已产出。
+> - **L-02** ASR 失败不记成本；**L-03** `appApi.baseUrl` 拒 query/hash + 地点逗号告警。
+>
+> **Web/桌面应用模式图片支持（Files API）**
+> - 新 `src/web/app-files.js`（复用 CLI 的 purpose/MIME/预算口径）：附件图片 dataURL → `uploadAppFile`（`rich_layout_recognition`；`expires_after` = `appApi.fileExpiresSeconds`，默认 3600）→
+>   本轮 user content `[text(persistText), {type:'document', source:{type:'file', file_id}}]`（DS-16：图片也一律 document 块）；无图仍是纯字符串。
+> - 成功 / 上游失败 / 拒答 / 中止 / 上传中途失败 **均 DELETE**（`appApi.cleanupFiles=false` 可关）；删除失败发含 `file_id` 的 banner；上传失败 → error 不发请求；
+>   `filePages` 有图传 `null` → costComplete false「未完整计价」。落盘 user 仍是 `persistText` 字符串（含 `[图片：name]` 占位），第二轮回放正常。
+> - 前端：`appModeAttachmentGate` 放行图片；附件/data 去向/aria 文案改「Files 上传 · 1 小时过期 · 对话结束删除」。
+> - **M-11 设置补齐**：`POST /api/config` 接受 `appApi` 七子字段（enabled/safetyLevel/maxTokens/cleanupFiles/fileExpiresSeconds/maxTurns/model，非法 400）；
+>   `/api/state` 暴露 `appApi`；设置面板新增安全等级 / 最大 token / 保留秒数 / 自动删除 / 历史轮数 + 只读实际模型与接收方 origin；
+>   `recipient` 改 `resolveAppEndpoint().origin` 实际 origin；`maxTurns` 1–50 默认 8，裁剪发 banner「应用模式仅带最近 N 轮对话」。
+>
+> **UI 优化（审计 §6 + UI 示意）**
+> - **§6.1 原生菜单只保留「帮助」**：新 `desktop/help-menu.js`（纯数据/纯函数）；macOS `[appMenu, help]`，Win/Linux 仅 `[help]` + `autoHideMenuBar`；
+>   帮助 5 项：官网 / 检查更新 / 文档（Gitee）/ 问题反馈 / ─ / 关于MingDao Harness；删「编辑」后 `before-input-event` 兜底
+>   Cmd/Ctrl+C·X·V·A·Z（Shift=redo）、Cmd/Ctrl+W、缩放、全屏、dev 的 R/F12；**M-09** 托盘缺失 → `window-all-closed` 真退出（+ appLog 降级标志）。
+> - **§6.2 增强提示词**：新 `src/prompt-enhance.js`（清洗/围栏/输出清洗/20s 超时）+ `POST /api/enhance-prompt`（1–4000 字、并发 2、每分钟 10、无 Key 503、本地模型可用、
+>   `titleModel`+`helperProvider`、`recordAuxUsageAsync('prompt-enhance')`）；前端 `#enhanceBar`（输入框下）+ `#enhancePanel`（优化前后对照 / 替换输入 / 重新优化 / 撤销 / 关闭 /
+>   Esc / 25s 超时 / 输入已变不覆盖 / 全 textContent）+ `⌘/Ctrl+I`；不自动发送；`send()` 未改。
+> - **§6.3**：Web 顶栏 `?` 帮助菜单（5 项 + 版本；桌面壳隐藏；<560 进 ⋯）；应用模式状态 chip（官方 / 自建网关 / 未开启 + 说明 + 去设置）。
+> - **M-07**：`markdown-core.inlineMarkdown` 行内 code span 先占位再解析强调/链接 → `` `**a**` `` 不再变 `<code><b>a</b></code>`。
+>
+> **性能 / 测试**
+> - **M-05**：`/api/sessions` 列表全程异步（readdir/stat/计数/预览）；`sessionPreview` 只读 8KB 头；`readAfter/readAfterAsync` 尾读 64KB 块；
+>   `limit` 热路径只读尾部块并缓存预热。`test/session-read-perf.js` 9 项。
+> - **M-10**：完整 CSP（`default-src 'self'` + 主题内联脚本 sha256 hash）；`test/web-security-headers.js`。
+> - 新测试：`app-mode-abort`、`app-mode-lifecycle`、`prompt-enhance`、`web-app-files`、`cross-mode-projection`、`sandbox-secrets`、`web-security-headers`、
+>   `desktop-menu-help`、`forum-announce`、`release-governance`、`markdown-inline-code`、`session-read-perf` → run-all **114 → 126 套**。
+> - 变异 **1452 → 1622 条 / 110 批**（batch131 26、132 18、133 27、134 26、135 27、136 18、137 28）。
+>
+> **发布治理 / 文档（M-12~M-14、L-04）**
+> - **论坛公告自动化**：`scripts/forum-announce.mjs` / `npm run forum:announce -- <ver>`（幂等查重 → ssh 追加 posts.jsonl → API 回验；`--dry-run`/`--force`）。
+> - **docs/RELEASE-POLICY.md**（语义化版本纪律 / 发布列车 / 单一真源 / 验证机器化 / 反馈闭环）；RELEASE-CHECKLIST 加公告与 SHA256SUMS 步骤。
+> - **README/README.en** 安装 URL 钉 `v0.14.0` tag；`scripts/gen-sha256sums.mjs`；`coverage-baseline.json` 元数据补 version/srcFiles/commit（floor 不变）。
+> - **M-09/M-12 部分**：SECURITY 支持版本/sign 句（随 H-03 一并）、ARCHITECTURE 110 模块。
+>
+> **未做 / 延期（`docs/PLAN-v0.14.0.md`）**：**M-08 结构拆分**（app.js / createAgent）→ v0.15.0；Playwright 真浏览器 e2e（本轮用视觉门禁 + 假 DOM）；
+> live 契约扩展（thinking/read_url/refusal/title/多轮）；L-05 注释考古 / RELEASE-NOTES 迁移；npm OIDC/provenance、tag 签名；Linux+bwrap 真机（CI Linux 才会跑）。
 
 ## v0.13.2（2026-12-27）— UOS 20 argv 修复 + v0.13.0 计划剩余项（U4 / H-07 / M-08 / U6 / M-11..14 / M-05 / M-15 / M-17 / M-01 / 真实契约）
 
