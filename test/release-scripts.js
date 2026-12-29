@@ -82,8 +82,22 @@ const ok = (name) => {
 
     // 改动待提交文件。
     fs.writeFileSync(path.join(tmp, 'CHANGELOG.md'), '## v9.9.9\n\n- changed\n');
-    const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-    const runPostversion = () => spawnSync(npm, ['run', 'postversion', '--silent'], { cwd: tmp, encoding: 'utf8', env: gitEnv });
+    // v0.14.0（Windows 腿实测）：Windows 上 npm.cmd **不能**用无 shell 的 spawnSync 调
+    // （Node ≥18.20.2 / CVE-2024-27980 起同步 EINVAL → status=null → 本套件在 Windows 基线全红，
+    // batch113 的 5 条变异因此 baseline-red）。与 test/run-all.mjs 同口径：显式 cmd.exe /d /s /c
+    // + windowsVerbatimArguments + shell:false（不用 shell:true，避免 DEP0190 弃用告警）。
+    const runPostversion = () => {
+      if (process.platform === 'win32') {
+        return spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', '"npm run postversion --silent"'], {
+          cwd: tmp,
+          encoding: 'utf8',
+          env: gitEnv,
+          shell: false,
+          windowsVerbatimArguments: true,
+        });
+      }
+      return spawnSync('npm', ['run', 'postversion', '--silent'], { cwd: tmp, encoding: 'utf8', env: gitEnv });
+    };
     const count = () => Number(git(['rev-list', '--count', 'HEAD']).stdout.trim());
 
     // 失败的 pre-commit 钩子：postversion 必须非零退出（--no-verify / || true 会让它假装成功）。

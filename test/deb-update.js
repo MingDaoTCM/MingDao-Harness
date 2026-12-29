@@ -402,6 +402,10 @@ const FEED_OK = [
   assert.equal(S.includes('TMPDIR'), false, '临时目录不得用调用方可影响的 $TMPDIR（固定 /tmp 下由 root mktemp -d 0700）');
   assert.match(S, /mktemp -d \/tmp\/mingdao-deb-verify\.XXXXXX/, 'root 专属临时目录必须是 /tmp 下的 mktemp -d 0700（sticky 位防同用户替换）');
   assert.match(S, /cp -- "\$deb" "\$copy"/, '必须先把 .deb 复制到 root 专属目录（对副本算 hash / 装副本）');
+  // v0.14.0（Windows 腿实测）：`copy` 必须指向 root 专属目录里的固定文件名 `$d/update.deb`。
+  // ⑪i 的真实执行在 Windows 上跳过（无 /bin/sh）→ 没有这条静态断言时 batch125 ⑭
+  // （copy 直接指向 /tmp 原文件）在 Windows 上 exit 0 逃逸。Linux/macOS 仍由 ⑪i-1 行为断言兜底。
+  assert.match(S, /copy="\$d\/update\.deb"/, '副本路径必须是 root 专属目录里的固定名 $d/update.deb（不得直接指向 $deb 原路径）');
   assert.match(S, /got=\$\(sha512sum -- "\$copy"\)/, '必须对 **副本** 算 sha512sum（不是 /tmp 原文件）');
   assert.match(S, /if \[ "\$got" != "\$want" \]; then/, '副本 sha512 必须与 argv 里 feed 的期望值逐字比较');
   assert.match(S, /"\$dpkgbin" -i "\$copy"/, '通过后必须对 **同一份 root 副本** dpkg -i（不存在"校验 A、安装 B"）');
