@@ -388,3 +388,23 @@ run-all **73/73** · 变异 **1008 条 4/4 片全中** · 截图暗/亮各 5 张
 - Windows 仅纯函数覆盖（路径校验）。
 - 能力矩阵的 WebUI — 是**弱断言**（只保证 `src/web/app.js` 无该能力参数/端点字面量，无法覆盖动态拼 URL 的否定命题）；
 - 平台名：node 取 `process.platform`；浏览器/Electron 渲染进程无 `process`（本轮不改后端注入字段），按 UA 归一到 `process.platform` 同名集合（darwin/linux/win32）。
+
+---
+
+## 16. v0.14.0 实施状态（2026-12-29，审计 §6.2 / §6.3）
+
+| 项 | 状态 | 说明 |
+| --- | --- | --- |
+| **§6.2 增强（优化）提示词** | ✅ 完成 | 后端 `src/prompt-enhance.js`：`sanitizeEnhanceInput`（控制字符/换行/trim/1–4000 字）、`buildEnhanceMessages`（system 规则 + `<<< >>>` 数据围栏，输入含围栏标记时自适应加长）、`sanitizeEnhanceOutput`（代码围栏/说明前缀/首尾引号/4000 截断）、`enhancePrompt`（`tools:[]`/`maxTokens:2048`/`temperature:0.3`/`reasoningEffort:'low'`/可中止 signal，超时与外部 signal 竞速）、`createEnhanceLimiter`（并发 ≤2 + 每分钟 ≤10，`retryAfterMs`）。路由 `POST /api/enhance-prompt`（`web/routes/domains/misc.js`）：body `{text}` 校验 400、无 Key 503 引导、本地端点无 Key 可用、20s AbortController + 客户端断开中止、`titleModel`+`helperProvider` 选模型、`recordAuxUsageAsync(..., 'prompt-enhance')` 记账、响应 `{ok:true,text,model}`；不写会话/记忆/日志正文，应用模式开启时仍走普通 provider。前端：`#enhanceBar`（输入框下方、与 `#composer` 同宽；左「✨ 增强提示词」、右应用模式 chip + 模型·权限）；`#enhancePanel`（`#appDestBar` 与 `#composer` 之间；优化前/后两栏 + 替换输入/重新优化/撤销/关闭；`role=region aria-label="提示词优化结果" aria-live="polite"`；全部 `textContent`）；状态机/纯视图在 `viewmodel.js`（`enhanceSnapshot`/`enhanceReduce`/`enhancePanelView`/`enhanceApplyPlan`/`enhanceButtonView`）：空输入 disabled、请求中 `aria-busy` 再点取消、25s 客户端超时、请求序号防过期响应、输入已变化不自动覆盖（提示可手动替换）、`applied` 后保留撤销直到下次编辑、应用后光标落替换段末并派发 `input` 刷新高度/空态、Esc 取消并焦点回输入、本地模型显示「由本地模型优化」。快捷键 `⌘/Ctrl+I`：仅 WebUI 捕获并 `preventDefault`，浮层打开/焦点不在输入区时不触发（快捷键表与按钮 tooltip 已注明）。`send()` 未改，`enhanceInput()` 独立。 |
+| **§6.3 Web 帮助入口 `?`** | ✅ 完成 | 顶栏 `#helpBtn`（`aria-haspopup=menu aria-controls=helpMenu`）→ 非模态 popover `#helpMenu` 5 项：官网 / 检查更新 / 文档（Gitee）/ 问题反馈 / 关于 MingDao Harness（顺序与原生菜单一致，外链 `target=_blank rel=noopener noreferrer`）。「关于」显示版本（新增只读 `GET /api/version`，与 `package.json` 同源）；「检查更新」在 Web 端给出 npm/安装脚本/官网升级指引（不造 `/api/update`）；桌面壳检测到 `__MDH_DESKTOP__.isDesktop` 时隐藏 Web 按钮（原生「帮助」菜单承接）；`<560` 收进顶栏 `⋯` 的「? 帮助」。 |
+| **§6.3 应用模式状态 chip** | ✅ 完成 | `#enhanceBar` 右侧固定三态 chip：`应用模式未开启` / `应用模式 · DeepSeek 官方` / `应用模式 · 自建网关`（`viewmodel#appModeChipView`，与 `#appDestBar` 同源 `appModeGateCache`；本轮开关只影响强调态）。点击展开 `#appModePop` 说明（联网搜索 / 深度思考 / 阅读链接 + 实际模型/接收方/缺 Key/回落披露）与「去设置」（`openSettingsPanel('runtime')`）；复用统一 overlay 管理器（非模态、Esc 关闭、点击外关闭、焦点归还）。 |
+| **§6.3 顶栏控件收敛（≤5 主控件）** | ⏭ 未做 | 本轮顶栏新增帮助入口后为「运行 / ⌘K 搜索 / 设置 / 主题 / 更新 / 帮助」6 项（宽屏），未合并「更多」；`<560` 已收敛为 ☰ / 标题 / ⋯。风险与回归面较大，留下一轮。 |
+| **§6.3 术语 / Intl 相对时间 / 长会话提示 / 空态引导** | ⏭ 未做 | 沿用既有中文相对时间（`relativeTime`）；空态示例卡仍只填不发；术语表未统一。 |
+| **§6.2 空态/无 Key 引导** | ✅ 已有 | 面板错误态在 `no-key`/`no-provider` 时显示「去设置填 Key」按钮（打开 设置 › 模型与端点）；缺 Key 不丢草稿。 |
+
+**测试与门禁（v0.14.0）**：
+- 新增 `test/prompt-enhance.js`（11 组：后端纯函数/限流/超时/无 Key/并发/路由契约 + 前端纯视图/状态机 + DOM/源码接线），已加入 `test/run-all.mjs`；
+- 新增 `test/mutate/batch134-enhance-ui.mjs`（26 条，实跑 26/26 捕获）；
+- `node scripts/ui-visual-check.mjs --out /tmp/d-visual`：4 组合 × 5 屏、**108/108 断言**通过；`home` 屏关键 DOM 规则新增 `#enhanceBar`、增强入口（`#enhanceBtn` 或窄屏 `#composerMoreBtn`）、帮助入口（`#helpBtn` 或窄屏 `#hdrMoreBtn`），`headerControls` 纳入 `helpBtn` 量测（`test/ui-visual-check.js` fixture 同步）；
+- `npm run typecheck` / `typecheck:strict` 0 条；`node test/smoke.js` ✓；`node test/e2e-web.js` 24 项 ✓；`test/ui-a11y.js` / `test/ui-narrow.js` / `test/ui-u4.js` / `test/app-history-ui.js` / `test/ui-u6-consistency.js` / `test/app-ui-tokens.js` / `test/ui-appmode-setting.js` / `test/ui-app-attach.js` / `test/ui-h07-session-switch.js` / `test/viewmodel.js` 全部通过；`docs/ARCHITECTURE.md` 覆盖全部 109 个 `src/**/*.js`（含 `prompt-enhance.js`）。
+- 已知边界：未做真实 DeepSeek Key 在线改写（live-contract 仍 opt-in）；`⌘/Ctrl+I` 在浏览器/系统层仍可能因扩展或系统快捷键被抢占（WebUI 内已 preventDefault）；Linux/Windows 真机未验证；桌面壳隐藏 Web 帮助按钮仅按 `isDesktop` 前置判断，未在真实打包版逐项点验。

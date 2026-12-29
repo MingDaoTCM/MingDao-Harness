@@ -69,6 +69,10 @@ export const SCREEN_RULES = {
     { sel: '#sessions', mode: 'present', label: '会话列表' },
     { sel: '#input', mode: 'visible', label: '输入框' },
     { sel: '#sendBtn', mode: 'visible', label: '发送按钮' },
+    // v0.14.0 §6.2 / §6.3：增强提示词动作条 + 入口（<560 收进「⋯」）+ 帮助入口（<560 收进「⋯」）
+    { sel: '#enhanceBar', mode: 'visible', label: '增强提示词动作条' },
+    { sel: ['#enhanceBtn', '#composerMoreBtn'], mode: 'any-visible', label: '增强提示词入口（或窄屏「更多」）' },
+    { sel: ['#helpBtn', '#hdrMoreBtn'], mode: 'any-visible', label: '帮助入口（或窄屏「更多」）' },
     // <560px 顶栏收敛：设置/命令面板收进 #hdrMoreBtn 的「⋯」菜单（U2）；宽屏仍是直接按钮。
     { sel: ['#cfgBtn', '#hdrMoreBtn'], mode: 'any-visible', label: '设置入口（或窄屏「更多」）' },
     { sel: ['#paletteBtn', '#hdrMoreBtn'], mode: 'any-visible', label: '命令面板入口（或窄屏「更多」）' },
@@ -121,6 +125,10 @@ export const PROBE_SELECTORS = Array.from(
     '#cfgModal',
     '#cfgBtn',
     '#hdrMoreBtn',
+    '#helpBtn',
+    '#enhanceBar',
+    '#enhanceBtn',
+    '#appModeChip',
     '#paletteMask',
     '#paletteBtn',
     '#input',
@@ -286,7 +294,7 @@ export function probeInPage(selectors, runSelectors) {
 
   // v0.13.1（用户反馈：顶部右侧「运行」「搜索」「设置」挤在一起）：量每个可见顶部控件的盒宽/内容宽
   // —— #paletteBtn 曾固定 30px（.hdr-icon）却带「⌘K 搜索」文字 → scrollWidth 41 > clientWidth 28，溢出贴到邻居。
-  const headerControls = ['runEntryBtn', 'paletteBtn', 'cfgBtn', 'themeBtn', 'updateBtn']
+  const headerControls = ['runEntryBtn', 'paletteBtn', 'cfgBtn', 'themeBtn', 'updateBtn', 'helpBtn']
     .map((id) => document.getElementById(id))
     .filter((el) => el && isVisible(el))
     .map((el) => {

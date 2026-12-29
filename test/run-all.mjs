@@ -172,6 +172,8 @@ const SUITES = [
   ['ui-app-attach', 'node', ['test/ui-app-attach.js']],
   ['ui-u6-consistency', 'node', ['test/ui-u6-consistency.js']],
   ['ui-appmode-setting', 'node', ['test/ui-appmode-setting.js']],
+  // v0.14.0（审计 §6.2 / §6.3）：增强提示词端到端（后端纯函数+路由契约+前端视图/接线）+ Web 帮助入口 + 应用模式状态 chip
+  ['prompt-enhance', 'node', ['test/prompt-enhance.js']],
   ['agent-budget-outcome', 'node', ['test/agent-budget-outcome.js']],
   ['verify-npm-tarball', 'node', ['test/verify-npm-tarball.js']],
   ['release-gates-0.13.2', 'node', ['test/release-gates-0.13.2.js']],

@@ -3,9 +3,24 @@
 // v0.6.30（E3）：/api/memory 的写路径改用异步锁——v0.6.29 在这里用同步 withFileLockSync，
 // 实测锁争用会把 WebUI 事件循环冻结约 2 秒（SSE / 权限确认全部无响应）。
 import { loadMemory, writeMemoryAsync, dedupeMemoryAsync } from '../../../memory.js';
-import { recordUsage, listCacheStats, summarizeCacheStats, costBreakdown } from '../../../cachestats.js';
+import { recordUsage, recordAuxUsageAsync, listCacheStats, summarizeCacheStats, costBreakdown } from '../../../cachestats.js';
 import { costGuardStatus } from '../../../cost-guard.js';
 import { listPresets } from '../../../presets.js';
+import fs from 'node:fs';
+import { helperProvider, resolveProviderConfig } from '../../../providers/index.js';
+import { titleModel } from '../../../titles.js';
+import { isLocalBaseUrl } from '../../../model-caps.js';
+import {
+  ENHANCE_DEFAULT_TIMEOUT_MS,
+  ENHANCE_NO_KEY_ERROR,
+  ENHANCE_USAGE_REASON,
+  sanitizeEnhanceInput,
+  enhancePrompt,
+  createEnhanceLimiter,
+} from '../../../prompt-enhance.js';
+
+// 每进程一个限流器：并发 ≤2 + 每分钟 ≤10 次（审计 §6.2）。deps.enhanceLimiter 仅供单测注入。
+const ENHANCE_LIMITER = createEnhanceLimiter();
 
 /**
  * 杂项域路由。命中返回 true，未命中返回 false。
@@ -228,6 +243,109 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
       recent: entries.slice(-10).reverse(),
     });
     return true;
+  }
+
+  // —— 版本（v0.14.0 §6.3）：Web 帮助菜单「关于」显示用；不造 /api/update，仅只读版本号 ——
+  // 从包根 package.json 读取（与 npm 包版本同源）；读不到时返回空串（前端显示 v— 不造数）。
+  if (method === 'GET' && p === '/api/version') {
+    let version = '';
+    try {
+      const pkg = JSON.parse(fs.readFileSync(new URL('../../../../package.json', import.meta.url), 'utf8'));
+      version = String(pkg?.version || '');
+    } catch {}
+    json(res, 200, { ok: true, version });
+    return true;
+  }
+
+  // —— 增强（优化）提示词（v0.14.0，审计 §6.2）——
+  // 鉴权 / CSRF / Host 已由 routes/api.js 统一完成，这里只做：输入校验 → 无 Key 判定 → 限流 →
+  // 选辅助模型/provider → 20s 超时 + 客户端断开中止 → 记账 → 返回 { ok:true, text, model }。
+  // 只改写文本：不写会话 / 记忆 / 日志正文；应用模式开启时也走普通 provider（不调用 appApi）。
+  if (method === 'POST' && p === '/api/enhance-prompt') {
+    let body;
+    try {
+      body = await readBody(req, MAX_API_BODY);
+    } catch (/** @type {any} */ e) {
+      const status = Number(e?.status) >= 400 ? Number(e.status) : 400;
+      return json(res, status, { ok: false, code: 'bad-body', error: String(e?.message || e) });
+    }
+    const input = sanitizeEnhanceInput(body && body.text);
+    if (!input.ok) {
+      return json(res, 400, { ok: false, code: input.code || 'bad-input', error: input.error });
+    }
+    // 模型选择与现有辅助调用同源：路由开启时用 executor，否则用当前模型（titles.js#titleModel）。
+    const cfg = deps.cfg || {};
+    const model = titleModel(cfg, deps.state?.modelName || cfg.model || '');
+    const info = resolveProviderConfig(cfg, model) || {};
+    const cm = cfg?.customModels?.[model];
+    // 本地/内网端点（或显式 customModels.<名>.local/isLocal）无 Key 也可用；其余无 Key → 503 引导去设置。
+    const isLocal = isLocalBaseUrl(info.baseUrl) || cm?.local === true || cm?.isLocal === true;
+    if (!info.apiKey && !isLocal) {
+      return json(res, 503, { ok: false, code: 'no-key', error: ENHANCE_NO_KEY_ERROR });
+    }
+    const limiter = deps.enhanceLimiter && typeof deps.enhanceLimiter.acquire === 'function' ? deps.enhanceLimiter : ENHANCE_LIMITER;
+    const slot = limiter.acquire();
+    if (!slot.ok) {
+      try {
+        res.setHeader('Retry-After', String(Math.max(1, Math.ceil((Number(slot.retryAfterMs) || 0) / 1000))));
+      } catch {}
+      return json(res, 429, {
+        ok: false,
+        code: slot.code || 'rate-limit',
+        error: slot.error,
+        retryAfterMs: Math.max(0, Number(slot.retryAfterMs) || 0),
+      });
+    }
+    const timeoutMs = Number(deps.enhanceTimeoutMs) > 0 ? Number(deps.enhanceTimeoutMs) : ENHANCE_DEFAULT_TIMEOUT_MS;
+    const ac = new AbortController();
+    const timer = setTimeout(() => {
+      try {
+        ac.abort(new Error('enhance-timeout'));
+      } catch {}
+    }, timeoutMs);
+    const onClose = () => {
+      if (ac.signal.aborted) return;
+      try {
+        ac.abort(new Error('client-closed'));
+      } catch {}
+    };
+    try {
+      if (req && typeof req.on === 'function') req.on('aborted', onClose);
+    } catch {}
+    try {
+      if (res && typeof res.on === 'function') res.on('close', onClose);
+    } catch {}
+    try {
+      let provider;
+      try {
+        provider = await helperProvider(cfg, model, deps.provider);
+      } catch {
+        provider = null;
+      }
+      if (!provider || typeof provider.chat !== 'function') {
+        return json(res, 503, { ok: false, code: 'no-provider', error: '当前模型未配置可用的对话服务，请先到设置检查模型与端点' });
+      }
+      const result = await enhancePrompt({ text: input.text, provider, model, signal: ac.signal, timeoutMs });
+      if (result.ok) {
+        // 计费透明：辅助调用照常入账（reason = prompt-enhance），入账失败不影响已拿到的结果。
+        try {
+          await recordAuxUsageAsync(model, result.usage, ENHANCE_USAGE_REASON, { requestStartAt: result.requestStartAt });
+        } catch {}
+        return json(res, 200, { ok: true, text: result.text, model });
+      }
+      const code = result.code || 'upstream';
+      const status = code === 'timeout' ? 504 : code === 'aborted' ? 499 : code === 'bad-input' ? 400 : code === 'no-provider' ? 503 : 502;
+      return json(res, status, { ok: false, code, error: result.error || '优化失败，请重试' });
+    } finally {
+      clearTimeout(timer);
+      try {
+        if (req && typeof req.off === 'function') req.off('aborted', onClose);
+      } catch {}
+      try {
+        if (res && typeof res.off === 'function') res.off('close', onClose);
+      } catch {}
+      limiter.release();
+    }
   }
 
   return false;

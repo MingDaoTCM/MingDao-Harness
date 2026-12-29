@@ -71,6 +71,7 @@ function healthyScreen(combo, name) {
           { id: 'cfgBtn', left: 1026, right: 1056, width: 30, scrollWidth: 28, clientWidth: 28, overflow: 0 },
           { id: 'themeBtn', left: 1060, right: 1090, width: 30, scrollWidth: 28, clientWidth: 28, overflow: 0 },
           { id: 'updateBtn', left: 1094, right: 1124, width: 30, scrollWidth: 28, clientWidth: 28, overflow: 0 },
+          { id: 'helpBtn', left: 1128, right: 1158, width: 30, scrollWidth: 28, clientWidth: 28, overflow: 0 },
         ],
     activeElementId: '',
   };
@@ -143,9 +144,14 @@ try {
         }
       }
     }
-    for (const sel of ['#input', '#sendBtn', '#cfgModal', '#paletteMask', '#sessSheet', '#hdrMoreBtn']) {
+    for (const sel of ['#input', '#sendBtn', '#cfgModal', '#paletteMask', '#sessSheet', '#hdrMoreBtn', '#helpBtn', '#enhanceBar', '#enhanceBtn', '#appModeChip']) {
       assert.ok(V.PROBE_SELECTORS.includes(sel), '探针必须测量 ' + sel);
     }
+    // v0.14.0 §6.2 / §6.3：增强动作条/入口/帮助入口必须纳入 home 屏关键 DOM 规则（窄屏走「⋯」兜底）。
+    const homeRules = V.SCREEN_RULES.home;
+    assert.ok(homeRules.some((/** @type {any} */ r) => r.sel === '#enhanceBar' && r.mode === 'visible'), 'home 屏必须规则 #enhanceBar 可见');
+    assert.ok(homeRules.some((/** @type {any} */ r) => Array.isArray(r.sel) && r.sel.includes('#enhanceBtn') && r.sel.includes('#composerMoreBtn')), 'home 屏必须规则「增强入口或窄屏 ⋯」');
+    assert.ok(homeRules.some((/** @type {any} */ r) => Array.isArray(r.sel) && r.sel.includes('#helpBtn') && r.sel.includes('#hdrMoreBtn')), 'home 屏必须规则「帮助入口或窄屏 ⋯」');
     assert.ok(V.RUN_SELECTORS.includes('#runEntryBtn'), 'U2 新增的运行入口 #runEntryBtn 必须在宽松候选里');
     ok('① 矩阵：4 组合 / 5 屏 / 像素尺寸 / 每屏规则选择器都被探针覆盖（含 #runEntryBtn、#hdrMoreBtn）');
   }

@@ -1450,3 +1450,326 @@ export function appModeAttachmentGate(attachments) {
   }
   return { ok: true, images: 0, texts: list.length, error: '' };
 }
+
+// ============================================================================
+// v0.14.0 §6.2「增强（优化）提示词」：状态机 + 纯视图 + 应用计划（app.js 只做 DOM/网络糖衣）。
+// 目标：只改写输入，不自动发送、不写会话；可对比、可撤销；失败不影响原文。
+//   · 输入快照：enhanceSnapshot（选区非空 → 只优化选区；否则整段）
+//   · 状态机：enhanceReduce（idle → requesting → done → applied → undo / error / cancel；过期响应不得覆盖）
+//   · 应用计划：enhanceApplyPlan（输入未变 → 替换整段或原选区；输入已变 → 用户显式点击才整段覆盖）
+//   · 纯视图：enhanceButtonView（空输入 disabled / 请求中 aria-busy 可取消）、enhancePanelView（面板/按钮/提示）
+// ============================================================================
+
+/** 增强提示词初始状态（idle）。 */
+export function enhanceInitialState() {
+  return {
+    phase: 'idle', // idle | requesting | done | applied | error
+    seq: 0, // 请求序号：过期响应不得覆盖新结果
+    snapshot: null, // { value, text, start, end, whole }
+    before: '', // 优化前（发给模型的那段文本）
+    after: '', // 优化后（模型清洗后的结果）
+    model: '', // 实际使用的模型
+    local: false, // 是否本地模型（显示「由本地模型优化」）
+    error: '', // 行内错误文案
+    errorCode: '', // no-key / timeout / rate-limit / busy / upstream / …
+    undo: null, // 应用后保留的撤销快照 { value, start, end }，下次编辑清除
+  };
+}
+
+/**
+ * 记录本次要优化的文本快照：选区非空 → 只优化选区；否则整段输入。
+ * @param {{value?: any, selectionStart?: any, selectionEnd?: any}} [p]
+ * @returns {{value: string, text: string, start: number, end: number, whole: boolean}}
+ */
+export function enhanceSnapshot(p) {
+  const x = p || {};
+  const value = String(x.value == null ? '' : x.value);
+  const len = value.length;
+  let start = Number.isInteger(x.selectionStart) ? Number(x.selectionStart) : 0;
+  let end = Number.isInteger(x.selectionEnd) ? Number(x.selectionEnd) : 0;
+  if (start < 0) start = 0;
+  if (start > len) start = len;
+  if (end < start) end = start;
+  if (end > len) end = len;
+  const selected = value.slice(start, end);
+  if (selected.trim().length > 0) {
+    return { value, text: selected, start, end, whole: false };
+  }
+  return { value, text: value, start: 0, end: len, whole: true };
+}
+
+/**
+ * 应用计划（点「替换输入」时）：
+ *   · 输入未变（当前值 === 请求快照整段值）：整段 → 直接换成优化后；选区 → 只替换原选区；
+ *   · 输入已变：**不自动覆盖**——只有用户显式点击「替换输入」才整段覆盖（提示「输入已变化，可点击替换覆盖」）；
+ *   · 返回 { ok, value, cursor, mode }；cursor 为替换段末（应用后光标落点）。
+ * @param {{snapshot?: any, currentInput?: any, enhanced?: any}} [p]
+ * @returns {{ok: boolean, value: string, cursor: number, mode: 'all'|'selection'|'overwrite'|'noop'}}
+ */
+export function enhanceApplyPlan(p) {
+  const x = p || {};
+  const enhanced = String(x.enhanced == null ? '' : x.enhanced);
+  const currentInput = String(x.currentInput == null ? '' : x.currentInput);
+  const snap = x.snapshot;
+  if (!enhanced || !snap || typeof snap !== 'object') {
+    return { ok: false, value: currentInput, cursor: currentInput.length, mode: 'noop' };
+  }
+  const value = String(snap.value == null ? '' : snap.value);
+  const len = value.length;
+  let start = Number.isInteger(snap.start) ? Number(snap.start) : 0;
+  let end = Number.isInteger(snap.end) ? Number(snap.end) : len;
+  if (start < 0) start = 0;
+  if (start > len) start = len;
+  if (end < start) end = start;
+  if (end > len) end = len;
+  if (currentInput === value) {
+    const next = currentInput.slice(0, start) + enhanced + currentInput.slice(end);
+    const whole = start === 0 && end === value.length;
+    return { ok: true, value: next, cursor: start + enhanced.length, mode: whole ? 'all' : 'selection' };
+  }
+  return { ok: true, value: enhanced, cursor: enhanced.length, mode: 'overwrite' };
+}
+
+/**
+ * 增强按钮视图：空输入 disabled；请求中不禁用（aria-busy + 文案「优化中…（点此取消）」可再点取消）。
+ * @param {{input?: any, busy?: any}} [p]
+ * @returns {{disabled: boolean, busy: boolean, label: string, ariaBusy: string, ariaLabel: string, title: string}}
+ */
+export function enhanceButtonView(p) {
+  const x = p || {};
+  const input = String(x.input == null ? '' : x.input);
+  const busy = x.busy === true;
+  const hasText = input.trim().length > 0;
+  return {
+    disabled: !busy && !hasText,
+    busy,
+    label: busy ? '优化中…（点此取消）' : '✨ 增强提示词',
+    ariaBusy: busy ? 'true' : 'false',
+    ariaLabel: '增强提示词（只改写输入，不发送）',
+    title: busy ? '正在优化提示词——再次点击取消（Esc 也可取消）' : '增强提示词（只改写输入，不发送）· ⌘/Ctrl+I',
+  };
+}
+
+/**
+ * 增强面板纯视图（#enhancePanel）。所有字段都由状态 + 当前输入推导：
+ *   · open / busy / pill / title / status / counts；
+ *   · dirty：输入已与请求快照不同 → 提示「输入已变化，可点击替换覆盖」（不自动覆盖）；
+ *   · actions：apply（仅 done 可用；applied 后禁用并显示「已替换」）、retry（请求中禁用）、
+ *     undo（applied 后或仍有撤销快照时可见；编辑后禁用）、close、settings（仅 no-key/no-provider 错误时可见）。
+ * @param {{state?: any, input?: any}} [p]
+ */
+export function enhancePanelView(p) {
+  const x = p || {};
+  const s = x.state && typeof x.state === 'object' ? x.state : enhanceInitialState();
+  const phase = ['requesting', 'done', 'applied', 'error'].includes(s.phase) ? s.phase : 'idle';
+  const open = phase !== 'idle';
+  const busy = phase === 'requesting';
+  const input = String(x.input == null ? '' : x.input);
+  const before = String(s.before || '');
+  const after = String(s.after || '');
+  const snap = s.snapshot;
+  const snapshotValue = snap && typeof snap === 'object' && typeof snap.value === 'string' ? snap.value : null;
+  // applied 之后输入框里本来就是「优化后」文本（与请求快照不同是预期结果），不算「输入已变化」；
+  // 编辑后的提示由「继续编辑后不再可撤销」承担，不再提示「替换输入」（此时主按钮已禁用）。
+  const dirty = phase !== 'applied' && snapshotValue != null && input !== snapshotValue;
+  const undoable = !!s.undo && phase !== 'requesting';
+  const hasResult = (phase === 'done' || phase === 'applied') && after.length > 0;
+  const model = String(s.model || '');
+  const count = (/** @type {string} */ t) => Array.from(t).length;
+  let status = '';
+  if (busy) status = '正在优化提示词…可再次点击「增强提示词」或按 Esc 取消。';
+  else if (phase === 'error') status = String(s.error || '优化失败，请重试。');
+  else if (dirty) status = '输入已变化，可点击「替换输入」覆盖当前输入（不会自动覆盖）。';
+  else if (phase === 'applied') status = undoable ? '已替换输入；可点击「撤销」恢复原文。' : '已替换输入；继续编辑后不再可撤销。';
+  else if (phase === 'done') {
+    status = s.local
+      ? `由本地模型优化${model ? '（' + model + '）' : ''}；确认后点「替换输入」；不会自动发送。`
+      : `已优化${model ? '（' + model + '）' : ''}；确认后点「替换输入」；不会自动发送。`;
+  }
+  return {
+    open,
+    phase,
+    busy,
+    dirty,
+    before,
+    after,
+    model,
+    local: s.local === true,
+    pill: busy ? '优化中…' : phase === 'error' ? '优化失败' : phase === 'applied' ? '已替换' : '✨ 已优化',
+    title:
+      busy
+        ? '正在优化提示词 · 仅改写，不发送'
+        : phase === 'error'
+          ? '增强提示词失败 · 原文未改动'
+          : phase === 'applied'
+            ? '增强提示词结果 · 已替换输入'
+            : '增强提示词结果 · 仅改写，不发送',
+    status,
+    counts: hasResult ? `原 ${count(before)} 字 → ${count(after)} 字` : '',
+    error: phase === 'error' ? String(s.error || '优化失败，请重试。') : '',
+    errorCode: phase === 'error' ? String(s.errorCode || '') : '',
+    actions: {
+      apply: { visible: phase !== 'error', disabled: phase !== 'done', label: phase === 'applied' ? '已替换' : '替换输入' },
+      retry: { visible: true, disabled: busy, label: busy ? '优化中…' : '重新优化' },
+      undo: { visible: undoable || phase === 'applied', disabled: !undoable, label: '撤销' },
+      close: { visible: true, disabled: false, label: '关闭' },
+      settings: {
+        visible: phase === 'error' && (s.errorCode === 'no-key' || s.errorCode === 'no-provider'),
+        disabled: false,
+        label: '去设置填 Key',
+      },
+    },
+  };
+}
+
+/**
+ * 增强提示词状态机（纯函数，app.js 只把 DOM/网络事件翻译成 action）。
+ *
+ * action：
+ *   { type:'start', snapshot }            → requesting（保留 undo；seq+1）
+ *   { type:'success', text, model, local }→ done（仅 requesting 接受；空输出 → error empty-output）
+ *   { type:'failure', error, errorCode }  → error（仅 requesting 接受）
+ *   { type:'cancel' }                     → idle（仅 requesting；seq+1；保留 undo）
+ *   { type:'apply', undo }                → applied（仅 done；记录撤销快照）
+ *   { type:'undo' }                       → done（若有 after）或 idle；清除 undo
+ *   { type:'edit' }                       → 清除 undo（applied 后保留撤销直到下次编辑）
+ *   { type:'close' }                      → idle（seq+1）
+ * 过期响应（seq 不匹配）由 app.js 在派发前丢弃；reducer 自身也拒绝非 requesting 的 success/failure。
+ * @param {any} state
+ * @param {any} action
+ */
+export function enhanceReduce(state, action) {
+  const s = state && typeof state === 'object' ? state : enhanceInitialState();
+  const a = action && typeof action === 'object' ? action : {};
+  const nextSeq = (Number(s.seq) || 0) + 1;
+  switch (a.type) {
+    case 'start': {
+      const raw = a.snapshot;
+      const snap =
+        raw && typeof raw === 'object'
+          ? {
+              value: String(raw.value == null ? '' : raw.value),
+              text: String(raw.text == null ? '' : raw.text),
+              start: Number.isInteger(raw.start) ? Number(raw.start) : 0,
+              end: Number.isInteger(raw.end) ? Number(raw.end) : 0,
+              whole: raw.whole !== false,
+            }
+          : { value: '', text: '', start: 0, end: 0, whole: true };
+      return {
+        ...s,
+        phase: 'requesting',
+        seq: nextSeq,
+        snapshot: snap,
+        before: snap.text,
+        after: '',
+        model: '',
+        local: false,
+        error: '',
+        errorCode: '',
+      };
+    }
+    case 'success': {
+      if (s.phase !== 'requesting') return s; // 过期/非请求中：不得覆盖
+      const text = String(a.text == null ? '' : a.text);
+      if (!text) {
+        return {
+          ...s,
+          phase: 'error',
+          after: '',
+          error: String(a.error || '模型返回了空结果，请重试或换一个模型'),
+          errorCode: 'empty-output',
+        };
+      }
+      return {
+        ...s,
+        phase: 'done',
+        after: text,
+        model: String(a.model || ''),
+        local: a.local === true,
+        error: '',
+        errorCode: '',
+      };
+    }
+    case 'failure': {
+      if (s.phase !== 'requesting') return s;
+      return {
+        ...s,
+        phase: 'error',
+        after: '',
+        error: String(a.error || '优化失败，请重试。'),
+        errorCode: String(a.errorCode || ''),
+      };
+    }
+    case 'cancel': {
+      if (s.phase !== 'requesting') return s;
+      return { ...enhanceInitialState(), seq: nextSeq, undo: s.undo || null };
+    }
+    case 'apply': {
+      if (s.phase !== 'done' || !s.after) return s;
+      const undo = a.undo && typeof a.undo === 'object' ? a.undo : s.undo || null;
+      return { ...s, phase: 'applied', undo };
+    }
+    case 'undo': {
+      if (!s.undo || s.phase === 'requesting') return s;
+      if (!s.after) return { ...enhanceInitialState(), seq: nextSeq };
+      return { ...s, phase: 'done', undo: null };
+    }
+    case 'edit': {
+      if (!s.undo) return s;
+      return { ...s, undo: null };
+    }
+    case 'close': {
+      return { ...enhanceInitialState(), seq: nextSeq };
+    }
+    default:
+      return s;
+  }
+}
+
+/**
+ * 应用模式固定状态 chip（v0.14.0 §6.3）：#enhanceBar 右侧。
+ * 文案固定三态：
+ *   · 应用模式未开启（appApi.enabled 硬总开关关闭）
+ *   · 应用模式 · DeepSeek 官方（开启且接收方是 DeepSeek 应用接口）
+ *   · 应用模式 · 自建网关（开启且接收方是自定义端点）
+ * 点击展开说明（联网搜索 / 深度思考 / 阅读链接）与「去设置」；本轮开关只影响 tone（on/idle）。
+ * @param {{enabled?: any, on?: any, model?: any, configured?: any, fellBack?: any, recipient?: any, keyReady?: any}} [p]
+ */
+export function appModeChipView(p) {
+  const x = p || {};
+  const enabled = x.enabled === true;
+  const on = x.on === true;
+  const model = String(x.model || 'deepseek-flash');
+  const recipient = String(x.recipient || 'DeepSeek 应用接口');
+  const configured = String(x.configured || '');
+  const fellBack = x.fellBack === true;
+  const keyReady = x.keyReady !== false;
+  if (!enabled) {
+    return {
+      state: 'off',
+      on: false,
+      label: '应用模式未开启',
+      tone: 'muted',
+      ariaLabel: '应用模式状态：未开启（点击查看说明与去设置）',
+      title: '应用模式 · 未开启：可在 设置 → 运行与权限 打开总开关',
+      detail:
+        '当前未开启应用模式（设置 → 运行与权限 → 应用模式总开关）。开启后可在输入区用 🔍「应用模式」调用联网搜索 / 深度思考 / 阅读链接（服务端执行，一轮只 1 次请求，会产生搜索/抓取费用）。',
+    };
+  }
+  const gateway = /自定义端点|自建|gateway/i.test(recipient) || /^https?:\/\//i.test(recipient);
+  const label = gateway ? '应用模式 · 自建网关' : '应用模式 · DeepSeek 官方';
+  const parts = [
+    `应用模式·${gateway ? '自建网关' : 'DeepSeek 官方'}：联网搜索 / 深度思考 / 阅读链接由服务端执行（一轮只 1 次请求），当前${on ? '本轮已开启' : '本轮未开启'}。`,
+    `实际模型：${model}${fellBack ? `（配置的 ${configured || '原模型'} 不受支持，已回落）` : ''}；数据接收方：${recipient}。`,
+    keyReady ? '' : '当前缺 API Key，请先到设置填写。',
+  ];
+  return {
+    state: gateway ? 'gateway' : 'official',
+    on,
+    label,
+    tone: on ? 'on' : 'idle',
+    ariaLabel: `应用模式状态：${label}${on ? '（本轮开）' : '（本轮关）'}——点击查看说明`,
+    title: `${label} · 本轮：${on ? '开' : '关'} · 实际模型：${model}${fellBack ? '（已回落）' : ''} · 数据接收方：${recipient}${keyReady ? '' : ' · 缺 API Key'}`,
+    detail: parts.filter(Boolean).join(''),
+  };
+}

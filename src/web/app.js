@@ -2,6 +2,8 @@
 import { $, esc, highlight, renderMarkdown, appHistoryHtml, expandableBody, resultText, truncText, textBody, fmtDur, fmtTok, fmtT } from './util.js';
 import { MAX_ATTACHMENTS, MAX_IMAGE_BYTES, MAX_TEXT_BYTES } from './constants.js';
 import { sideNavBreakpoint, sideNavLayout, errCardParts, runStripView, runStatusLabel, fmtRunElapsed, runCtxPercent, permissionSourceLabel, toolStepView, toolTimelineSummary, toolTimelineVisibility, traceRoundView, cacheHitView, CACHE_HIT_TITLE, runA11yAnnouncement, appDestView, costBreakdownView, runCostLabel, themeColorFor, createTurnContext, turnViewIsCurrent, turnDonePlan, switchGuardDecision, appModeAttachmentGate } from './viewmodel.js';
+// v0.14.0 §6.2 / §6.3：增强提示词状态机+纯视图（app.js 只做 DOM/网络糖衣）与应用模式固定状态 chip 纯视图。
+import { enhanceSnapshot, enhanceApplyPlan, enhanceInitialState, enhanceReduce, enhanceButtonView, enhancePanelView, appModeChipView } from './viewmodel.js';
 import { enqueueMessage, dequeueMessage, shouldDrainQueue, queueView, QUEUE_MAX, enqueueSteer, steerView, STEER_MAX, pickExamples } from './viewmodel.js';
 // v0.6.41（§1.1 B1）：SSE 序号跳号 → 整窗重取（resync），不逐帧续接
 import { seqContinuity, resyncPlan, seqBanner } from './viewmodel.js';
@@ -3042,6 +3044,8 @@ function renderSessionSettings() {
   set('#ssEffective', sessionEffectiveLine({ model: md.name, modelLabel: md.label, permission: mode, sourceLabel: permissionSourceLabel(source), preset: presetLabel }));
   set('#chipModel', md.label || md.name || '模型');
   set('#chipPerm', permissionModeLabel(mode));
+  // v0.14.0 §6.2：#enhanceBar 右侧「模型 · 权限」文案与输入区会话设置 chip 同源（不新增状态）。
+  set('#enhanceMeta', (md.label || md.name || '模型') + ' · ' + permissionModeLabel(mode));
   const field = $('#ssReasoningField');
   const reas = $('#reasoningSel');
   if (field && reas) field.hidden = reas.hidden;
@@ -3421,9 +3425,17 @@ document.addEventListener('keydown', (e) => {
   if (mod && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); togglePalette(); return; }
   if (mod && (e.key === '/' || e.key === '?')) { e.preventDefault(); toggleShortcutSheet(); return; }
   if (mod && e.key === 'Enter' && document.activeElement === input) { e.preventDefault(); send(); return; }
+  // v0.14.0 §6.2：⌘/Ctrl+I = 增强提示词（可选快捷键）。只在 WebUI 内捕获并 preventDefault（避免浏览器
+  // 把 ⌘I/Ctrl+I 当其它动作）；浮层打开、或焦点不在输入区/增强按钮/页面主体时不触发（减少误触）。
+  if (mod && !e.shiftKey && !e.altKey && (e.key === 'i' || e.key === 'I') && !overlayStack.length) {
+    const ae = document.activeElement;
+    if (ae === input || ae === $('#enhanceBtn') || ae === document.body) { e.preventDefault(); void enhanceInput(); return; }
+  }
   if (e.key === 'Escape') {
     // 浮层（设置/命令面板/快捷键表/会话设置/诊断/目录/预览/菜单/确认框）已由 U1-1 的
     // overlay 栈在 capture 阶段统一处理（Esc = 关栈顶并 stopImmediatePropagation），这里只剩非浮层分层。
+    // v0.14.0 §6.2：增强提示词面板在最上层（非模态行内面板）：Esc 取消在飞请求并关闭，焦点回输入框。
+    if (enhanceEscape()) { e.preventDefault(); if (e.stopImmediatePropagation) e.stopImmediatePropagation(); return; }
     if (document.body.classList.contains('run-drawer')) { e.preventDefault(); setRunPanel(false); return; }
     if (activeAsk) return; // 内联确认自己的 Esc 处理器负责（拒绝，不是停止）
     if (generating) { e.preventDefault(); stopTurnFromButton(); return; }
@@ -3719,6 +3731,8 @@ function renderAppDestBar(){
   }
   if(v.reason){ const r=document.createElement('span'); r.className='ad-reason'; r.textContent=v.reason; bar.appendChild(r); }
   if(v.attachHint){ const a=document.createElement('span'); a.className='ad-attach'; a.textContent='📎 '+v.attachHint; bar.appendChild(a); }
+  // v0.14.0 §6.3：输入区右侧固定「应用模式状态 chip」与数据去向条同源（同一份 appModeGateCache）。
+  renderAppModeChip();
 }
 function applyReasoningUI(reasoning){
   const sel=$('#reasoningSel');
@@ -3826,6 +3840,7 @@ async function init(){
   renderEmptyState();
   renderRunPanel();
   renderTracePanels();
+  enhanceRender(); // v0.14.0 §6.2：草稿回填后刷新增强按钮 disabled 态
 }
 
 // v0.4.7（T24）：IDE「发送选中代码」此前不生效——扩展 POST /api/draft 时只带 text（写进**全局槽**），
@@ -5590,6 +5605,352 @@ document.addEventListener('keydown', (e) => {
 
 
 // ============================================================================
+// v0.14.0 §6.2 / §6.3：增强（优化）提示词 + 应用模式固定状态 chip + Web 帮助入口
+//   · 状态机 / 纯视图 / 应用计划都在 viewmodel.js（enhanceReduce / enhancePanelView / enhanceApplyPlan / …）；
+//     这里只做 DOM 渲染、fetch、AbortController（25s 客户端超时；请求中可再点取消）、光标与撤销。
+//   · 独立 enhanceInput()，不改 send()；只改写输入文本，不自动发送、不写会话/记忆。
+//   · 结果一律 textContent 写入（绝不 innerHTML）。
+// ============================================================================
+const ENHANCE_CLIENT_TIMEOUT_MS = 25000;
+const enhanceBtnEl = $('#enhanceBtn');
+const enhancePanelEl = $('#enhancePanel');
+let enhanceState = enhanceInitialState();
+/** @type {AbortController | null} */
+let enhanceAc = null;
+/** @type {any} */
+let enhanceTimer = null;
+let enhanceClientTimedOut = false;
+let enhanceInternalEdit = false;
+let appVersionCache = '';
+
+/** 渲染增强按钮（空输入 disabled / 请求中 aria-busy 可取消）与结果面板（优化前/优化后 + 按钮）。 */
+function enhanceRender(){
+  const val = input ? input.value : '';
+  const busy = enhanceState.phase === 'requesting';
+  const bv = enhanceButtonView({ input: val, busy });
+  if (enhanceBtnEl) {
+    enhanceBtnEl.disabled = bv.disabled;
+    enhanceBtnEl.setAttribute('aria-busy', bv.ariaBusy);
+    enhanceBtnEl.setAttribute('aria-label', bv.ariaLabel);
+    enhanceBtnEl.title = bv.title;
+    const lbl = $('#enhanceBtnLabel');
+    if (lbl) lbl.textContent = bv.label;
+  }
+  const panel = enhancePanelEl;
+  if (!panel) return;
+  const pv = enhancePanelView({ state: enhanceState, input: val });
+  if (!pv.open) {
+    panel.hidden = true;
+    panel.setAttribute('aria-busy', 'false');
+    return;
+  }
+  panel.setAttribute('aria-busy', pv.busy ? 'true' : 'false');
+  const set = (id, text) => { const n = $(id); if (n) n.textContent = text; };
+  set('#enhancePill', pv.pill);
+  set('#enhanceTitle', pv.title);
+  set('#enhanceCount', pv.counts);
+  set('#enhanceBefore', pv.before);
+  set('#enhanceAfter', pv.after || (pv.busy ? '优化中…' : ''));
+  const st = $('#enhanceStatus');
+  if (st) { st.textContent = pv.status; st.classList.toggle('ep-err', pv.phase === 'error'); }
+  const setBtn = (id, a) => {
+    const b = $(id); if (!b) return;
+    if (a.visible === false) { b.hidden = true; return; }
+    b.hidden = false;
+    b.disabled = a.disabled === true;
+    b.textContent = a.label;
+  };
+  setBtn('#enhanceApplyBtn', pv.actions.apply);
+  setBtn('#enhanceRetryBtn', pv.actions.retry);
+  setBtn('#enhanceUndoBtn', pv.actions.undo);
+  setBtn('#enhanceCloseBtn', pv.actions.close);
+  setBtn('#enhanceSettingsBtn', pv.actions.settings);
+  panel.hidden = false;
+}
+
+/** 取消在飞请求（清 25s 计时器 + abort；序号由 reducer 的 cancel/close/start 推进，过期响应自动丢弃）。 */
+function enhanceAbortInflight(){
+  if (enhanceTimer) { clearTimeout(enhanceTimer); enhanceTimer = null; }
+  if (enhanceAc) { const ac = enhanceAc; enhanceAc = null; try { ac.abort(); } catch {} }
+}
+
+/** 输入事件：applied 后保留撤销直到下次编辑；dirty 提示随输入实时刷新。程序内替换输入（enhanceInternalEdit）不触发。 */
+function enhanceOnUserEdit(){
+  if (enhanceInternalEdit) return;
+  if (enhanceState.phase !== 'idle') {
+    const next = enhanceReduce(enhanceState, { type: 'edit' });
+    if (next !== enhanceState) enhanceState = next;
+  }
+  enhanceRender();
+}
+
+/**
+ * 增强提示词入口（不修改 send()）：
+ *   · 请求中再次点击 = 取消；
+ *   · 空输入：按钮 disabled；菜单/快捷键路径兜底聚焦输入；
+ *   · 选区非空 → 只优化选区（快照 selectionStart/End），否则整段；
+ *   · 客户端 25s 超时（服务端 20s 超时 + 限流）；
+ *   · 结果返回时若输入已变：不自动覆盖，提示「输入已变化，可点击替换覆盖」；输入未变则把焦点放进面板「替换输入」。
+ */
+async function enhanceInput(){
+  if (!input) return;
+  if (enhanceState.phase === 'requesting') {
+    enhanceAbortInflight();
+    enhanceState = enhanceReduce(enhanceState, { type: 'cancel' });
+    enhanceRender();
+    toast('已取消优化');
+    return;
+  }
+  const snap = enhanceSnapshot({ value: input.value, selectionStart: input.selectionStart, selectionEnd: input.selectionEnd });
+  if (!snap.text.trim()) {
+    enhanceRender();
+    try { input.focus(); } catch {}
+    return;
+  }
+  const trimmedLen = snap.text.trim().length;
+  if (trimmedLen > 4000) {
+    enhanceAbortInflight();
+    enhanceState = enhanceReduce(enhanceState, { type: 'start', snapshot: snap });
+    enhanceState = enhanceReduce(enhanceState, { type: 'failure', error: `提示词过长（当前 ${trimmedLen} 字，最多 4000 字）——请精简后再试`, errorCode: 'too-long' });
+    enhanceRender();
+    return;
+  }
+  enhanceAbortInflight();
+  enhanceState = enhanceReduce(enhanceState, { type: 'start', snapshot: snap });
+  const mySeq = enhanceState.seq;
+  const ac = new AbortController();
+  enhanceAc = ac;
+  enhanceClientTimedOut = false;
+  enhanceTimer = setTimeout(() => { enhanceClientTimedOut = true; try { ac.abort(); } catch {} }, ENHANCE_CLIENT_TIMEOUT_MS);
+  enhanceRender();
+  try {
+    const resp = await fetch('/api/enhance-prompt', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: snap.text }),
+      signal: ac.signal,
+    });
+    let data = null;
+    try { data = await resp.json(); } catch {}
+    if (!resp.ok || !data || data.ok !== true) {
+      const code = String((data && data.code) || (resp.status === 429 ? 'rate-limit' : resp.status === 503 ? 'no-key' : 'http-' + resp.status));
+      let msg = String((data && data.error) || ('优化失败（HTTP ' + resp.status + '）'));
+      if (resp.status === 429) {
+        const wait = Number(data && data.retryAfterMs);
+        if (Number.isFinite(wait) && wait > 0 && !/秒后/.test(msg)) msg += `（约 ${Math.ceil(wait / 1000)} 秒后可重试）`;
+      }
+      throw Object.assign(new Error(msg), { enhanceCode: code });
+    }
+    if (enhanceState.seq !== mySeq || enhanceState.phase !== 'requesting') return; // 过期响应不得覆盖新结果
+    const model = String(data.model || '');
+    const entry = (modelsCache || []).find((m) => m && (m.id || m.name) === model);
+    enhanceState = enhanceReduce(enhanceState, {
+      type: 'success',
+      text: String(data.text || ''),
+      model,
+      local: !!(entry && entry.isLocalEndpoint === true),
+    });
+    enhanceRender();
+    if (enhanceState.phase === 'done') {
+      // 输入未变且焦点仍在输入区/增强按钮/页面主体 → 焦点进面板「替换输入」（不自动应用）；
+      // 输入已变时面板 status 已提示「输入已变化，可点击替换输入覆盖」，且不抢焦点。
+      const active = document.activeElement;
+      const inComposer = active === input || active === enhanceBtnEl || active === document.body;
+      if (inComposer && input.value === snap.value) {
+        const applyBtn = $('#enhanceApplyBtn');
+        if (applyBtn && !applyBtn.disabled) { try { applyBtn.focus({ preventScroll: true }); } catch {} }
+      }
+    }
+  } catch (e) {
+    if (enhanceState.seq !== mySeq) return; // 已取消 / 被新请求替代
+    if (enhanceState.phase !== 'requesting') return;
+    let msg; let code;
+    if (enhanceClientTimedOut) { msg = '优化超时（25 秒），请重试或换一个模型'; code = 'timeout'; }
+    else if (e && /** @type {any} */ (e).name === 'AbortError') { return; } // 用户取消：cancel 分支已处理
+    else if (e && /** @type {any} */ (e).enhanceCode) { msg = String(/** @type {any} */ (e).message || '优化失败'); code = String(/** @type {any} */ (e).enhanceCode); }
+    else { msg = '网络异常，无法连接服务：' + String((e && /** @type {any} */ (e).message) || e || '未知错误'); code = 'network'; }
+    enhanceState = enhanceReduce(enhanceState, { type: 'failure', error: msg, errorCode: code });
+    enhanceRender();
+  } finally {
+    if (enhanceTimer) { clearTimeout(enhanceTimer); enhanceTimer = null; }
+    if (enhanceAc === ac) enhanceAc = null;
+    if (enhanceState.seq === mySeq && enhanceState.phase === 'requesting') {
+      // 理论不可达（成功/失败都会结算）；兜底回 idle，避免按钮卡在「优化中…」。
+      enhanceState = enhanceReduce(enhanceState, { type: 'cancel' });
+      enhanceRender();
+    }
+  }
+}
+
+/** 应用计划：输入未变 → 替换整段或原选区；输入已变 → 用户显式点击才整段覆盖；派发 input 刷新高度与空态。 */
+function enhanceApply(){
+  if (enhanceState.phase !== 'done' || !enhanceState.after) return;
+  const snap = enhanceState.snapshot;
+  const plan = enhanceApplyPlan({ snapshot: snap, currentInput: input.value, enhanced: enhanceState.after });
+  if (!plan.ok) return;
+  const undo = enhanceState.undo || { value: input.value, start: (snap && snap.start) || 0, end: (snap && snap.end) || 0 };
+  enhanceInternalEdit = true;
+  try {
+    input.value = plan.value;
+    try { input.setSelectionRange(plan.cursor, plan.cursor); } catch {}
+    input.dispatchEvent(new Event('input', { bubbles: true })); // 触发既有高度自适应 + 空态刷新
+  } finally { enhanceInternalEdit = false; }
+  enhanceState = enhanceReduce(enhanceState, { type: 'apply', undo });
+  enhanceRender();
+  try { input.focus(); } catch {}
+}
+
+/** 撤销：恢复应用前的输入与选区；applied 后撤销保留到下次用户编辑（enhanceOnUserEdit 清 undo）。 */
+function enhanceUndo(){
+  const u = enhanceState.undo;
+  if (!u) return;
+  enhanceInternalEdit = true;
+  try {
+    input.value = u.value;
+    try { input.setSelectionRange(u.start, u.end); } catch {}
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  } finally { enhanceInternalEdit = false; }
+  enhanceState = enhanceReduce(enhanceState, { type: 'undo' });
+  enhanceRender();
+  try { input.focus(); } catch {}
+}
+
+/** 重新优化：以当前输入（可能是已替换后的文本）重新请求；不再检查 phase=requesting（按钮此时禁用）。 */
+function enhanceRetry(){
+  if (enhanceState.phase === 'requesting') return;
+  void enhanceInput();
+}
+
+/** 关闭面板（按钮 / Esc 共用）：取消在飞请求、清状态、焦点回输入框。 */
+function enhanceClose(){
+  enhanceAbortInflight();
+  enhanceState = enhanceReduce(enhanceState, { type: 'close' });
+  enhanceRender();
+  try { input.focus(); } catch {}
+}
+
+/** Esc 分层：增强面板打开时 Esc = 取消在飞请求并关闭面板、焦点回输入框；返回 true 表示已处理。 */
+function enhanceEscape(){
+  if (enhanceState.phase === 'idle') return false;
+  enhanceClose();
+  return true;
+}
+
+// —— 应用模式固定状态 chip（#enhanceBar 右侧）+ 说明 popover（点击展开：联网搜索/深度思考/阅读链接 + 去设置） ——
+function renderAppModeChip(){
+  const chip = $('#appModeChip'); if (!chip) return;
+  const g = appModeGateCache || {};
+  const b = $('#appSearchBtn');
+  const v = appModeChipView({
+    enabled: g.enabled === true,
+    on: !!(b && b.classList.contains('on')),
+    model: g.appModel || 'deepseek-flash',
+    configured: g.configured || '',
+    fellBack: g.fellBack === true,
+    recipient: g.recipient || 'DeepSeek 应用接口',
+    keyReady: modelKeyReady,
+  });
+  chip.textContent = v.label;
+  chip.dataset.state = v.state;
+  chip.dataset.tone = v.tone;
+  chip.setAttribute('aria-label', v.ariaLabel);
+  chip.title = v.title;
+  const t = $('#appModePopTitle'); if (t) t.textContent = v.label;
+  const d = $('#appModePopDesc'); if (d) d.textContent = v.detail;
+  const n = $('#appModePopNote');
+  if (n) n.textContent = g.enabled === true ? '' : '开启后输入区会显示「🔍 应用模式」按钮（本轮仍可单独开关）。';
+}
+function closeAppModePop(){
+  const pop = $('#appModePop'); if (!pop) return;
+  if (!pop.hidden) closeOverlay(pop);
+  const chip = $('#appModeChip'); if (chip) chip.setAttribute('aria-expanded', 'false');
+}
+function toggleAppModePop(){
+  const pop = $('#appModePop'); const chip = $('#appModeChip'); if (!pop || !chip) return;
+  if (pop.hidden) {
+    renderAppModeChip();
+    openOverlay(pop, { modal: false, trap: false, labelledBy: 'appModePopTitle', onClose: closeAppModePop, initialFocus: () => pop.querySelector('button') });
+    chip.setAttribute('aria-expanded', 'true');
+  } else closeAppModePop();
+}
+
+// —— Web 帮助入口（#helpBtn → #helpMenu 5 项：官网 / 检查更新 / 文档（Gitee）/ 问题反馈 / 关于） ——
+async function loadHelpVersion(){
+  if (appVersionCache) return appVersionCache;
+  try {
+    const r = await fetch('/api/version', { cache: 'no-store' });
+    const j = await r.json();
+    if (j && j.ok === true && j.version) appVersionCache = String(j.version);
+  } catch {}
+  const hv = $('#helpVersion'); if (hv) hv.textContent = appVersionCache ? 'v' + appVersionCache : 'v—';
+  return appVersionCache;
+}
+function closeHelpMenu(){
+  const menu = $('#helpMenu'); if (!menu) return;
+  if (!menu.hidden) closeOverlay(menu);
+  const btn = $('#helpBtn'); if (btn) btn.setAttribute('aria-expanded', 'false');
+}
+function toggleHelpMenu(){
+  const menu = $('#helpMenu'); const btn = $('#helpBtn'); if (!menu || !btn) return;
+  if (menu.hidden) {
+    openOverlay(menu, { modal: false, trap: false, onClose: closeHelpMenu, initialFocus: () => menu.querySelector('.hdr-more-item') });
+    btn.setAttribute('aria-expanded', 'true');
+    void loadHelpVersion();
+  } else closeHelpMenu();
+}
+async function helpShowUpdateInfo(){
+  const v = await loadHelpVersion();
+  uiAlert('检查更新：' + (v ? '当前版本 v' + v + '。' : '') + 'Web / CLI 端请执行 npm i -g mingdao-harness@latest 后重启服务，或使用安装脚本 / 到官网 https://harness.mingdao.ai 下载最新版；桌面版由外壳在「帮助 › 检查更新」中处理（Web 端不联网检查版本）。');
+}
+async function helpShowAbout(){
+  const v = await loadHelpVersion();
+  uiAlert('关于 MingDao Harness：' + (v ? 'v' + v : '版本信息暂不可用') + ' · 开源智能体框架（Agent Harness），零依赖、开箱即用。官网：https://harness.mingdao.ai');
+}
+
+(function initEnhanceChrome(){
+  // 桌面壳（原生「帮助」菜单已含同样 5 项）隐藏 Web 帮助按钮，避免重复；浏览器/视觉门禁无 __MDH_DESKTOP__ 时保留。
+  const hb = $('#helpBtn');
+  if (hb) {
+    try { if (window.__MDH_DESKTOP__ && window.__MDH_DESKTOP__.isDesktop === true) hb.hidden = true; } catch {}
+    hb.onclick = () => toggleHelpMenu();
+  }
+  const helpMenu = $('#helpMenu');
+  if (helpMenu) {
+    helpMenu.querySelectorAll('[data-help-act]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const act = String(el.getAttribute('data-help-act') || '');
+        closeHelpMenu();
+        if (act === 'update') void helpShowUpdateInfo();
+        else if (act === 'about') void helpShowAbout();
+        // 官网 / 文档 / 反馈为真实外链 <a target="_blank" rel="noopener noreferrer">：交给浏览器打开
+      });
+    });
+  }
+  const chip = $('#appModeChip'); if (chip) chip.onclick = () => toggleAppModePop();
+  const popClose = $('#appModePopClose'); if (popClose) popClose.onclick = closeAppModePop;
+  const goSettings = $('#appModeGoSettings');
+  if (goSettings) goSettings.onclick = () => { closeAppModePop(); openSettingsPanel('runtime'); };
+  document.addEventListener('click', (e) => {
+    const t = /** @type {any} */ (e.target);
+    if (!(t && t.closest)) return;
+    if (!t.closest('#appModePop') && !t.closest('#appModeChip')) closeAppModePop();
+    if (!t.closest('#helpMenu') && !t.closest('#helpBtn') && !t.closest('[data-more-act="help"]')) closeHelpMenu();
+  });
+  if (enhanceBtnEl) enhanceBtnEl.onclick = () => { void enhanceInput(); };
+  const on = (id, fn) => { const el = $(id); if (el) el.onclick = fn; };
+  on('#enhanceApplyBtn', enhanceApply);
+  on('#enhanceRetryBtn', enhanceRetry);
+  on('#enhanceUndoBtn', enhanceUndo);
+  on('#enhanceCloseBtn', enhanceClose);
+  on('#enhanceSettingsBtn', () => openSettingsPanel('models'));
+  if (input) input.addEventListener('input', enhanceOnUserEdit);
+  renderAppModeChip();
+  enhanceRender();
+  void loadHelpVersion();
+})();
+
+
+// ============================================================================
 // v0.13.0 U2 / U3 接线（窄屏菜单 / 常驻运行入口 / composer 更多 / 历史卡片定位 / 附件限制提示）
 // 全部复用既有出口（toggleRunPanel / #paletteBtn / #cfgBtn / #themeBtn / #updateBtn / openSessionSheet）。
 // ============================================================================
@@ -5630,6 +5991,7 @@ function toggleComposerMore(){
       else if(act==='settings'){ const c=$('#cfgBtn'); if(c) c.click(); }
       else if(act==='theme'){ const t=$('#themeBtn'); if(t) t.click(); }
       else if(act==='update'){ const u=$('#updateBtn'); if(u) u.click(); }
+      else if(act==='help'){ toggleHelpMenu(); }
     };
   });
   const cmore=$('#composerMoreBtn'); if(cmore) cmore.onclick=()=>toggleComposerMore();
@@ -5644,6 +6006,7 @@ function toggleComposerMore(){
       closeComposerMore();
       if(act==='sess') openSessionSheet();
       else if(act==='settings'){ const c=$('#cfgBtn'); if(c) c.click(); }
+      else if(act==='enhance'){ void enhanceInput(); }
     };
   });
   // 点击菜单外部关闭（菜单内部点击由各 item 自己处理；Esc 由 U1 overlay 栈统一处理）。

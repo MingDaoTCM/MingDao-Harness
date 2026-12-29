@@ -1305,6 +1305,60 @@ body.side-mid.side-mid-open #sideNavSessions .sn-item-label{visibility:visible}
 .usage.usage-unknown{color:var(--warn)}
 .banner-act{margin-left:var(--sp-2);padding:1px var(--sp-2);border:1px solid var(--border);border-radius:var(--r-chip);background:var(--bg-2);color:var(--fg-1);font-size:var(--fs-micro);white-space:nowrap;cursor:pointer}
 .banner-act:hover{background:var(--bg-3)}
+
+/* ============================================================================
+   v0.14.0 §6.2 / §6.3：增强（优化）提示词（#enhanceBar / #enhancePanel）
+   + Web 帮助入口（#helpBtn / #helpMenu）+ 应用模式状态 chip（#appModeChip / #appModePop）。
+   只引用既有 UI v2 令牌（--fs-*/--fg-*/--bg-*/--brand/--tint-brand/--line-brand），暗/亮自动镜像。
+   ============================================================================ */
+#helpBtn{font-family:var(--sans);font-weight:600}
+#helpMenu{position:fixed;right:var(--sp-2);top:calc(var(--hdr-h,56px) + var(--sp-1));z-index:80;min-width:232px;padding:var(--sp-1);background:var(--bg-2);border:1px solid var(--border);border-radius:var(--r-card);box-shadow:var(--shadow-pop);display:flex;flex-direction:column;gap:2px}
+a.hdr-more-item{text-decoration:none}
+a.hdr-more-item:visited{color:var(--fg-1)}
+.enhance-panel{max-width:860px;margin:0 auto var(--sp-2);padding:var(--sp-3);background:var(--bg-1);border:1px solid var(--border);border-radius:var(--r-card);box-shadow:var(--shadow-md)}
+.ep-head{display:flex;align-items:center;gap:var(--sp-2);flex-wrap:wrap;margin-bottom:var(--sp-2);font-size:var(--fs-caption);line-height:var(--lh-caption);color:var(--fg-2)}
+.ep-pill{display:inline-flex;align-items:center;gap:4px;padding:0 var(--sp-2);border-radius:var(--r-full);background:var(--tint-brand);color:var(--brand);border:1px solid var(--line-brand);font-size:var(--fs-micro);line-height:var(--lh-micro);white-space:nowrap}
+.ep-title{min-width:0;color:var(--fg-1);font-weight:600}
+.ep-count{margin-left:auto;font-family:var(--mono);font-size:var(--fs-micro);color:var(--fg-2);white-space:nowrap}
+.ep-body{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--sp-2)}
+.ep-col{min-width:0;padding:var(--sp-2);border:1px solid var(--border);border-radius:var(--r-control);background:var(--bg-2)}
+.ep-col.ep-col-new{border-color:var(--line-brand);background:var(--bg-1)}
+.ep-col-t{font-size:var(--fs-micro);line-height:var(--lh-micro);color:var(--fg-2);margin-bottom:var(--sp-1)}
+.ep-before,.ep-after{margin:0;font-family:var(--sans);font-size:var(--fs-caption);line-height:1.65;color:var(--fg-1);white-space:pre-wrap;word-break:break-word;max-height:150px;overflow:auto;overscroll-behavior:contain}
+.ep-status{min-height:var(--lh-micro);margin-top:var(--sp-2);font-size:var(--fs-micro);line-height:1.5;color:var(--fg-2)}
+.ep-status.ep-err{color:var(--warn)}
+.ep-actions{display:flex;gap:var(--sp-2);justify-content:flex-end;flex-wrap:wrap;margin-top:var(--sp-2)}
+.ep-actions button{min-height:32px;padding:4px var(--sp-3);font-size:var(--fs-caption);border-radius:var(--r-control)}
+.enhance-bar{position:relative;max-width:860px;margin:var(--sp-2) auto 0;display:flex;align-items:center;gap:var(--sp-2);min-height:28px;font-size:var(--fs-caption);line-height:var(--lh-caption);color:var(--fg-2)}
+.enhance-btn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border:1px solid var(--border);border-radius:var(--r-full);background:var(--bg-2);color:var(--fg-1);font-size:var(--fs-caption);line-height:1;flex:none}
+.enhance-btn:hover:not(:disabled){background:var(--bg-3);border-color:var(--border)}
+.enhance-btn[aria-busy="true"]{border-color:var(--line-brand);background:var(--tint-brand)}
+.enhance-btn .enhance-kbd{font-family:var(--mono);font-size:var(--fs-micro);line-height:var(--lh-micro);color:var(--fg-2);border:1px solid var(--border);border-radius:var(--r-chip);padding:0 4px}
+.enhance-right{margin-left:auto;display:flex;align-items:center;gap:var(--sp-2);min-width:0;font-size:var(--fs-micro);line-height:var(--lh-micro);color:var(--fg-2)}
+.enhance-meta{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg-2)}
+.enhance-chip{display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 10px;border:1px solid var(--border);border-radius:var(--r-full);background:transparent;color:var(--fg-2);font-size:var(--fs-micro);line-height:1;white-space:nowrap;flex:none}
+.enhance-chip:hover{background:var(--bg-3);color:var(--fg-1)}
+.enhance-chip[data-state="official"],.enhance-chip[data-state="gateway"]{color:var(--fg-1);border-color:var(--border)}
+.enhance-chip[data-tone="on"]{background:var(--tint-brand);border-color:var(--line-brand);color:var(--fg-1);font-weight:600}
+#appModePop{position:absolute;right:0;bottom:calc(100% + 6px);z-index:85;width:min(340px,calc(100vw - 24px));padding:var(--sp-3);background:var(--bg-2);border:1px solid var(--border);border-radius:var(--r-card);box-shadow:var(--shadow-pop);font-size:var(--fs-caption);line-height:1.65;color:var(--fg-1);white-space:normal}
+.amp-title{font-size:var(--fs-body-s);font-weight:600;color:var(--fg-1);margin-bottom:var(--sp-1)}
+.amp-desc{margin:0 0 var(--sp-2);color:var(--fg-2)}
+.amp-list{margin:0 0 var(--sp-2);padding-left:var(--sp-4);color:var(--fg-2)}
+.amp-list b{color:var(--fg-1)}
+.amp-note{margin:0 0 var(--sp-2);font-size:var(--fs-micro);color:var(--fg-2)}
+.amp-actions{display:flex;gap:var(--sp-2);justify-content:flex-end}
+.amp-actions button{min-height:30px;padding:4px var(--sp-3);font-size:var(--fs-caption)}
+@media (max-width:640px){.ep-body{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:560px){
+  #helpBtn{display:none}
+  #enhanceBtn{display:none}
+  #enhanceBar{margin-top:var(--sp-2);min-height:44px;gap:6px}
+  #appModeChip{min-height:44px;height:auto;padding:0 10px}
+  .enhance-right{flex:1 1 auto;justify-content:flex-end;gap:6px}
+  #enhancePanel{padding:10px;margin-bottom:var(--sp-2)}
+  .ep-before,.ep-after{max-height:120px}
+  .ep-actions button{min-height:44px}
+}
 </style>
 </head>
 <body class="side-wide">
@@ -1332,6 +1386,9 @@ body.side-mid.side-mid-open #sideNavSessions .sn-item-label{visibility:visible}
     <button id="cfgBtn" class="hdr-icon" title="设置" aria-label="设置">⚙</button>
     <button id="themeBtn" class="hdr-icon" title="切换明暗主题（跟随系统时由系统偏好决定）" aria-label="切换明暗主题">🌙</button>
     <button id="updateBtn" class="hdr-icon" title="检查更新（当前版本与升级方式）" aria-label="检查更新">⤓</button>
+    <!-- v0.14.0 §6.3：Web 端帮助入口（浏览器/无原生菜单时承接 官网/检查更新/文档/反馈/关于；桌面壳里由原生「帮助」菜单承接，
+         前端检测到 __MDH_DESKTOP__.isDesktop 时隐藏本按钮避免重复）。窄屏 <560 收进 #hdrMoreMenu 的「? 帮助」。 -->
+    <button id="helpBtn" class="hdr-icon" type="button" title="帮助（官网 / 检查更新 / 文档 / 问题反馈 / 关于）" aria-label="帮助" aria-haspopup="menu" aria-expanded="false" aria-controls="helpMenu">?</button>
     <!-- v0.13.0 U2：<560px 顶栏收敛为 ☰ / 标题 / ⋯；这个「更多」入口只在窄屏显示，
          菜单里承接 运行 / ⌘K / 设置 / 主题 / 更新（原有 id 全部保留、点击行为复用）。 -->
     <button id="hdrMoreBtn" class="hdr-icon" type="button" title="更多（运行 / 搜索 / 设置 / 主题 / 更新）" aria-label="更多操作" aria-haspopup="menu" aria-expanded="false" aria-controls="hdrMoreMenu">⋯</button>
@@ -1350,6 +1407,17 @@ body.side-mid.side-mid-open #sideNavSessions .sn-item-label{visibility:visible}
   <button type="button" role="menuitem" class="hdr-more-item" data-more-act="settings">⚙ 设置</button>
   <button type="button" role="menuitem" class="hdr-more-item" data-more-act="theme">🌓 主题</button>
   <button type="button" role="menuitem" class="hdr-more-item" data-more-act="update">⤓ 检查更新</button>
+  <button type="button" role="menuitem" class="hdr-more-item" data-more-act="help">? 帮助</button>
+</div>
+<!-- v0.14.0 §6.3：Web 端「帮助」菜单（5 项 + 版本）。复用统一 overlay 管理器（非模态 popover；
+     官网/文档/反馈为外链 <a>，检查更新/关于为按钮）。桌面壳隐藏 #helpBtn（原生帮助菜单已有同样 5 项）。 -->
+<div id="helpMenu" role="menu" aria-label="帮助" hidden>
+  <a class="hdr-more-item" role="menuitem" href="https://harness.mingdao.ai" target="_blank" rel="noopener noreferrer" data-help-act="official">官网<span class="hmi-k">harness.mingdao.ai</span></a>
+  <button type="button" role="menuitem" class="hdr-more-item" data-help-act="update">检查更新<span class="hmi-k">Web / 桌面</span></button>
+  <a class="hdr-more-item" role="menuitem" href="https://gitee.com/MingDaoTCM/MingDao-harness" target="_blank" rel="noopener noreferrer" data-help-act="docs">文档（Gitee）<span class="hmi-k" aria-hidden="true">↗</span></a>
+  <a class="hdr-more-item" role="menuitem" href="https://harness.mingdao.ai/forum/" target="_blank" rel="noopener noreferrer" data-help-act="feedback">问题反馈<span class="hmi-k" aria-hidden="true">↗</span></a>
+  <div class="hdr-more-sep" aria-hidden="true"></div>
+  <button type="button" role="menuitem" class="hdr-more-item" data-help-act="about">关于 MingDao Harness<span class="hmi-k" id="helpVersion">v—</span></button>
 </div>
 <!-- v0.6.28 §3.96：左侧空窄条已整体删除；抽屉开关移入顶栏 #sideNavRailBtn。 -->
 <!-- v0.6.27 §3.94：#legacyRailCompat 隐藏兼容节点已删除；轨迹/子Agent 由右栏四标签唯一承接。 -->
@@ -1451,6 +1519,34 @@ body.side-mid.side-mid-open #sideNavSessions .sn-item-label{visibility:visible}
   <!-- v0.13.0 U3-2：应用模式「数据去向条」——全局配置 / 本轮开关 / 实际模型 / 数据接收方。
        内容由 app.js#renderAppDestBar 从 /api/state 的 appMode + appModeGate 生成；硬关时说明禁用原因。 -->
   <div id="appDestBar" class="app-dest" role="note" aria-label="应用模式数据去向"></div>
+  <!-- v0.14.0 §6.2：增强提示词结果面板（位于 #appDestBar 与 #composer 之间，输入框上方展开，不把发送键顶走）。
+       优化前/优化后两栏 + 替换输入/重新优化/撤销/关闭；全部文本用 textContent 写入（绝不 innerHTML）。
+       状态：idle 隐藏 / requesting 进度 / done 结果 / applied 已替换 / error 行内错误。 -->
+  <div id="enhancePanel" class="enhance-panel" role="region" aria-label="提示词优化结果" aria-live="polite" hidden>
+    <div class="ep-head">
+      <span class="ep-pill" id="enhancePill">✨ 已优化</span>
+      <span class="ep-title" id="enhanceTitle">增强提示词结果 · 仅改写，不发送</span>
+      <span class="ep-count" id="enhanceCount"></span>
+    </div>
+    <div class="ep-body">
+      <div class="ep-col">
+        <div class="ep-col-t">优化前</div>
+        <div class="ep-before" id="enhanceBefore"></div>
+      </div>
+      <div class="ep-col ep-col-new">
+        <div class="ep-col-t">优化后</div>
+        <div class="ep-after" id="enhanceAfter"></div>
+      </div>
+    </div>
+    <div class="ep-status" id="enhanceStatus"></div>
+    <div class="ep-actions">
+      <button id="enhanceSettingsBtn" type="button" hidden>去设置填 Key</button>
+      <button id="enhanceRetryBtn" type="button">重新优化</button>
+      <button id="enhanceUndoBtn" type="button" disabled>撤销</button>
+      <button id="enhanceCloseBtn" type="button">关闭</button>
+      <button id="enhanceApplyBtn" class="primary" type="button">替换输入</button>
+    </div>
+  </div>
   <div id="composer">
     <button id="attachBtn" type="button" title="上传图片或文本文件（图片需支持视觉的模型）" aria-label="添加附件">📎</button>
     <textarea id="input" rows="1" placeholder="输入任务…（Enter 发送 · Shift+Enter 换行）" aria-label="输入任务"></textarea>
@@ -1471,9 +1567,37 @@ body.side-mid.side-mid-open #sideNavSessions .sn-item-label{visibility:visible}
     <button id="composerMoreBtn" type="button" title="更多输入选项（会话设置 / 带上文 / 打开设置）" aria-label="更多输入选项" aria-haspopup="menu" aria-expanded="false" aria-controls="composerMoreMenu">⋯</button>
     <button id="sendBtn" class="primary">发送</button>
   </div>
+  <!-- v0.14.0 §6.2：输入框下方的轻量动作条（与 #composer 同宽；高 28px 桌面 / <560 隐藏文字按钮并收入「更多」）。
+       左侧「✨ 增强提示词」（只改写输入，不发送）；右侧：应用模式固定状态 chip + 模型·权限文案。 -->
+  <div id="enhanceBar" class="enhance-bar">
+    <button id="enhanceBtn" class="enhance-btn" type="button" aria-label="增强提示词（只改写输入，不发送）" aria-describedby="enhanceHint" title="增强提示词（只改写输入，不发送）· ⌘/Ctrl+I">
+      <span id="enhanceBtnLabel">✨ 增强提示词</span><span class="enhance-kbd" aria-hidden="true">⌘/Ctrl+I</span>
+    </button>
+    <span id="enhanceHint" class="sr-only">按 ⌘ 或 Ctrl 加 I 触发；只改写输入框文字，不发送，不写入会话。</span>
+    <span class="enhance-right">
+      <button id="appModeChip" class="enhance-chip" type="button" data-state="off" data-tone="muted" aria-haspopup="dialog" aria-expanded="false" aria-controls="appModePop">应用模式未开启</button>
+      <span id="enhanceMeta" class="enhance-meta">模型 · 权限</span>
+    </span>
+    <!-- 应用模式说明 popover（点击 chip 展开；复用统一 overlay 管理器，非模态；Esc 关闭还焦点）。 -->
+    <div id="appModePop" role="dialog" aria-label="应用模式说明" hidden>
+      <div class="amp-title" id="appModePopTitle">应用模式</div>
+      <p class="amp-desc" id="appModePopDesc"></p>
+      <ul class="amp-list">
+        <li><b>联网搜索</b>：由 DeepSeek 应用接口在服务端检索网页并引用来源。</li>
+        <li><b>深度思考</b>：使用应用接口的深度思考能力给出更完整的推理与结论。</li>
+        <li><b>阅读链接</b>：让模型读取你给出的链接正文后再作答。</li>
+      </ul>
+      <p class="amp-note" id="appModePopNote"></p>
+      <div class="amp-actions">
+        <button id="appModePopClose" type="button">关闭</button>
+        <button id="appModeGoSettings" class="primary" type="button">去设置</button>
+      </div>
+    </div>
+  </div>
   <div id="composerMoreMenu" role="menu" aria-label="更多输入选项" hidden>
     <button type="button" role="menuitem" class="hdr-more-item" data-cmore-act="sess">⚙ 会话设置（模型 / 权限）</button>
     <button type="button" role="menuitem" class="hdr-more-item" data-cmore-act="journal">📌 带上文：<span id="cmoreJournalState">关</span></button>
+    <button type="button" role="menuitem" class="hdr-more-item" data-cmore-act="enhance">✨ 增强提示词</button>
     <button type="button" role="menuitem" class="hdr-more-item" data-cmore-act="settings">⚙ 打开设置</button>
   </div>
 </footer>
@@ -1677,6 +1801,7 @@ body.side-mid.side-mid-open #sideNavSessions .sn-item-label{visibility:visible}
       <div class="shortcut-row" data-shortcut="Enter"><span class="kbd">Enter</span><span class="grow">发送；生成中 = 排队到本轮结束后发送</span></div>
       <div class="shortcut-row" data-shortcut="Shift+Enter"><span class="kbd">Shift+Enter</span><span class="grow">换行</span></div>
       <div class="shortcut-row" data-shortcut="⌘Enter"><span class="kbd">⌘Enter / Ctrl+Enter</span><span class="grow">发送；生成中 = ⚡ 插话（立即注入当前轮，不结束任务）</span></div>
+      <div class="shortcut-row" data-shortcut="⌘I"><span class="kbd">⌘I / Ctrl+I</span><span class="grow">增强提示词（只改写输入，不发送；浮层打开或焦点不在输入区时不触发）</span></div>
       <div class="shortcut-row" data-shortcut="y/n"><span class="kbd">y / a / n</span><span class="grow">权限确认：本次放行 / 始终允许本会话 / 拒绝（输入框内不触发）</span></div>
       <div class="shortcut-note">输入法组合（isComposing）期间不触发上述快捷键；⌘ 在 Windows/Linux 上为 Ctrl。</div>
     </div>
@@ -1810,7 +1935,7 @@ body.side-mid.side-mid-open #sideNavSessions .sn-item-label{visibility:visible}
       <div class="cfg-hint" id="themeHint">偏好写入浏览器 localStorage（mingdao-theme）；选「跟随系统」时随系统明暗实时切换。</div>
     </div>
     <div class="cfg-row" data-kw="快捷键 keyboard shortcut ⌘K 命令面板"><label>快捷键</label>
-      <div class="cfg-hint">⌘K / Ctrl+K 命令面板 · ⌘/ / Ctrl+/ 快捷键表 · Esc 分层关闭 / 停止本轮。答"实际实现了哪些"以快捷键表为准。</div>
+      <div class="cfg-hint">⌘K / Ctrl+K 命令面板 · ⌘/ / Ctrl+/ 快捷键表 · ⌘I / Ctrl+I 增强提示词（只改写输入，不发送）· Esc 分层关闭 / 停止本轮。答"实际实现了哪些"以快捷键表为准。</div>
     </div>
       </section>
     <section class="cfg-panel" data-panel="capability">
