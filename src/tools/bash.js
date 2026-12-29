@@ -6,8 +6,12 @@
 // 非 Linux 或未安装 bwrap 时自动降级为 off，并在结果中注明（不静默假装沙箱）。
 
 import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { isSensitiveEnvName } from '../redact.js';
 import { spawnOpts } from '../proc.js';
+import { mingdaoHome } from '../config.js';
 
 const MAX_OUTPUT = 20000;
 const MAX_TIMEOUT_SECONDS = 600;
@@ -66,6 +70,110 @@ export function sandboxDegradedDisclosure(/** @type {any} */ mode, /** @type {an
   const m = String(mode ?? '').trim();
   const s = String(sandbox ?? 'off').trim() || 'off';
   return m && m !== 'off' && s === 'off' ? SANDBOX_DEGRADED_NOTICE : '';
+}
+
+// ── v0.14.0（审计 H-03）：bwrap 沙箱屏蔽宿主凭证 + safe 档拒绝把 `/` 挂成可写 ──────────────
+//
+// 旧实现只做 `--ro-bind / /` +（safe）`--bind cwd cwd --unshare-net`：`fs-tools` 明确拒绝的
+// `$MINGDAO_HOME/credentials.json`、`~/.ssh/id_rsa` 等，bash 里一条 `cat` 就能读到；工作空间设为
+// `$HOME` 时 `--bind $HOME $HOME` 还让整个家目录（含 `~/.mingdao`）可写；工作空间设为 `/` 时
+// `--bind / /` 覆盖 `--ro-bind / /`，整机可写。
+//
+// 修法（顺序即语义：bwrap 后挂载优先）：
+//   ① 先 `--ro-bind / /`，再按模式 bind/ro-bind cwd；
+//   ② **最后**对存在的敏感路径覆盖：目录 → `--tmpfs <path>`（清空、不泄露宿主内容），
+//      文件 → `--ro-bind /dev/null <path>`（读到空、不可写）。必须排在 `--bind cwd` 之后，
+//      否则 `--bind $HOME $HOME` 会把遮蔽盖回去；
+//   ③ safe 且 cwd 是文件系统根（`/`、`C:\`）→ 降级为 readonly（不产生可写根），并给用户可见 note。
+//
+// 边界：只遮蔽下列路径；其它宿主可读文件在 auto/bash 下仍对模型可见（见 SECURITY.md 边界表）。
+
+/** 沙箱内要遮蔽的家目录子目录（相对 `$HOME`）。 */
+export const SANDBOX_MASK_DIRS = ['.ssh', '.gnupg', '.aws', '.kube', '.docker', '.azure', '.config/gcloud'];
+/** 沙箱内要遮蔽的家目录单文件（相对 `$HOME`）。 */
+export const SANDBOX_MASK_FILES = ['.netrc', '.git-credentials', '.npmrc', '.pypirc'];
+
+/**
+ * 计算沙箱要遮蔽的宿主敏感路径（只返回**存在**的绝对路径）。
+ * `$MINGDAO_HOME`（`mingdaoHome()`，含环境变量覆盖）整个遮蔽；家目录凭证目录/文件按名单遮蔽。
+ * 纯函数（存在性可注入）；不读内容、不改文件。
+ * @param {{ home?: string, mdhHome?: string, exists?: (p: string) => boolean }} [opts]
+ * @returns {string[]}
+ */
+export function sandboxMaskPaths(opts = {}) {
+  const home = String(opts.home || process.env.HOME || os.homedir() || '');
+  const mdh = opts.mdhHome || mingdaoHome();
+  const exists = opts.exists || ((/** @type {string} */ p) => fs.existsSync(p));
+  /** @type {string[]} */
+  const candidates = [];
+  if (mdh) candidates.push(mdh);
+  if (home) {
+    for (const d of SANDBOX_MASK_DIRS) candidates.push(path.join(home, d));
+    for (const f of SANDBOX_MASK_FILES) candidates.push(path.join(home, f));
+  }
+  /** @type {Set<string>} */
+  const seen = new Set();
+  /** @type {string[]} */
+  const out = [];
+  for (const p of candidates) {
+    const abs = path.resolve(p);
+    if (seen.has(abs)) continue;
+    seen.add(abs);
+    if (exists(abs)) out.push(abs);
+  }
+  return out;
+}
+
+/**
+ * 构造 bubblewrap 参数（纯函数；`exists`/`isDirectory` 可注入，便于单测）。
+ * 顺序不变量：`--ro-bind / /` → 按模式的 cwd bind → 敏感路径遮蔽 → `--chdir`。
+ * 遮蔽排在 cwd bind 之后（后挂载优先），否则 `--bind $HOME $HOME` 会把遮蔽覆盖掉。
+ * @param {{ mode: string, cwd: string, command: string, home?: string, mdhHome?: string, exists?: (p: string) => boolean, isDirectory?: (p: string) => boolean }} opts
+ * @returns {string[]}
+ */
+export function buildBwrapArgs(opts) {
+  const mode = String(opts?.mode) === 'safe' ? 'safe' : 'readonly';
+  const cwd = String(opts?.cwd ?? '.');
+  const command = String(opts?.command ?? '');
+  const isDirectory =
+    opts?.isDirectory ||
+    ((/** @type {string} */ p) => {
+      try {
+        return fs.statSync(p).isDirectory();
+      } catch {
+        return false;
+      }
+    });
+  /** @type {string[]} */
+  const args = ['--die-with-parent', '--new-session', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp'];
+  if (mode === 'safe') {
+    // 工作目录可写 + /tmp 可写 + 断网
+    args.push('--bind', cwd, cwd, '--unshare-net');
+  } else {
+    // readonly：工作目录也只读
+    args.push('--ro-bind', cwd, cwd);
+  }
+  // ★ 遮蔽必须排在 cwd bind 之后：bwrap 后挂载优先，借此压住 `--bind $HOME $HOME` 等更早的挂载。
+  for (const p of sandboxMaskPaths({ home: opts?.home, mdhHome: opts?.mdhHome, exists: opts?.exists })) {
+    if (isDirectory(p)) args.push('--tmpfs', p);
+    else args.push('--ro-bind', '/dev/null', p);
+  }
+  args.push('--chdir', cwd, '--', '/bin/bash', '-lc', command);
+  return args;
+}
+
+/**
+ * safe 档的 cwd 根目录守卫（纯函数）：工作目录是文件系统根（POSIX `/`、Windows `C:\`）时
+ * `--bind / /` 会把整机挂成可写——拒绝提升，降级为 `readonly`。返回实际生效模式与可见文案。
+ * @param {string} mode 请求的沙箱模式
+ * @param {string} cwd 工作目录
+ * @returns {{ mode: string, cwd: string, rootDowngraded: boolean }}
+ */
+export function guardSandboxCwd(mode, cwd) {
+  const m = String(mode ?? 'off') || 'off';
+  const abs = path.resolve(String(cwd || '.'));
+  const isRoot = abs === path.parse(abs).root;
+  return m === 'safe' && isRoot ? { mode: 'readonly', cwd: abs, rootDowngraded: true } : { mode: m, cwd: abs, rootDowngraded: false };
 }
 
 export function detectSandbox() {
@@ -268,27 +376,17 @@ export function runBash(/** @type {any} */ args, /** @type {any} */ ctx) {
   let spawnArgs = shellArgs;
   let sandbox = 'off';
   let note = '';
+  let rootGuardNote = '';
 
   if (mode !== 'off' && process.platform === 'linux' && detectSandbox() === 'bwrap') {
-    const base = [
-      '--die-with-parent',
-      '--new-session',
-      '--ro-bind', '/', '/',
-      '--dev', '/dev',
-      '--proc', '/proc',
-      '--tmpfs', '/tmp',
-    ];
-    if (mode === 'safe') {
-      // 工作目录可写 + /tmp 可写 + 断网
-      base.push('--bind', ctx.cwd, ctx.cwd, '--unshare-net');
-    } else {
-      // readonly：工作目录也只读
-      base.push('--ro-bind', ctx.cwd, ctx.cwd);
+    // v0.14.0（H-03）：safe 且 cwd 为文件系统根 → 拒绝把整机挂成可写，降级 readonly + 可见 note。
+    const guard = guardSandboxCwd(mode, ctx.cwd);
+    if (guard.rootDowngraded) {
+      rootGuardNote = `⚠ 工作目录是文件系统根（${guard.cwd}）：safe 沙箱拒绝把整机挂成可写，已降级为 readonly（工作目录只读、不额外断网）。`;
     }
-    base.push('--chdir', ctx.cwd, '--', '/bin/bash', '-lc', command);
+    spawnArgs = buildBwrapArgs({ mode: guard.mode, cwd: guard.cwd, command });
     spawnCmd = 'bwrap';
-    spawnArgs = base;
-    sandbox = mode;
+    sandbox = guard.mode;
   } else if (mode !== 'off') {
     // 降级：note 与 stdout 披露在下面统一生成（单一来源 SANDBOX_DEGRADED_NOTICE）
     sandbox = 'off';
@@ -297,8 +395,12 @@ export function runBash(/** @type {any} */ args, /** @type {any} */ ctx) {
   // 正常（沙箱生效或本来就没请求沙箱）时 disclosure 为空串，结果与旧版逐字一致。
   const disclosure = sandboxDegradedDisclosure(mode, sandbox);
   if (disclosure) note = `${disclosure}（请求的 "${mode}" 沙箱不可用：需要 Linux + bubblewrap，已降级为直接执行）。`;
+  if (rootGuardNote) note = note ? `${note}\n${rootGuardNote}` : rootGuardNote;
   /** @param {string} text */
   const withDisclosure = (text) => (disclosure ? `${disclosure}\n${text}` : text);
+  // safe→readonly 的根目录降级提示同样先于命令输出（用户可见）；正常路径为空串，逐字不变。
+  /** @param {string} text */
+  const withGuard = (text) => (rootGuardNote ? `${rootGuardNote}\n${withDisclosure(text)}` : withDisclosure(text));
 
   return new Promise((resolve) => {
     // v0.11.1（审计 C-2，P0）：Windows 上**不能**用参数数组调用 `cmd.exe`。
@@ -379,7 +481,7 @@ export function runBash(/** @type {any} */ args, /** @type {any} */ ctx) {
         timedOut,
         sandbox,
         note: timedOut ? '命令超时，已强杀进程组' : '输出管道未释放，已清理子进程组',
-        stdout: withDisclosure(tail(outCap.text(), MAX_OUTPUT)),
+        stdout: withGuard(tail(outCap.text(), MAX_OUTPUT)),
         stderr: tail(errCap.text(), MAX_OUTPUT),
       });
     }, timeoutSec * 1000 + 3000);
@@ -408,7 +510,7 @@ export function runBash(/** @type {any} */ args, /** @type {any} */ ctx) {
         timedOut,
         sandbox,
         note: note || undefined,
-        stdout: withDisclosure(tail(outCap.text(), MAX_OUTPUT)),
+        stdout: withGuard(tail(outCap.text(), MAX_OUTPUT)),
         stderr: tail(errCap.text(), MAX_OUTPUT),
       });
     });

@@ -143,5 +143,25 @@ price them in.
    the same machine and permissions, so this does not defend against a local attacker who can already
    rewrite the ledger; there is no trusted timestamp; and replacing the key makes old ledgers report
    "signed by another key". It is provenance, not audit-grade non-repudiation.
+6. **`bash` runs with your user's file access; the sandbox masks only a fixed list (and only on Linux).**
+   The file-tool fence (`withinRoot`, credential deny-list) does **not** apply to `bash`: with
+   `permission=auto`, or once you answer "always allow" for `bash`, shell commands (and anything they
+   invoke) can read any file your OS user can read. Under `config.sandbox` `readonly`/`safe` on
+   **Linux with bubblewrap**, sensitive host paths are masked **after** the working-directory bind
+   (later mounts win): `$MINGDAO_HOME` (default `~/.mingdao`), `~/.ssh`, `~/.gnupg`, `~/.aws`,
+   `~/.kube`, `~/.docker`, `~/.azure`, `~/.config/gcloud` (empty `tmpfs`, so writes stay in memory and
+   never reach the host) and `~/.netrc`, `~/.git-credentials`, `~/.npmrc`, `~/.pypirc`
+   (`/dev/null` read-only), but **only those paths that exist**. Other host-readable data (e.g.
+   `/etc/passwd`, other projects, browser profiles, backups, files under `~/.config` not listed) is
+   still readable inside the sandbox; `sandbox=off` (or any non-Linux platform, where `safe`/`readonly`
+   degrade to `off` with a visible notice) provides no isolation at all. Workspaces are user-chosen:
+   using `$HOME` makes the whole home directory writable under `safe` except the masked paths, and
+   using `/` as the working directory is **refused by `safe`** (it is downgraded to `readonly` with a
+   visible note, because `--bind / /` would otherwise make the whole machine writable). Recommended:
+   keep `auto` paired with `safe`/`readonly` on Linux, use a project directory (not `/` or `$HOME`) as
+   the workspace, and prefer `ask` where the platform cannot sandbox. The WebUI shows a one-time
+   warning banner for `auto` + `sandbox=off`; this is a disclosure, not a technical control.
+   (Registered from the v0.13.2 audit H-03; the mask list is best-effort, not a general secret
+   scanner.)
 
 We do not claim this project is vulnerability-free, and this document is not a marketing statement.

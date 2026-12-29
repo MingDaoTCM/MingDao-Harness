@@ -38,6 +38,8 @@ import { buildUserContent } from './attachments.js';
 // v0.12.6（MDH-M-001）：状态接口与 chat 入口共用 resolveAppGate 单一闸门（硬总开关语义）。
 import { resolveAppGate } from './app-mode.js';
 import { runAppModeChat } from './app-mode-run.js';
+// v0.14.0（审计 H-02）：跨模式协议投影——应用模式写入的 Anthropic 块数组在 Agent 请求边界转纯文本。
+import { projectHistoryForAgentWithRestore } from './app-projection.js';
 // v0.11.0 §9：断连监听 / await 边界检查 / 会话 claim 生命周期收进独立模块（行数回收，行为不变）。
 import { attachClientDisconnect, createSessionClaim } from './chat-lifecycle.js';
 import { MAX_CONCURRENT, SECURITY_HEADERS } from './constants.js';
@@ -1080,19 +1082,15 @@ export async function runWebServer({ host = '127.0.0.1', port = 3820, authToken,
     // v0.6.12：**把"本会话的有效权限"说出来**。这次用户困惑的根源不是权限算错了，而是
     // 「我选了自动、它按只读跑、而且没有任何一处告诉我」——预设是会话级粘滞的（下拉一直选着），
     // 用户以为换个权限档就覆盖了它。新会话开始与档位变更各说一次，不刷屏。
-    {
-      const noticeKey = `${turnPerm.mode}|${turnPerm.source}`;
-      const prevNotice = permissionNotices.get(sessionName);
-      if (prevNotice !== noticeKey) {
-        permissionNotices.set(sessionName, noticeKey);
-        if (permissionNotices.size > 200) permissionNotices.delete(permissionNotices.keys().next().value);
-        send({
-          type: 'banner',
-          text: prevNotice
-            ? `🔐 本会话权限已变更：${prevNotice.split('|')[0]} → ${turnPerm.mode}（来源：${turnPerm.sourceLabel}）——${PERM_HINT[turnPerm.mode]}`
-            : turnPerm.banner,
-        });
-      }
+    const noticeKey = `${turnPerm.mode}|${turnPerm.source}`;
+    const prevNotice = permissionNotices.get(sessionName);
+    if (prevNotice !== noticeKey) {
+      permissionNotices.set(sessionName, noticeKey);
+      if (permissionNotices.size > 200) permissionNotices.delete(permissionNotices.keys().next().value);
+      // v0.14.0（审计 H-03 建议）：auto 档 + 沙箱 off 时 bash 不经确认即可执行，且能读取宿主可读文件——
+      // 同一条权限提示里附上一次可见风险说明（安全边界见 SECURITY.md「Known boundaries」）。
+      const riskOn = turnPerm.mode === 'auto' && String(chatCfg.sandbox ?? cfg.sandbox ?? 'off') === 'off';
+      send({ type: 'banner', warn: riskOn, text: (prevNotice ? `🔐 本会话权限已变更：${prevNotice.split('|')[0]} → ${turnPerm.mode}（来源：${turnPerm.sourceLabel}）——${PERM_HINT[turnPerm.mode]}` : turnPerm.banner) + (riskOn ? '\n⚠ 自动模式 + 沙箱 off：bash 不经确认即可执行，且能读取宿主可读文件（如 ~/.mingdao 凭证、~/.ssh 私钥）；建议「设置 → 沙箱」选 safe/readonly（需 Linux + bubblewrap；其它平台请改用 ask 档），工作空间用具体项目目录（不要 / 或家目录）。见 SECURITY.md 边界表。' : '') });
     }
 
     // v0.8.1：应用模式（联网搜索 / 深度思考 / 阅读链接）——独立路径；v0.12.6（MDH-M-001）唯一闸门 resolveAppGate：显式开启但总开关关闭 → 明确失败（不静默走 Agent）。
@@ -1111,6 +1109,7 @@ export async function runWebServer({ host = '127.0.0.1', port = 3820, authToken,
       }
     }
     messages.push({ role: 'user', content: built.content });
+    const agentHistory = projectHistoryForAgentWithRestore(messages); messages = agentHistory.messages; // v0.14.0（审计 H-02）：跨模式协议投影——应用模式的 Anthropic 块数组→纯文本，只投影请求副本（磁盘真源与 signature 原样）；restore 供 onCompact；详见 app-projection.js
     // 落盘用文本版（图文数组只发给模型，会话文件保持字符串可渲染）。
     // v0.6.23（§3.87）：ts 由 session.appendMessages 统一补齐（唯一来源）；把落盘对象上的 ts
     // 同步回内存里的这条消息，后续自动压缩整文件重写时才不会把这一轮刚写下的时间冲掉。
@@ -1259,7 +1258,7 @@ export async function runWebServer({ host = '127.0.0.1', port = 3820, authToken,
       mcp: mcpFacade,
       // 自动压缩后重写会话文件（否则每次加载历史都会重新触发压缩），并同步落盘游标
       onCompact: (/** @type {any} */ msgs) => {
-        withSessionLock(session.file, () => rewriteSession(session.file, msgs)).catch(() => {}); // onCompact 为同步回调：入队串行即可
+        withSessionLock(session.file, () => rewriteSession(session.file, agentHistory.restore(msgs))).catch(() => {}); // onCompact 为同步回调：入队串行即可；v0.14.0（H-02）：重写前还原原始协议块（rawBlocks/signature），磁盘真源不因 Agent 投影丢失
         persisted.n = msgs.length;
       },
       // 每轮结束回调本轮增量 usage → 逐轮入账（长任务期间「今日费用」实时累计）

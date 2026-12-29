@@ -250,3 +250,75 @@ export function appContentToText(content) {
   for (const r of p.refusals) if (r) parts.push(r);
   return parts.join('\n');
 }
+
+// ── v0.14.0（审计 H-02）：跨模式协议投影（应用模式 → Agent 模式）───────────────────────
+//
+// 应用模式成功回合把 Anthropic 协议块数组写进 `assistant.content`（真源：thinking /
+// server_tool_use / web_*_tool_result 的 id 与 signature 必须原样回放给应用接口）。
+// 但同一会话切回 Agent 模式后，`messages` 走的是 OpenAI 兼容协议（`providers/openai-compatible.js`
+// 原样 JSON 序列化），数组块不在该协议内 → 上游 400 / 行为异常，会话在 Agent 模式不可续聊。
+//
+// 这里的投影是**单向**的、只用于 Agent 路径的请求副本：
+//   · `contentForAgent(content)`：assistant 的块数组 → 纯文本（复用 `appContentToText`，含正文、
+//     思考、搜索/阅读来源标题/URL/摘要、引用、拒答）；字符串/其它值原样直通；
+//   · `projectHistoryForAgent(messages)`：返回**新数组**，仅替换 assistant 的数组 content；
+//     绝不修改传入对象（磁盘真源与应用模式下一轮的 signature 回放不受影响）；
+//   · `projectHistoryForAgentWithRestore()`：同上，并给出 `restore()`——自动压缩重写会话文件前
+//     把被投影的 assistant 消息还原成原始协议块落盘，避免压缩顺手把真源字符串化。
+
+/**
+ * 把一条历史 content 投影成 Agent（OpenAI 兼容）请求可用的形态。
+ * 数组（Anthropic 协议块）→ 纯文本（含检索/阅读正文；空数组 → `''`）；其它值原样返回。
+ * 纯函数：不修改传入的 content。
+ * @param {any} content
+ * @returns {any}
+ */
+export function contentForAgent(content) {
+  if (!Array.isArray(content)) return content;
+  const text = appContentToText(content);
+  return text || '';
+}
+
+/**
+ * 投影一份供 Agent 路径请求的 messages 副本（纯函数）。
+ * 只改 `role === 'assistant'` 且 `content` 为数组的消息（应用模式历史）；user 的图文数组
+ * （OpenAI 多模态）与字符串消息原样保留。返回新数组；原数组与原消息对象不被修改。
+ * @param {any[]} messages
+ * @returns {any[]}
+ */
+export function projectHistoryForAgent(messages) {
+  if (!Array.isArray(messages)) return messages;
+  return messages.map((m) => (m && m.role === 'assistant' && Array.isArray(m.content) ? { ...m, content: contentForAgent(m.content) } : m));
+}
+
+/**
+ * 同 `projectHistoryForAgent`，并返回 `restore()`：把投影副本（以及它们被自动压缩后保留下来的
+ * 同对象引用）还原为原始协议块，供 `onCompact` 重写会话文件时使用——磁盘真源不因 Agent 路径
+ * 的请求投影而丢失 rawBlocks/signature。
+ * @param {any[]} messages
+ * @returns {{ messages: any[], restore: (msgs: any[]) => any[] }}
+ */
+export function projectHistoryForAgentWithRestore(messages) {
+  /** @type {WeakMap<object, any>} */
+  const rawContent = new WeakMap();
+  const projected = Array.isArray(messages)
+    ? messages.map((m) => {
+        if (m && m.role === 'assistant' && Array.isArray(m.content)) {
+          const copy = { ...m, content: contentForAgent(m.content) };
+          rawContent.set(copy, m.content);
+          return copy;
+        }
+        return m;
+      })
+    : messages;
+  return {
+    messages: projected,
+    restore: (msgs) => {
+      if (!Array.isArray(msgs)) return msgs;
+      return msgs.map((m) => {
+        const raw = m && typeof m === 'object' ? rawContent.get(m) : undefined;
+        return raw === undefined ? m : { ...m, content: raw };
+      });
+    },
+  };
+}
