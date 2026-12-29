@@ -3717,7 +3717,8 @@ function applyAppApiSettingsUI(s){
   setVal('#appApiFileExpiresInput', s.fileExpiresSeconds||3600);
   setVal('#appApiMaxTurnsInput', s.maxTurns||8);
   const cleanup=$('#appApiCleanupChk'); if(cleanup) cleanup.checked=s.cleanupFiles!==false;
-  const modelEl=$('#appApiModelText'); if(modelEl) modelEl.textContent=String(s.model||'deepseek-flash');
+  const modelEl=$('#appApiModelText');
+  if(modelEl) modelEl.textContent=String(s.resolvedModel||s.model||'deepseek-flash')+(s.fellBack?'（配置的 '+String(s.model||'')+' 不受支持，已回落）':'');
   const recEl=$('#appApiRecipientText');
   if(recEl){
     const origin=String(s.recipientOrigin||'');

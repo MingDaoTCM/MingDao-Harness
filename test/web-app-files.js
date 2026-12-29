@@ -323,6 +323,11 @@ try {
         'appApiSettingsOf 暴露有效配置 + 实际接收方',
       );
       assert.equal(s.recipientOrigin, 'https://gateway.example.com', 'appApiSettingsOf.recipientOrigin');
+      // 只读展示的模型必须是实际使用的模型（不支持的配置会回落 flash，不能只回显配置值）
+      const fb = AM.appApiSettingsOf({ appApi: { enabled: true, model: 'deepseek-v4-pro' } });
+      assert.deepEqual([fb.model, fb.resolvedModel, fb.fellBack], ['deepseek-v4-pro', 'deepseek-flash', true], 'appApiSettingsOf 给出实际模型 + 回落事实');
+      const fw = AM.appApiSettingsOf({ appApi: { enabled: true, model: 'deepseek-flash' } });
+      assert.deepEqual([fw.resolvedModel, fw.fellBack], ['deepseek-flash', false], '受支持模型无回落');
     } finally {
       if (savedBase === undefined) delete process.env.MINGDAO_APP_BASEURL;
       else process.env.MINGDAO_APP_BASEURL = savedBase;

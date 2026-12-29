@@ -302,16 +302,21 @@ export function appEndpointDisclosure(cfg) {
  * `/api/state` 与 `/api/config` 响应的「应用模式」有效配置（v0.14.0 审计 M-11：设置面板回显）。
  * 走 `normalizeAppApi`（与运行时同一归一化，非法值回落安全默认）；接收方附实际 origin 披露。
  * @param {any} cfg
- * @returns {{enabled: boolean, model: string, safetyLevel: 'high'|'low'|'off', maxTokens: number,
+ * @returns {{enabled: boolean, model: string, resolvedModel: string, fellBack: boolean,
+ *   safetyLevel: 'high'|'low'|'off', maxTokens: number,
  *   cleanupFiles: boolean, fileExpiresSeconds: number, maxTurns: number, baseUrl: string,
  *   recipient: string, recipientOrigin: string, recipientOfficial: boolean, recipientError: string}}
  */
 export function appApiSettingsOf(cfg) {
   const n = normalizeAppApi(cfg?.appApi);
   const d = appEndpointDisclosure(cfg);
+  // 只读展示必须给**实际**模型（配置了不支持的模型会回落 deepseek-flash 并提示），不能只回显配置值。
+  const info = appModelInfoOf(cfg);
   return {
     enabled: n.enabled,
     model: n.model,
+    resolvedModel: info.model,
+    fellBack: info.fellBack,
     safetyLevel: /** @type {'high'|'low'|'off'} */ (n.safetyLevel),
     maxTokens: n.maxTokens,
     cleanupFiles: n.cleanupFiles,

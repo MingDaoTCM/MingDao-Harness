@@ -75,9 +75,11 @@ const lightBlock = cssBlock(':root[data-theme="light"]');
   assert.match(rule, /font-weight:600/, '激活态字重加粗（非颜色线索）');
   ok('③ #appSearchBtn.on：background/border/color/font-weight 全部用已定义令牌（不靠背景色单打）');
 
-  assert.match(html, /<button id="appSearchBtn"[^>]*aria-pressed="false"[^>]*aria-label="应用模式"[^>]*>/, '按钮初始必须有 aria-pressed="false" 与 aria-label="应用模式"');
+  // v0.14.0（M-11）：aria-label 扩写为披露图片经 Files API 上传的生命周期（1 小时过期/对话结束自动删除）；
+  // 仍以「应用模式」开头并保留 aria-pressed="false"（新契约，勿回退成只写「应用模式」）。
+  assert.match(html, /<button id="appSearchBtn"[^>]*aria-pressed="false"[^>]*aria-label="应用模式：联网搜索 \/ 深度思考 \/ 阅读链接（服务端执行）；图片经 Files API 上传，默认 1 小时过期，对话结束后自动删除"[^>]*>/, '按钮初始必须有 aria-pressed="false" 与含 Files 生命周期的 aria-label');
   assert.match(html, /id="appSearchBtn"[^>]*type="button"/, '按钮必须是 type="button"（不触发表单提交）');
-  ok('④ HTML：按钮初始 aria-pressed="false" + type="button" + aria-label="应用模式"');
+  ok('④ HTML：按钮初始 aria-pressed="false" + type="button" + aria-label（应用模式 + Files 生命周期）');
 
   assert.match(appSrc, /b\.setAttribute\('aria-pressed',on\?'true':'false'\)/, '点击必须同步 aria-pressed（true/false 双态）');
   assert.match(appSrc, /b\.textContent=on\?'🔍 应用模式':'🔍'/, '激活态必须改文字/图标（🔍 应用模式），不只换背景色');
