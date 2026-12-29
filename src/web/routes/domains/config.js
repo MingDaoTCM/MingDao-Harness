@@ -16,6 +16,9 @@ import { listSessions, relativeTime, sessionPreview } from '../../../session.js'
 import { currentWorkspace } from '../../../workspace.js';
 // v0.13.0（M-02 报告1）：请求体提权到 auto 的判定与 /api/chat、/api/schedule 共用同一份纯函数。
 import { resolveExplicitPermission } from '../../permission-gate.js';
+// v0.14.0（审计 M-11）：应用模式设置（安全等级/文件保留/历史轮数…）与真实接收方 origin 披露。
+import { appApiSettingsOf, APP_MAX_TURNS_LIMIT } from '../../app-mode.js';
+import { APP_FILE_MIN_EXPIRES_SECONDS, APP_FILE_MAX_EXPIRES_SECONDS } from '../../../deepseek-app.js';
 
 /**
  * 取 origin（协议 + 主机 + 端口）。非法或空地址返回空串。
@@ -74,6 +77,76 @@ function saveFailureMessage(error) {
   else if (/EISDIR|ENOTDIR/i.test(raw)) reason = '配置文件路径被目录/文件占用';
   else if (/锁|lock|timeout/i.test(raw)) reason = '配置文件锁超时';
   return `配置保存失败：${reason}，本次修改未保存，请检查磁盘空间/目录权限后重试`;
+}
+
+/**
+ * 校验并合并 `body.appApi` 子字段（v0.14.0 审计 M-11）——纯函数，非法即 400 文案（不落盘、不改内存）。
+ * 支持：enabled / safetyLevel / maxTokens / cleanupFiles / fileExpiresSeconds / maxTurns / model；
+ * 未知字段显式拒绝（不静默忽略用户提交的设置）。合法值合并进现有 appApi 副本（未提交的字段保留），
+ * 返回 `{ok:true, value, enabled?}` 交给调用方写入 draft（persist 成功后才提交）。
+ * @param {any} raw body.appApi
+ * @param {any} current draft.appApi
+ * @returns {{ok: true, value: Record<string, any>, enabled?: boolean} | {ok: false, error: string}}
+ */
+function mergeAppApiPatch(raw, current) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: 'appApi 必须是对象（可含 enabled / safetyLevel / maxTokens / cleanupFiles / fileExpiresSeconds / maxTurns / model）' };
+  }
+  const patch = /** @type {Record<string, any>} */ (raw);
+  const allowed = ['enabled', 'safetyLevel', 'maxTokens', 'cleanupFiles', 'fileExpiresSeconds', 'maxTurns', 'model'];
+  const unknown = Object.keys(patch).filter((k) => !allowed.includes(k));
+  if (unknown.length) {
+    return { ok: false, error: `不支持的 appApi 字段：${unknown.join(', ')}（可设置：${allowed.join(' / ')}）` };
+  }
+  const value = { ...(current && typeof current === 'object' ? current : {}) };
+  /** @type {boolean|undefined} */
+  let enabled;
+  if (patch.enabled !== undefined) {
+    if (typeof patch.enabled !== 'boolean') return { ok: false, error: 'appApi.enabled 必须是 true 或 false（应用模式总开关）' };
+    value.enabled = patch.enabled;
+    enabled = patch.enabled;
+  }
+  if (patch.safetyLevel !== undefined) {
+    if (!['high', 'low', 'off'].includes(String(patch.safetyLevel))) {
+      return { ok: false, error: 'appApi.safetyLevel 必须是 high / low / off（内容安全复审等级）' };
+    }
+    value.safetyLevel = String(patch.safetyLevel);
+  }
+  if (patch.maxTokens !== undefined) {
+    const n = Number(patch.maxTokens);
+    if (!Number.isInteger(n) || n < 1 || n > 131072) {
+      return { ok: false, error: 'appApi.maxTokens 必须是 1–131072 的整数（单次最大输出 token）' };
+    }
+    value.maxTokens = n;
+  }
+  if (patch.cleanupFiles !== undefined) {
+    if (typeof patch.cleanupFiles !== 'boolean') {
+      return { ok: false, error: 'appApi.cleanupFiles 必须是 true 或 false（对话结束后是否删除上传的 Files）' };
+    }
+    value.cleanupFiles = patch.cleanupFiles;
+  }
+  if (patch.fileExpiresSeconds !== undefined) {
+    const n = Number(patch.fileExpiresSeconds);
+    if (!Number.isInteger(n) || n < APP_FILE_MIN_EXPIRES_SECONDS || n > APP_FILE_MAX_EXPIRES_SECONDS) {
+      return { ok: false, error: `appApi.fileExpiresSeconds 必须是 ${APP_FILE_MIN_EXPIRES_SECONDS}–${APP_FILE_MAX_EXPIRES_SECONDS} 的整数秒（3600=1 小时，2592000=30 天）` };
+    }
+    value.fileExpiresSeconds = n;
+  }
+  if (patch.maxTurns !== undefined) {
+    const n = Number(patch.maxTurns);
+    if (!Number.isInteger(n) || n < 1 || n > APP_MAX_TURNS_LIMIT) {
+      return { ok: false, error: `appApi.maxTurns 必须是 1–${APP_MAX_TURNS_LIMIT} 的整数（应用模式保留的最近对话轮数）` };
+    }
+    value.maxTurns = n;
+  }
+  if (patch.model !== undefined) {
+    const m = typeof patch.model === 'string' ? patch.model.trim() : '';
+    if (!m || m.length > 100) {
+      return { ok: false, error: 'appApi.model 必须是非空模型名（应用接口当前仅支持 deepseek-flash，其它值会回落并提示）' };
+    }
+    value.model = m;
+  }
+  return { ok: true, value, ...(enabled !== undefined ? { enabled } : {}) };
 }
 
 /**
@@ -355,6 +428,14 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
       draft.appApi = { ...(draft.appApi && typeof draft.appApi === 'object' ? draft.appApi : {}), enabled: body.appApiEnabled };
       next.appApiEnabled = body.appApiEnabled;
     }
+    // v0.14.0（审计 M-11）：设置面板补齐应用模式子字段（body.appApi 对象）——逐字段校验，非法 400
+    // （不落盘、不改内存）；全部写入 draft.appApi，persist 成功后才随 commit 循环提交。
+    if (body.appApi !== undefined) {
+      const merged = mergeAppApiPatch(body.appApi, draft.appApi);
+      if (!merged.ok) return json(res, 400, { error: merged.error });
+      draft.appApi = merged.value;
+      if (merged.enabled !== undefined) next.appApiEnabled = merged.enabled;
+    }
     draft.model = next.model;
     draft.permission = next.permission;
     // v0.10.1（报告2 M-07）：写盘失败必须如实 500 + ok:false，绝不能仍回 200（磁盘满/只读时用户会以为生效）。
@@ -374,7 +455,7 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
     }
     // 超时在 createProvider 时按 cfg 固化进实例，改后清缓存让新值即时生效（否则要重启）
     if (timeoutChanged) dropProviderCache('timeout');
-    json(res, 200, { ok: true, model: state.modelName, permission: cfg.permission, sandbox: cfg.sandbox, routing: cfg.routing?.enabled, contextBudget: cfg.contextBudget, reasoningEffort: cfg.reasoningByModel?.[state.modelName] ?? cfg.reasoningEffort, autostart: autostartDesired !== null ? autostartStatus() : undefined, notify: cfg.notify !== false, appApiEnabled: cfg.appApi?.enabled === true, appMode: cfg.appApi?.enabled === true });
+    json(res, 200, { ok: true, model: state.modelName, permission: cfg.permission, sandbox: cfg.sandbox, routing: cfg.routing?.enabled, contextBudget: cfg.contextBudget, reasoningEffort: cfg.reasoningByModel?.[state.modelName] ?? cfg.reasoningEffort, autostart: autostartDesired !== null ? autostartStatus() : undefined, notify: cfg.notify !== false, appApiEnabled: cfg.appApi?.enabled === true, appMode: cfg.appApi?.enabled === true, appApi: appApiSettingsOf(cfg) });
     return true;
   }
 

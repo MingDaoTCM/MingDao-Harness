@@ -224,7 +224,8 @@ M.mutate({
 M.mutate({
   name: '⑳ 应用模式 chip 自建网关判定失效（冒充官方）',
   file: VM,
-  from: String.raw`  const gateway = /自定义端点|自建|gateway/i.test(recipient) || /^https?:\/\//i.test(recipient);`,
+  // v0.14.0（M-11）：官方/自建网关改由 recipientOfficial（实际 origin 精确比较）判定，gateway=!official。
+  from: String.raw`  const gateway = !official;`,
   to: `  const gateway = false; // 变异：自建网关永不高亮`,
   expect: ['自定义端点 → state=gateway'],
   run: SUITE,

@@ -101,10 +101,13 @@ const sleep = (/** @type {number} */ ms) => new Promise((r) => setTimeout(r, ms)
   ok('⑨ shouldRunAppMode 仅是 resolveAppGate().run 别名（无第二套 OR 判据）');
 
   // 数据接收方披露（UI title 用）：默认官方；显式配置自定义 https 端点时如实显示。
-  eq(A.resolveAppGate(on, turnOn, 'deepseek-flash').recipient, 'DeepSeek 应用接口', '默认数据接收方 = DeepSeek 应用接口');
+  // v0.14.0（审计 M-11）：接收方带实际 origin，官方/自定义由 origin 精确比较（不再是子串正则）。
+  eq(A.resolveAppGate(on, turnOn, 'deepseek-flash').recipient, 'DeepSeek 应用接口（https://api.deepseek.com）', '默认数据接收方 = DeepSeek 应用接口 + 实际 origin');
+  eq(A.resolveAppGate(on, turnOn, 'deepseek-flash').recipientOfficial, true, '默认官方 origin 标为 official');
   const custom = A.resolveAppGate({ appApi: { enabled: true, model: 'deepseek-flash', baseUrl: 'https://gateway.example.com/app' } }, turnOn, 'deepseek-flash');
-  eq(custom.recipient, '自定义端点 https://gateway.example.com/app', '显式自定义端点必须如实披露');
-  eq(A.resolveAppGate({ appApi: { enabled: true, model: 'deepseek-flash', baseUrl: 'https://api.deepseek.com/v1' } }, turnOn, 'deepseek-flash').recipient, 'DeepSeek 应用接口', '官方端点仍显示 DeepSeek 应用接口');
+  eq(custom.recipient, '自定义端点 https://gateway.example.com', '显式自定义端点必须如实披露实际 origin（不显示完整路径）');
+  eq(custom.recipientOfficial, false, '自定义端点不得标为官方');
+  eq(A.resolveAppGate({ appApi: { enabled: true, model: 'deepseek-flash', baseUrl: 'https://api.deepseek.com/v1' } }, turnOn, 'deepseek-flash').recipient, 'DeepSeek 应用接口（https://api.deepseek.com）', '官方端点仍显示 DeepSeek 应用接口 + origin');
   ok('⑩ 数据接收方披露：默认官方 / 自定义端点 / 官方别名');
 }
 

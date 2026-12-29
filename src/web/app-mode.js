@@ -12,7 +12,23 @@
 // 零运行时依赖。
 
 import * as deepseekApp from '../deepseek-app.js';
-import { APP_DEFAULT_MODEL, supportsAppTools } from '../deepseek-app.js';
+import { APP_API_OFFICIAL_ORIGINS, APP_DEFAULT_MODEL, resolveAppEndpoint, supportsAppTools } from '../deepseek-app.js';
+import { normalizeAppApi } from '../config.js';
+
+/** 应用模式历史消息默认保留轮数（v0.14.0 审计 M-11：`appApi.maxTurns` 可配，缺省 8）。 */
+export const APP_DEFAULT_MAX_TURNS = 8;
+/** `appApi.maxTurns` 的合法上界（与 config.normalizeAppApi 同一口径）。 */
+export const APP_MAX_TURNS_LIMIT = 50;
+
+/**
+ * 解析应用模式实际使用的历史轮数：`appApi.maxTurns` 为 1–50 的整数才生效，否则回落默认 8。
+ * @param {any} cfg
+ * @returns {number}
+ */
+export function appMaxTurnsOf(cfg) {
+  const n = Number(cfg?.appApi?.maxTurns);
+  return Number.isInteger(n) && n >= 1 && n <= APP_MAX_TURNS_LIMIT ? n : APP_DEFAULT_MAX_TURNS;
+}
 
 /**
  * 深拷贝一段只含 JSON 协议字段的内容（对象/数组/原始值）。
@@ -118,16 +134,40 @@ export function appFrameOf(delta, state) {
  *   · 丢弃 `tool` / `system` 消息、非法项与 `_` 开头等非协议附加字段（重建为 `{role, content}`）；
  *   · 按**完整回合**（user + 其后全部 assistant）原子裁剪，只取**最后** `maxTurns` 个回合
  *     （默认 8）——不会留下没有 user 的孤立 assistant/结果块，裁剪后首条恒为 `user`；
- *   · 末尾追加当前这一轮的 user 文本。
+ *   · 末尾追加当前这一轮的 user content：无图片时是字符串（行为不变），带 Files 引用时是
+ *     `[{type:'text', text}, ...document(file) 块]`（v0.14.0 审计 M-11，Web 图片走 Files API）；
+ *   · 历史里的 user 仍只保留**字符串**。落盘真源是 `built.persistText`（含 `[图片：name]`
+ *     占位），所以带图片的回合在下一轮回放时是普通文本，不会把 document 块/临时 file_id 回灌。
  *
  * @param {any[]|null|undefined} history 会话历史（`session.messages`；含 system/tool 也没关系）
- * @param {string} text 本轮 user 文本
+ * @param {string|any[]} text 本轮 user 文本；或完整的内容块数组（已含 text/document 块）
  * @param {{maxTurns?: number}} [opts]
  * @returns {Array<{role: 'user'|'assistant', content: string|any[]}>}
  */
-export function buildAppMessages(history, text, { maxTurns = 8 } = {}) {
+export function buildAppMessages(history, text, { maxTurns = APP_DEFAULT_MAX_TURNS } = {}) {
   const n = Number(maxTurns);
-  const limit = Number.isFinite(n) && n > 0 ? Math.floor(n) : 8;
+  const limit = Number.isFinite(n) && n > 0 ? Math.floor(n) : APP_DEFAULT_MAX_TURNS;
+  const turns = collectAppTurns(history);
+  // 原子裁剪：以「回合」为单位取最后 maxTurns 个，user 与它的 assistant 永不拆散。
+  const kept = turns.slice(-limit);
+  /** @type {Array<{role: 'user'|'assistant', content: string|any[]}>} */
+  const out = [];
+  for (const turn of kept) {
+    out.push(turn.user);
+    for (const reply of turn.assistants) out.push(reply);
+  }
+  // 本轮 content：数组（带 Files document 块）逐字段深拷贝；否则保持字符串旧行为。
+  out.push({ role: 'user', content: Array.isArray(text) ? cloneProtocol(text) : typeof text === 'string' ? text : String(text ?? '') });
+  return out;
+}
+
+/**
+ * 把会话历史归并成「完整回合」（user + 其后全部 assistant），只保留能进应用接口的消息。
+ * user 只认字符串（附件已拼进正文/落盘占位文本）；assistant 保留协议原始块（数组深拷贝）。
+ * @param {any[]|null|undefined} history
+ * @returns {Array<{user: {role: 'user', content: string}, assistants: Array<{role: 'assistant', content: string|any[]}>}>}
+ */
+function collectAppTurns(history) {
   /** @type {Array<{user: {role: 'user', content: string}, assistants: Array<{role: 'assistant', content: string|any[]}>}>} */
   const turns = [];
   /** @type {{role: 'user', content: string, assistants: any[]}|null} */
@@ -153,16 +193,17 @@ export function buildAppMessages(history, text, { maxTurns = 8 } = {}) {
       if (current) current.assistants.push({ role: 'assistant', content });
     }
   }
-  // 原子裁剪：以「回合」为单位取最后 maxTurns 个，user 与它的 assistant 永不拆散。
-  const kept = turns.slice(-limit);
-  /** @type {Array<{role: 'user'|'assistant', content: string|any[]}>} */
-  const out = [];
-  for (const turn of kept) {
-    out.push(turn.user);
-    for (const reply of turn.assistants) out.push(reply);
-  }
-  out.push({ role: 'user', content: typeof text === 'string' ? text : String(text ?? '') });
-  return out;
+  return turns;
+}
+
+/**
+ * 当前历史里会进入应用请求的**完整回合数**（与 `buildAppMessages` 同一归并口径）。
+ * 用于在发生 `maxTurns` 裁剪时给用户可见 banner（「应用模式仅带最近 N 轮对话」）。
+ * @param {any[]|null|undefined} history
+ * @returns {number}
+ */
+export function appTurnCount(history) {
+  return collectAppTurns(history).length;
 }
 
 /**
@@ -192,6 +233,7 @@ export function appModeEnabled(cfg) {
  * @param {string} [runModel] 本轮 Agent 视角选中的模型（仅用于披露/诊断，不参与放行判定）
  * @returns {{requested: boolean, enabled: boolean, modelSupported: boolean, runModelSupported: boolean,
  *   appModel: string, configured: string, fellBack: boolean, recipient: string,
+ *   recipientOrigin: string, recipientOfficial: boolean, recipientError: string,
  *   run: boolean, code: 'ok'|'not-requested'|'config-disabled'|'model-unsupported', reason: string}}
  */
 export function resolveAppGate(cfg, body, runModel) {
@@ -202,11 +244,12 @@ export function resolveAppGate(cfg, body, runModel) {
   // 对“实际会发出去的模型”做能力断言（resolveAppModel 已保证回落后的值受支持）。
   const modelSupported = supportsAppTools(String(appModel || ''));
   const runModelSupported = supportsAppTools(String(runModel ?? cfg?.model ?? ''));
-  const explicitBase = typeof cfg?.appApi?.baseUrl === 'string' ? cfg.appApi.baseUrl.trim() : '';
-  // 数据接收方（UI 披露用）：默认官方应用接口；配置了非 DeepSeek 端点时如实显示自定义端点。
-  const recipient = explicitBase && !/(^|\/\/)([^/]*\.)?api\.deepseek\.com(\/|$)/i.test(explicitBase)
-    ? `自定义端点 ${explicitBase}`
-    : 'DeepSeek 应用接口';
+  // 数据接收方（UI 披露用，v0.14.0 审计 M-11）：必须与真正发请求的 `resolveAppEndpoint` 同源——
+  // 它尊重 `MINGDAO_APP_BASEURL`（旧实现只看 cfg.appApi.baseUrl，环境变量指向自建网关时 UI 会
+  // 错误声称发往官方），并且用 **origin 精确比较**官方名单（旧正则把 `evil.api.deepseek.com`
+  // 之类任意子域都当官方）。官方/自定义统一带上实际 origin，不再只说「DeepSeek 应用接口」。
+  const disclosure = appEndpointDisclosure(cfg);
+  const recipient = disclosure.recipient;
   /** @type {'ok'|'not-requested'|'config-disabled'|'model-unsupported'} */
   let code = 'ok';
   let reason = '';
@@ -223,7 +266,62 @@ export function resolveAppGate(cfg, body, runModel) {
   return {
     requested, enabled, modelSupported, runModelSupported, appModel,
     configured: info.configured, fellBack: info.fellBack, recipient,
+    recipientOrigin: disclosure.recipientOrigin,
+    recipientOfficial: disclosure.recipientOfficial,
+    recipientError: disclosure.recipientError,
     run: code === 'ok', code, reason,
+  };
+}
+
+/**
+ * 应用接口数据接收方披露（v0.14.0 审计 M-11）：与 `resolveAppEndpoint` 同源的实际 origin +
+ * 是否官方（精确白名单比较）。UI 的「数据去向」条 / 状态 chip 只读这里，不再二次猜正则。
+ * @param {any} cfg
+ * @returns {{recipient: string, recipientOrigin: string, recipientOfficial: boolean, recipientError: string}}
+ */
+export function appEndpointDisclosure(cfg) {
+  const ep = resolveAppEndpoint(cfg);
+  if (!ep.ok) {
+    return {
+      recipient: '应用接口（地址未通过校验，不会发送）',
+      recipientOrigin: '',
+      recipientOfficial: false,
+      recipientError: ep.error,
+    };
+  }
+  const official = APP_API_OFFICIAL_ORIGINS.includes(ep.origin);
+  return {
+    recipient: official ? `DeepSeek 应用接口（${ep.origin}）` : `自定义端点 ${ep.origin}`,
+    recipientOrigin: ep.origin,
+    recipientOfficial: official,
+    recipientError: '',
+  };
+}
+
+/**
+ * `/api/state` 与 `/api/config` 响应的「应用模式」有效配置（v0.14.0 审计 M-11：设置面板回显）。
+ * 走 `normalizeAppApi`（与运行时同一归一化，非法值回落安全默认）；接收方附实际 origin 披露。
+ * @param {any} cfg
+ * @returns {{enabled: boolean, model: string, safetyLevel: 'high'|'low'|'off', maxTokens: number,
+ *   cleanupFiles: boolean, fileExpiresSeconds: number, maxTurns: number, baseUrl: string,
+ *   recipient: string, recipientOrigin: string, recipientOfficial: boolean, recipientError: string}}
+ */
+export function appApiSettingsOf(cfg) {
+  const n = normalizeAppApi(cfg?.appApi);
+  const d = appEndpointDisclosure(cfg);
+  return {
+    enabled: n.enabled,
+    model: n.model,
+    safetyLevel: /** @type {'high'|'low'|'off'} */ (n.safetyLevel),
+    maxTokens: n.maxTokens,
+    cleanupFiles: n.cleanupFiles,
+    fileExpiresSeconds: n.fileExpiresSeconds,
+    maxTurns: n.maxTurns,
+    baseUrl: n.baseUrl,
+    recipient: d.recipient,
+    recipientOrigin: d.recipientOrigin,
+    recipientOfficial: d.recipientOfficial,
+    recipientError: d.recipientError,
   };
 }
 

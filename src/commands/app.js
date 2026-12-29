@@ -97,8 +97,12 @@ export const APP_STREAM_BUFFER_MAX_BYTES = 4 * 1024 * 1024;
 /** 需要服务端「版面解析」的文件扩展名（PDF/Word/PPT/图片）——其余走 user_data。 */
 const RICH_LAYOUT_EXTS = new Set(['pdf', 'doc', 'docx', 'ppt', 'pptx', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'tiff']);
 
-/** 常见扩展名 → MIME（只影响 multipart 的 Content-Type，未知扩展名回落 octet-stream）。 */
-const MIME_BY_EXT = /** @type {Record<string, string>} */ ({
+/**
+ * 常见扩展名 → MIME（只影响 multipart 的 Content-Type，未知扩展名回落 octet-stream）。
+ * v0.14.0（审计 M-11）：导出给 Web 应用模式（`web/app-files.js`）复用——CLI/Web 同一张表，
+ * 不复制第二份口径。
+ */
+export const MIME_BY_EXT = /** @type {Record<string, string>} */ ({
   pdf: 'application/pdf',
   doc: 'application/msword',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -134,9 +138,20 @@ const AUDIO_MIME_BY_EXT = /** @type {Record<string, string>} */ ({
  * @param {string} filename
  * @returns {string}
  */
-function extOf(filename) {
+export function extOf(filename) {
   const ext = path.extname(String(filename || '')).toLowerCase();
   return ext.startsWith('.') ? ext.slice(1) : ext;
+}
+
+/**
+ * 上传文件删除失败时的可见告警文案（v0.14.0 / 审计 M-11）：CLI stderr 与 Web banner 共用同一句，
+ * **必须含 file_id**（用户据此手动清理或等待过期），绝不静默吞掉（H-05 口径）。
+ * @param {string} fileId
+ * @param {any} [error]
+ * @returns {string}
+ */
+export function appFileCleanupWarning(fileId, error) {
+  return `⚠ 上传文件清理失败（file_id=${fileId}）：${error || '未知原因'}——该文件仍保存在 DeepSeek 服务端，请手动删除或等待其过期。`;
 }
 
 /**
@@ -681,7 +696,7 @@ async function cleanupUploadedFiles({ ids, baseUrl, apiKey, out, json, deleteImp
       r = { ok: false, error: describeError(err) };
     }
     if (r?.ok) continue;
-    const warning = `⚠ 上传文件清理失败（file_id=${fileId}）：${r?.error || '未知原因'}——该文件仍保存在 DeepSeek 服务端，请手动删除或等待其过期。`;
+    const warning = appFileCleanupWarning(fileId, r?.error);
     console.warn(`[MingDao] ${warning}`);
     if (!json) out.print(style(warning, C.yellow));
   }

@@ -36,8 +36,10 @@ import { routeTask, routingConfig } from '../routing.js';
 import { buildUserContent } from './attachments.js';
 // v0.8.1：应用模式（联网搜索 / 深度思考 / 阅读链接）——纯映射/裁剪 + 服务端编排各一模块。
 // v0.12.6（MDH-M-001）：状态接口与 chat 入口共用 resolveAppGate 单一闸门（硬总开关语义）。
-import { resolveAppGate } from './app-mode.js';
+import { resolveAppGate, appApiSettingsOf } from './app-mode.js';
 import { runAppModeChat } from './app-mode-run.js';
+// v0.14.0（审计 M-11）：应用模式 Web Files 的真实上传/删除实现（由 runAppModeChat 注入，可单测替换）。
+import { uploadAppFile, deleteAppFile } from '../deepseek-app.js';
 // v0.14.0（审计 H-02）：跨模式协议投影——应用模式写入的 Anthropic 块数组在 Agent 请求边界转纯文本。
 import { projectHistoryForAgentWithRestore } from './app-projection.js';
 // v0.11.0 §9：断连监听 / await 边界检查 / 会话 claim 生命周期收进独立模块（行数回收，行为不变）。
@@ -951,7 +953,9 @@ export async function runWebServer({ host = '127.0.0.1', port = 3820, authToken,
     // （见 providers/index.js 的 isEndpointDeclaration 注释）。现在统一走 resolveVisionSupport。
     const visionSupported = await resolveVisionSupport(cfg, modelName);
     if (!ensureLive()) return;
-    const built = buildUserContent(userMessage, body.attachments, visionSupported);
+    // v0.14.0（审计 M-11）：应用模式图片走 Files API（不看 Agent 模型是否支持视觉）；body.appMode===true
+    // 时放行 buildUserContent 的图片校验（大小/MIME/张数仍由 attachments.js 把关），后续由应用闸门接管。
+    const built = buildUserContent(userMessage, body.attachments, visionSupported || body.appMode === true);
     if (built.error) {
       finishChat(chatFailure(built.error));
       return;
@@ -1094,7 +1098,7 @@ export async function runWebServer({ host = '127.0.0.1', port = 3820, authToken,
     }
 
     // v0.8.1：应用模式（联网搜索 / 深度思考 / 阅读链接）——独立路径；v0.12.6（MDH-M-001）唯一闸门 resolveAppGate：显式开启但总开关关闭 → 明确失败（不静默走 Agent）。
-    { const appGate = resolveAppGate(cfg, body, runModel); if (appGate.run) return await runAppModeChat({ cfg, body, session, built, userMessage, home, taskId, send, srvlog, entry, res, fs, path, withSessionLock, appendMessages, renameSessionFile, moveSessionWorkspace, claimSessionKey: sessionClaim.claim, chatFailure, finishChat }); if (appGate.requested) { srvlog(`chat 应用模式闸门拒绝 ${taskId} ${appGate.code}`); finishChat(chatFailure(appGate.reason, '')); return; } }
+    { const appGate = resolveAppGate(cfg, body, runModel); if (appGate.run) return await runAppModeChat({ cfg, body, session, built, userMessage, home, taskId, send, srvlog, entry, res, fs, path, withSessionLock, appendMessages, renameSessionFile, moveSessionWorkspace, claimSessionKey: sessionClaim.claim, chatFailure, finishChat, uploadAppFile, deleteAppFile }); if (appGate.requested) { srvlog(`chat 应用模式闸门拒绝 ${taskId} ${appGate.code}`); finishChat(chatFailure(appGate.reason, '')); return; } }
     const systemPrompt = buildSystemPrompt({ workingDir: taskDir, withJournal: body.withJournal === true, projectMemory: projectMemorySnapshot, presetBlock });
     let messages =
       session.messages?.length && session.messages[0]?.role === 'system'
@@ -1451,7 +1455,7 @@ export async function runWebServer({ host = '127.0.0.1', port = 3820, authToken,
               const body = JSON.parse(String(chunk));
               if (body && body.ok === true && Array.isArray(body.permissions)) {
                 body.permissionSource = statePermissionSource();
-                body.defaults = SETTING_DEFAULTS; { const gate = resolveAppGate(cfg, null, cfg?.model); body.appMode = gate.enabled; body.appModeGate = gate; } // v0.12.6（MDH-M-001）：appMode = 配置硬开关（不再 OR flash 模型）；appModeGate 给 UI 披露原因/实际模型/接收方
+                body.defaults = SETTING_DEFAULTS; { const gate = resolveAppGate(cfg, null, cfg?.model); body.appMode = gate.enabled; body.appModeGate = gate; } body.appApi = appApiSettingsOf(cfg); // v0.12.6（MDH-M-001）：appMode = 配置硬开关（不再 OR flash 模型）；appModeGate 给 UI 披露原因/实际模型/接收方；v0.14.0（M-11）：appApi = 设置面板回显（有效配置 + 实际接收方 origin）
                 chunk = JSON.stringify(body);
               }
             }

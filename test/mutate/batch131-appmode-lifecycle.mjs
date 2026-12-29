@@ -49,7 +49,10 @@ M.mutate({
 M.mutate({
   name: '② H-01：停止不按取消收尾（照常走失败分支）',
   file: RUN,
-  from: '    if (appAbort.signal.aborted) {',
+  // v0.14.0（M-11）：上传阶段中止也复用 `if (appAbort.signal.aborted)`；锚点带上流后取消分支
+  // 独有的前一行注释，确保变异落在「流结束后按取消收尾」这一处（否则只改到上传分支，套件仍绿）。
+  from: `    // （前端既有 done.aborted 渲染据此显示「已中止」）；user 消息已在发请求前落盘（M-04）。
+    if (appAbort.signal.aborted) {`,
   to: '    if (false) { // 变异：停止不按取消收尾',
   expect: ['停止后必须发 done 帧收尾'],
   run: ABORT,

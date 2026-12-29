@@ -194,8 +194,12 @@ M.mutate({
 M.mutate({
   name: '⑲ Web done 帧丢掉 costBreakdown（UI 拿不到本轮明细）',
   file: 'src/web/app-mode-run.js',
-  from: '        ...(lastCostBreakdown ? { costBreakdown: lastCostBreakdown, costComplete: lastCostBreakdown.complete === true } : {}),',
-  to: '        ...{}, // 变异：done 帧不带成本明细',
+  // v0.14.0（H-01）在成功 done 之前新增了 aborted done，两处都用同一段 spread；锚点带上
+  // 成功 done 独有的注释行，确保变异落在成功帧（否则只改到 aborted 分支，套件仍绿 = 假逃逸）。
+  from: `        // UI 运行条/费用明细可直接用，无需再读账本；旧前端忽略未知字段即可。
+        ...(lastCostBreakdown ? { costBreakdown: lastCostBreakdown, costComplete: lastCostBreakdown.complete === true } : {}),`,
+  to: `        // UI 运行条/费用明细可直接用，无需再读账本；旧前端忽略未知字段即可。
+        ...{}, // 变异：done 帧不带成本明细`,
   expect: ['done 帧必须带 costBreakdown'],
   run: COST,
 });
@@ -203,7 +207,9 @@ M.mutate({
 M.mutate({
   name: '⑳ Web 应用模式 filePages 写成 null（无附件的 Web 被标成未完整计价）',
   file: 'src/web/app-mode-run.js',
-  from: '        filePages: 0,\n      });',
+  // v0.14.0（M-11）：Web 有图片上传时 filePages 传 null（未完整计价）；无图仍是已知 0。
+  // 这里把无图分支也改成 null → 未完整计价假阳性，app-cost-breakdown 必须红。
+  from: '        filePages: uploadedFileIds.length > 0 ? null : 0,\n      });',
   to: '        filePages: null,\n      });',
   expect: ['Web：usage.server_tool_use 搜索 1 次'],
   run: COST,

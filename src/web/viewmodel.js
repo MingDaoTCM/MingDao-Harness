@@ -1131,7 +1131,7 @@ export function costBreakdownView(bd) {
  *   appModeGate = {enabled, appModel, configured, fellBack, recipient, code, reason, ...}
  * 状态四态：disabled（全局硬关）/ nokey（缺 Key）/ on（本轮开）/ off（全局开、本轮关）。
  *
- * @param {{enabled?: unknown, on?: unknown, model?: unknown, configured?: unknown, fellBack?: unknown, recipient?: unknown, keyReady?: unknown}} [p]
+ * @param {{enabled?: unknown, on?: unknown, model?: unknown, configured?: unknown, fellBack?: unknown, recipient?: unknown, recipientOfficial?: unknown, recipientError?: unknown, keyReady?: unknown}} [p]
  * @returns {{state: 'disabled'|'nokey'|'on'|'off', segments: Array<{k: string, v: string, kind: 'on'|'off'|'warn'|'muted'}>, recipient: string, reason: string, attachHint: string}}
  */
 export function appDestView(p) {
@@ -1142,8 +1142,11 @@ export function appDestView(p) {
   const configured = String(x.configured || '');
   const fellBack = x.fellBack === true;
   const recipientRaw = String(x.recipient || 'DeepSeek 应用接口');
-  // 官方应用接口在 UI 上就是 DeepSeek（数据接收方）；自定义端点如实显示。
-  const recipient = /deepseek/i.test(recipientRaw) ? 'DeepSeek' : recipientRaw;
+  // v0.14.0（审计 M-11）：数据接收方直接展示 resolveAppEndpoint 的实际 origin（官方/自定义由
+  // gate 的 recipientOfficial 精确判定，不再用 /deepseek/ 正则猜——`evil.api.deepseek.com` 之类
+  // 子域不得被标成官方）。旧调用方只给 recipient 字符串时按前缀兼容。
+  const recipient = recipientRaw;
+  const recipientError = String(x.recipientError || '');
   const keyReady = x.keyReady !== false;
   const state = !enabled ? 'disabled' : !keyReady ? 'nokey' : on ? 'on' : 'off';
   /** @type {Array<{k: string, v: string, kind: 'on'|'off'|'warn'|'muted'}>} */
@@ -1159,12 +1162,17 @@ export function appDestView(p) {
   } else if (!keyReady) {
     segments.push({ k: '数据去向', v: '缺 API Key，暂不会发送', kind: 'warn' });
     reason = '未配置 DeepSeek API Key：请到「设置 › 模型与端点」填入 Key；未配置时应用模式请求会以缺 Key 失败。';
+  } else if (recipientError) {
+    // 端点地址被 fail-closed 拒绝：数据去向条必须说清「不会发送」及原因，而不是继续声称发往官方。
+    segments.push({ k: '数据去向', v: '应用接口地址未通过校验（不会发送）', kind: 'warn' });
+    reason = '应用接口地址被拒绝：' + recipientError + '——请检查 设置 → 应用模式 的 baseUrl 或环境变量 MINGDAO_APP_BASEURL。';
   } else {
     segments.push({ k: '数据去向', v: '数据将发送至 ' + recipient, kind: 'muted' });
     if (fellBack) reason = '配置的 ' + (configured || '原模型') + ' 不支持应用工具，实际模型已回落为 ' + model + '；可在回落 banner 点「恢复原模型」。';
   }
-  // v0.13.2 M-08：文本附件随本轮消息发送（与落盘一致）；图片需 Files API（Web 未接）→ 明确不支持。
-  const attachHint = on ? '应用模式下文本附件会随消息发送；图片暂不支持（Web 未接 Files），请关闭应用模式后再发图片。' : '';
+  // v0.14.0（审计 M-11）：文本附件随本轮消息发送；图片经 Files API 上传（默认保留 1 小时，
+  // 对话结束后自动删除），再以 document(file) 块随本轮请求发送。
+  const attachHint = on ? '应用模式下文本附件会随消息发送；图片经 Files API 上传（默认保留 1 小时，对话结束后自动删除），再随本轮消息发送。' : '';
   return { state, segments, recipient, reason, attachHint };
 }
 
@@ -1432,23 +1440,17 @@ export function switchGuardDecision(p) {
 }
 
 /**
- * M-08：应用模式附件闸门（UI 侧，发送前拦住图片；文本附件允许并随本轮消息发送）。
- * 服务端 app-mode-run.js 有同口径兜底（应用模式暂不支持图片附件（Web 未接 Files））。
+ * M-08：应用模式附件闸门（UI 侧，发送前检查附件）。
+ * v0.14.0（审计 M-11）：**不再拦截图片**——图片由服务端上传 Files API 后以 document 块随本轮
+ * 发送（默认 1 小时过期、对话结束后删除）；文本附件仍随消息发送。保留 images/texts 计数供 UI
+ * 文案/测试使用；大小/MIME/张数校验仍由 attachments.js#buildUserContent 在服务端做。
  * @param {any[]} [attachments]
  * @returns {{ok: boolean, images: number, texts: number, error: string}}
  */
 export function appModeAttachmentGate(attachments) {
   const list = Array.isArray(attachments) ? attachments : [];
   const images = list.filter((a) => a && a.type === 'image').length;
-  if (images > 0) {
-    return {
-      ok: false,
-      images,
-      texts: list.length - images,
-      error: '应用模式暂不支持图片附件（Web 未接 Files）：请移除图片，或关闭应用模式后再发送。文本附件会随本轮消息发送。',
-    };
-  }
-  return { ok: true, images: 0, texts: list.length, error: '' };
+  return { ok: true, images, texts: list.length - images, error: '' };
 }
 
 // ============================================================================
@@ -1733,7 +1735,7 @@ export function enhanceReduce(state, action) {
  *   · 应用模式 · DeepSeek 官方（开启且接收方是 DeepSeek 应用接口）
  *   · 应用模式 · 自建网关（开启且接收方是自定义端点）
  * 点击展开说明（联网搜索 / 深度思考 / 阅读链接）与「去设置」；本轮开关只影响 tone（on/idle）。
- * @param {{enabled?: any, on?: any, model?: any, configured?: any, fellBack?: any, recipient?: any, keyReady?: any}} [p]
+ * @param {{enabled?: any, on?: any, model?: any, configured?: any, fellBack?: any, recipient?: any, recipientOfficial?: any, keyReady?: any}} [p]
  */
 export function appModeChipView(p) {
   const x = p || {};
@@ -1756,7 +1758,11 @@ export function appModeChipView(p) {
         '当前未开启应用模式（设置 → 运行与权限 → 应用模式总开关）。开启后可在输入区用 🔍「应用模式」调用联网搜索 / 深度思考 / 阅读链接（服务端执行，一轮只 1 次请求，会产生搜索/抓取费用）。',
     };
   }
-  const gateway = /自定义端点|自建|gateway/i.test(recipient) || /^https?:\/\//i.test(recipient);
+  // v0.14.0（审计 M-11）：官方/自建网关由 resolveAppGate 的 recipientOfficial（实际 origin 精确
+  // 白名单比较）判定；旧调用方只传 recipient 字符串时按前缀/URL 兼容，不再用 /deepseek/ 子串。
+  const official = x.recipientOfficial === true
+    || (x.recipientOfficial !== false && /^DeepSeek 应用接口/.test(recipient) && !/自定义端点|自建|gateway/i.test(recipient));
+  const gateway = !official;
   const label = gateway ? '应用模式 · 自建网关' : '应用模式 · DeepSeek 官方';
   const parts = [
     `应用模式·${gateway ? '自建网关' : 'DeepSeek 官方'}：联网搜索 / 深度思考 / 阅读链接由服务端执行（一轮只 1 次请求），当前${on ? '本轮已开启' : '本轮未开启'}。`,

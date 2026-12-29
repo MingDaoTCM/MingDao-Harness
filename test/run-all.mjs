@@ -149,6 +149,7 @@ const SUITES = [
   ['app-mode-abort', 'node', ['test/app-mode-abort.js']],
   // v0.14.0（审计 M-01/M-02/M-03/M-04/M-06/L-02/L-03）：应用模式生命周期与协议边界
   ['app-mode-lifecycle', 'node', ['test/app-mode-lifecycle.js']],
+  ['web-app-files', 'node', ['test/web-app-files.js']], // v0.14.0（审计 M-11）：Web 应用模式 Files 图片生命周期 + 应用模式设置补齐
   // —— v0.12.6 审计修复批次（三份 v0.12.5 审计）——
   // 持久化/锁/同步：S-01 会话删除围栏、M-02 分享写锁、M-06 锁 ENOENT 重试、MDH-M-008 非回环明文拒启
   ['session-delete-fence', 'node', ['test/session-delete-fence.js']],

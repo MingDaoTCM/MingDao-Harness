@@ -336,6 +336,8 @@ export const DEFAULT_APP_API = Object.freeze({
   // v0.14.0（审计 M-02）：应用请求总超时 / 流空闲超时（毫秒）；非法值回落默认。
   timeoutMs: APP_DEFAULT_TIMEOUT_MS,
   idleTimeoutMs: APP_DEFAULT_IDLE_TIMEOUT_MS,
+  // v0.14.0（审计 M-11）：应用模式历史片段默认保留轮数（1–50；非法值回落 8）。
+  maxTurns: 8,
 });
 
 /** safetyLevel 白名单：其余值一律回落 high。 */
@@ -344,7 +346,7 @@ const APP_SAFETY_LEVELS = new Set(['high', 'low', 'off']);
 /**
  * 归一化 `appApi` 配置：任何非法值都回落到安全默认，绝不抛错（配置坏了只降级）。
  * @param {any} raw
- * @returns {{enabled: boolean, model: string, search: boolean, readUrl: boolean, thinking: boolean, safetyLevel: 'high'|'low'|'off', title: boolean, baseUrl: string, cleanupFiles: boolean, fileExpiresSeconds: number, maxTokens: number, timeoutMs: number, idleTimeoutMs: number}}
+ * @returns {{enabled: boolean, model: string, search: boolean, readUrl: boolean, thinking: boolean, safetyLevel: 'high'|'low'|'off', title: boolean, baseUrl: string, cleanupFiles: boolean, fileExpiresSeconds: number, maxTokens: number, timeoutMs: number, idleTimeoutMs: number, maxTurns: number}}
  */
 export function normalizeAppApi(raw) {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
@@ -367,6 +369,9 @@ export function normalizeAppApi(raw) {
   const timeoutMs = Number.isFinite(timeoutRaw) && timeoutRaw > 0 ? Math.floor(timeoutRaw) : APP_DEFAULT_TIMEOUT_MS;
   const idleRaw = Number(src.idleTimeoutMs);
   const idleTimeoutMs = Number.isFinite(idleRaw) && idleRaw > 0 ? Math.floor(idleRaw) : APP_DEFAULT_IDLE_TIMEOUT_MS;
+  // v0.14.0（审计 M-11）：历史轮数可配（Web 应用模式 buildAppMessages）；只接受 1–50 的整数，非法回落 8。
+  const maxTurnsRaw = Number(src.maxTurns);
+  const maxTurns = Number.isInteger(maxTurnsRaw) && maxTurnsRaw >= 1 && maxTurnsRaw <= 50 ? maxTurnsRaw : 8;
   return {
     enabled: src.enabled === true,
     model,
@@ -383,6 +388,7 @@ export function normalizeAppApi(raw) {
     maxTokens,
     timeoutMs,
     idleTimeoutMs,
+    maxTurns,
   };
 }
 

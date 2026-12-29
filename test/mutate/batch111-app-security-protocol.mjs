@@ -42,8 +42,9 @@ const PROTOCOL = 'src/app-protocol.js';
 M.mutate({
   name: '① H-03 Web 端点回退到全局 cfg.baseUrl',
   file: RUN,
-  from: "    const appBaseUrl = String(appProvider.baseUrl || '');",
-  to: "    const appBaseUrl = String(cfg?.baseUrl || appProvider.baseUrl || ''); // 变异：应用端点回退到全局 baseUrl",
+  // v0.14.0（M-11）：appBaseUrl/appApiKey 在清理闭包外层声明（供 finally 清理用），锚点跟随。
+  from: "    appBaseUrl = String(appProvider.baseUrl || '');",
+  to: "    appBaseUrl = String(cfg?.baseUrl || appProvider.baseUrl || ''); // 变异：应用端点回退到全局 baseUrl",
   expect: ['Web 请求必须发往 api.deepseek.com'],
   run: ENDPOINT,
 });
@@ -272,8 +273,9 @@ M.mutate({
 M.mutate({
   name: '㉒ H-05 吞掉删除失败告警',
   file: CMD,
-  from: "    if (r?.ok) continue;\n    const warning = `⚠ 上传文件清理失败（file_id=${fileId}）：${r?.error || '未知原因'}——该文件仍保存在 DeepSeek 服务端，请手动删除或等待其过期。`;",
-  to: "    if (r?.ok) continue;\n    continue; // 变异：吞掉删除失败告警\n    const warning = `⚠ 上传文件清理失败（file_id=${fileId}）：${r?.error || '未知原因'}——该文件仍保存在 DeepSeek 服务端，请手动删除或等待其过期。`;",
+  // v0.14.0（M-11）：告警文案抽成 appFileCleanupWarning（CLI stderr / Web banner 同一句），锚点跟随。
+  from: "    if (r?.ok) continue;\n    const warning = appFileCleanupWarning(fileId, r?.error);",
+  to: "    if (r?.ok) continue;\n    continue; // 变异：吞掉删除失败告警\n    const warning = appFileCleanupWarning(fileId, r?.error);",
   expect: ['stdout 必须含带 file_id 的清理失败告警'],
   run: LIFE,
 });

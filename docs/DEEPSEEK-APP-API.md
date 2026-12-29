@@ -84,14 +84,25 @@
     note:'达到输出上限，回答可能不完整'}`（前端既有 `ev.truncated`/`ev.note` 渲染），CLI 人读模式
     打印 `⚠ 达到输出上限（max_tokens），回答可能不完整。`，`--json` 追加 `truncated:true`。
 12. **带 web 工具的回复不能续写**（continue → 400），要重发上一轮请求。
-13. **上传文件的生命周期（v0.12.6，审计 H-05）**：官方 Files API 在**不传 `expires_after` 时文件永久保存**。
+13. **上传文件的生命周期（v0.12.6，审计 H-05；v0.14.0 审计 M-11 起 Web 同样接入）**：官方 Files API 在**不传 `expires_after` 时文件永久保存**。
     MDH 上传默认带 `expires_after[anchor]=created_at` + `expires_after[seconds]=3600`（1 小时；
     可用 `appApi.fileExpiresSeconds` 配置，官方范围 3600–2592000 秒即 1 小时~30 天，非法值回落 3600）。
     对话结束（成功 / 失败 / 拒答 / 中途上传失败）后，对每个已上传 `file_id` 调
     `DELETE {base}/anthropic/v1/files/{file_id}`（带 `anthropic-beta` 与 `x-api-key`）。
-    删除失败**不吞**：stderr 必打印、人读模式 stdout 再打一行，告警含 `file_id` 与失败原因（`--json`
-    的 stdout 保持纯 JSON，只走 stderr）；文件仍留在 DeepSeek 端直到过期，用户可凭 file_id 手动清理。
+    删除失败**不吞**：CLI stderr 必打印、人读模式 stdout 再打一行，告警含 `file_id` 与失败原因（`--json`
+    的 stdout 保持纯 JSON，只走 stderr）；Web 发 `banner{warn:true}`（含 `file_id` 与原因，排在
+    `done`/`error` 帧之前）并写 srvlog；文件仍留在 DeepSeek 端直到过期，用户可凭 file_id 手动清理。
     `appApi.cleanupFiles=false` 可关闭 DELETE 调用（上传仍默认 1 小时过期，不会变成永久）。
+    **Web 图片附件（v0.14.0，审计 M-11）**：Web 应用模式接收图片（与 Agent 视觉模型无关）——服务端把
+    `buildUserContent` 产出的 dataURL 逐张 `uploadAppFile`（purpose 按扩展名：图片 =
+    `rich_layout_recognition`，与 CLI 同源），本轮 user content 变为 `[{type:'text', text:persistText},
+    ...{type:'document', source:{type:'file', file_id}}]`（DS-16：图片也只能用 document 引用）；无图片
+    时仍是字符串。落盘 user 一直是 `persistText`（含 `[图片：name]` 占位）→ 下一轮回放是普通字符串，
+    不会回灌临时 file_id。上传失败 → `error` 帧 + failed 收尾、不发请求；已上传的照样清理。
+    图片走 `rich_layout_recognition`（按页计费、API 不给页数）→ Web 记账 `filePages: null`
+    （`costComplete:false`／「未完整计价」）；无图片仍是已知 0。Web 附件入口仍限制单张 ≤5MB、最多 4 张
+    （attachments.js），**不套用** `user_data` 的 32 MiB 限制；`checkDocumentsBudget` 作为同一兜底。
+    前端可选图片并提示「应用模式：图片经 Files API 上传，默认 1 小时过期，对话结束后自动删除」。
     **假设边界**：以上字段名按官方 Files API 文档（`expires_after[anchor]`/`expires_after[seconds]`）；
     若旧服务端/第三方网关忽略该字段，文件会按官方默认永久保存——本地假 fetch 只能验证我们发送了字段。
 14. **重试与超时（v0.14.0，审计 M-02）**：`streamAppChat` 仅在**尚未收到任何 SSE 数据前**对网络错误与
@@ -157,6 +168,8 @@ mingdao app "问题" --file report.pdf  # 文件输入（自动上传 + 引用 f
   - `cleanupFiles`（默认 `true`）：对话结束后是否删除本次上传的 Files。
   - `fileExpiresSeconds`（默认 `3600`）：上传文件过期秒数（3600–2592000；0/负值/非法值回落 3600）。
   - `maxTokens`（默认 `8192`，上限 131072）：应用请求下发的 `max_tokens`（v0.14.0 M-01；非法/0/负值回落 8192）。
+  - `maxTurns`（默认 `8`，1–50 整数；非法回落 8）：应用模式只带最近 N 轮对话（v0.14.0 M-11）；发生
+    裁剪时 Web 发 `banner`「应用模式仅带最近 N 轮对话」，不再静默截断。
   - `timeoutMs`（默认 `600000`）：应用请求总超时毫秒（v0.14.0 M-02；非法/0/负值回落默认）。
   - `idleTimeoutMs`（默认 `60000`）：流空闲超时毫秒（v0.14.0 M-02；每次收到数据重置；非法/0/负值回落默认）。
   - 既有字段：`enabled`（默认 false）、`model`、`search`、`readUrl`、`thinking`、`safetyLevel`、`title`。
@@ -164,6 +177,14 @@ mingdao app "问题" --file report.pdf  # 文件输入（自动上传 + 引用 f
     fail-closed（v0.14.0 L-03）。
 - **分工**：需要工具/改文件/多步操作的走 **Agent 工具循环**；纯问答、搜索、读链接、文件问答走
   **app 模式**。原因是 §3.1 的互斥——两者不可能塞进同一个请求。
+- **Web 设置（v0.14.0，审计 M-11）**：设置 ›「运行与权限」的「应用模式」分组可配 `safetyLevel`
+  （high/low/off 含风险说明）、`maxTokens`、`fileExpiresSeconds`（3600–2592000）、`cleanupFiles`
+  开关、`maxTurns`（1–50），并只读展示实际模型（deepseek-flash）与**实际数据接收方 origin**
+  （来自 `resolveAppEndpoint`，尊重 `appApi.baseUrl` / `MINGDAO_APP_BASEURL`；官方名单精确比较，
+  `evil.api.deepseek.com` 之类子域显示为自定义端点）。`POST /api/config` 接受 `appApi` 子对象：
+  逐字段校验（非法 400、不写盘、不改内存），写入 draft → persist 成功后才 commit；`/api/state`
+  暴露 `appApi`（有效配置 + `recipientOrigin`/`recipientOfficial`/`recipientError`）。旧的
+  `appApiEnabled` 仍兼容；同时给出时 `appApi.enabled` 为准。
 
 ## 6. 费用
 
@@ -262,6 +283,8 @@ webFetchPer1k, filePagePer1k, asrPerSecond, ttsPer1kBilledChar }`。
 - **流内 error 用量（M-03）**：`error` 帧的 usage 与 `message_start` 的 input/cache 浅合并
   （不再整对象覆盖），已计费调用不再被记成「用量未知」。
 - **重试/超时/聚合上限**：见 §3.14、§3.15；ASR 失败**不写成本记录**（与 TTS 一致，v0.14.0 L-02）。
+- **Web Files 图片（v0.14.0 M-11）**：上传/引用/清理生命周期见 §3.13；上传阶段被停止同样走
+  `entry.status='aborted'` + `done.aborted`（不误报上传失败）；`maxTurns` 裁剪 banner 在请求前发出。
 
 ## 7. 合规
 
@@ -291,6 +314,11 @@ webFetchPer1k, filePagePer1k, asrPerSecond, ttsPer1kBilledChar }`。
 - v0.14.0 新增：`node test/app-mode-abort.js`（H-01：真实 HTTP + 慢 SSE + `/api/abort` 集成：stopped:1 /
   上游中止 / 1s 收尾 / 任务表 / 下一轮可发）、`node test/app-mode-lifecycle.js`（M-01/M-02/M-03/M-04/M-06/
   L-02/L-03 生命周期与协议边界）；变异 `node test/mutate/batch131-appmode-lifecycle.mjs`。
+  `node test/web-app-files.js`（M-11：Web Files 图片上传/引用/清理/记账/maxTurns/接收方 origin +
+  设置面板与 `/api/config` appApi 子字段）；变异 `node test/mutate/batch137-web-files-settings.mjs`。
+  改 `web/app-files.js` / `web/app-mode-run.js` / `web/app-mode.js` / `web/viewmodel.js` /
+  `web/routes/domains/config.js` / `web/app.js` / `web/index.html` 的对应锚点时同步 batch137；
+  图片/清理/接收方口径改动同步 batch99/115/119/128 的旧锚点。
 - 已知未覆盖：ASR 的 `Bearer` 头没有独立断言（改坏不会被现有测试抓到），见 `batch90` 注释。
 - 多轮回放（v0.11.1 已修）：`applyAppEvent` 额外产出 `out.rawBlocks`——`content_block_start` 的
   **原始协议块深拷贝**（`server_tool_use` / `web_*_tool_result` / `thinking` / `text`，含

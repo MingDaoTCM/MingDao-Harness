@@ -271,6 +271,7 @@ function virtualBytes(/** @type {number} */ byteLength) {
     maxTokens: 8192,
     timeoutMs: 600000,
     idleTimeoutMs: 60000,
+    maxTurns: 8,
   });
   assert.equal(normalizeAppApi({}).readUrl, true, 'readUrl 缺省默认 true');
   assert.equal(normalizeAppApi({}).title, true, 'title 缺省默认 true');

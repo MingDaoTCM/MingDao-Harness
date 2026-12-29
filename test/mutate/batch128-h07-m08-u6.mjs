@@ -10,8 +10,8 @@
 //     请求体写回全局 currentSession / 晚到帧归属闸门关闭 / 新建跳过 guard / 切换跳过 guard /
 //     切换不推进 viewEpoch / 生成中删当前会话不挡 / ...
 //   M-08（ui-app-attach.js，5 条）：
-//     首轮请求退回 userMessage（丢附件）/ 落盘与发送不一致 / 图片不拒绝（静默丢）/
-//     UI 闸门放行图片 / send() 的附件闸门关闭；
+//     首轮请求退回 userMessage（丢附件）/ 落盘与发送不一致 / 图片已上传但 document 块不进请求
+//     （v0.14.0 M-11：图片走 Files，不再拒绝）/ UI 闸门错误拦截图片 / send() 的附件闸门关闭；
 //   U6（ui-u6-consistency.js，5 条）：
 //     预览有序列表回退 <ul> / 聊天正文表格支持移除 / 6 组漏掉 capability 面板 /
 //     四态线上全标已验证 / 真机全标已验证 / renderCapabilityMatrix 不再渲染四态。
@@ -187,8 +187,9 @@ M.mutate({
 M.mutate({
   name: '⑮ M-08：应用首轮 buildAppMessages 退回 userMessage（文本附件丢掉）',
   file: RUN,
-  from: '      buildAppMessages(session.messages, appUser.text, { maxTurns: 8 }),',
-  to: '      buildAppMessages(session.messages, userMessage, { maxTurns: 8 }), // 变异：首轮不用 built 文本',
+  // v0.14.0（M-11）：本轮 user content 由 currentUserContent 承载（字符串或 [text, document] 数组）。
+  from: '    const currentUserContent = appUserContent(appUser.text, documentBlocks);',
+  to: '    const currentUserContent = appUserContent(userMessage, documentBlocks); // 变异：首轮不用 built 文本',
   expect: ['首轮 user 正文必须 = built.persistText（文本附件随 built 进请求）'],
   run: APPATTACH,
 });
@@ -197,29 +198,29 @@ M.mutate({
 M.mutate({
   name: '⑯ M-08：落盘 user 退回 userMessage（发送与落盘不再一致）',
   file: RUN,
-  from: "      const persistUser = { role: 'user', content: appUser.text };",
-  to: "      const persistUser = { role: 'user', content: userMessage }; // 变异：落盘与发送不一致",
+  from: "    const persistUser = { role: 'user', content: appUser.text };",
+  to: "    const persistUser = { role: 'user', content: userMessage }; // 变异：落盘与发送不一致",
   expect: ['落盘 user 内容必须与请求里的 user 正文逐字一致（M-08）'],
   run: APPATTACH,
 });
 
-// ⑰ 图片不拒绝、静默按文字发送：图片内容被丢且用户无感知
+// ⑰ 图片已上传但本轮 user 丢掉 document 块：图片内容不进请求（v0.14.0 M-11 口径）
 M.mutate({
-  name: '⑰ M-08：图片附件不拒绝（静默按纯文本发送，无 error）',
+  name: '⑰ M-11：图片已上传 Files 但本轮 user 丢掉 document 块（图片不进请求）',
   file: RUN,
-  from: "    if (hasImage) return { ok: false, text: '', error: APP_MODE_IMAGE_UNSUPPORTED };",
-  to: "    if (hasImage) return { ok: true, text: String(userMessage ?? ''), error: '' }; // 变异：图片静默丢",
-  expect: ['图片附件被拒绝：不得发出任何上游请求（不静默丢给模型）'],
+  from: '    const currentUserContent = appUserContent(appUser.text, documentBlocks);',
+  to: '    const currentUserContent = appUserContent(appUser.text, []); // 变异：丢掉 document 块',
+  expect: ['带图片的本轮 user content 是内容块数组'],
   run: APPATTACH,
 });
 
-// ⑱ UI 闸门放行图片：应用模式下仍可带图片发送
+// ⑱ UI 闸门重新拦截图片：应用模式下带图片发送被 UI 挡住（v0.14.0 M-11：图片已允许）
 M.mutate({
-  name: '⑱ M-08：UI appModeAttachmentGate 放行图片（含图片仍 ok）',
+  name: '⑱ M-11：UI appModeAttachmentGate 重新拦截图片（含图片 → ok:false）',
   file: VM,
-  from: '  if (images > 0) {',
-  to: '  if (false) { // 变异：图片闸门失效',
-  expect: ['含图片 → UI 发送前拦截'],
+  from: "  return { ok: true, images, texts: list.length - images, error: '' };",
+  to: "  return { ok: images === 0, images, texts: list.length - images, error: images > 0 ? '应用模式暂不支持图片附件' : '' }; // 变异：重新拦截图片",
+  expect: ['含图片 → UI 放行（服务端上传 Files）'],
   run: APPATTACH,
 });
 

@@ -308,7 +308,19 @@ const sleep = (/** @type {number} */ ms) => new Promise((r) => setTimeout(r, ms)
     eq(st.appModeGate && st.appModeGate.enabled, true, 'appModeGate.enabled 必须与配置硬开关一致');
     eq(st.appModeGate && st.appModeGate.appModel, 'deepseek-flash', 'appModeGate 必须给出实际模型（resolveAppModel）');
     eq(st.appModeGate && st.appModeGate.modelSupported, true, 'appModeGate.modelSupported 断言解析后的 appModel 支持应用工具');
-    eq(st.appModeGate && st.appModeGate.recipient, 'DeepSeek 应用接口', 'appModeGate 必须给出数据接收方（UI 披露）');
+    // v0.14.0（审计 M-11）：接收方必须来自 resolveAppEndpoint 的实际 origin（尊重 MINGDAO_APP_BASEURL），
+    // 本套件把环境变量指向本地桩 → 必须如实显示为自定义端点、不得冒充官方。
+    eq(st.appModeGate && st.appModeGate.recipient, `自定义端点 http://127.0.0.1:${stubPort}`, 'appModeGate 数据接收方 = 实际 origin（MINGDAO_APP_BASEURL 注入点）');
+    eq(st.appModeGate && st.appModeGate.recipientOfficial, false, '本地桩端点不得标为官方');
+    eq(st.appModeGate && st.appModeGate.recipientOrigin, `http://127.0.0.1:${stubPort}`, 'appModeGate.recipientOrigin 给实际 origin');
+    // v0.14.0（审计 M-11）：/api/state 暴露应用模式有效设置（设置面板回显 + 历史轮数）
+    eq(st.appApi && st.appApi.enabled, true, '/api/state.appApi 暴露 enabled');
+    eq(st.appApi && st.appApi.safetyLevel, 'high', '/api/state.appApi 暴露 safetyLevel');
+    eq(st.appApi && st.appApi.maxTokens, 8192, '/api/state.appApi 暴露 maxTokens 默认值');
+    eq(st.appApi && st.appApi.cleanupFiles, true, '/api/state.appApi 暴露 cleanupFiles 默认值');
+    eq(st.appApi && st.appApi.fileExpiresSeconds, 3600, '/api/state.appApi 暴露 fileExpiresSeconds 默认值');
+    eq(st.appApi && st.appApi.maxTurns, 8, '/api/state.appApi 暴露 maxTurns 默认值');
+    eq(st.appApi && st.appApi.recipientOrigin, `http://127.0.0.1:${stubPort}`, '/api/state.appApi 暴露实际接收方 origin');
     ok('服务端：/api/state 透出 appMode 硬开关 + appModeGate（实际模型/接收方）');
 
     // —— ④-1 无 Key：明确文案，不发半截正文 ——

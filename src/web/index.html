@@ -1556,7 +1556,7 @@ a.hdr-more-item:visited{color:var(--fg-1)}
     <!-- v0.8.1 应用模式开关：开启后本轮由服务端执行联网搜索/深度思考/阅读链接（一轮只 1 次请求）。
          默认关闭（无 .on）：关闭时请求体与改动前完全一致；仅当 config.json 的 appApi.enabled=true
          时由 applyAppModeUI() 解除 hidden（服务端双闸门，未启用时不给用户一个"点了没反应"的按钮）。 -->
-    <button id="appSearchBtn" type="button" aria-pressed="false" aria-label="应用模式" hidden title="应用模式：联网搜索 / 深度思考 / 阅读链接（服务端执行，一轮只 1 次请求；会产生搜索/抓取费用）">🔍</button>
+    <button id="appSearchBtn" type="button" aria-pressed="false" aria-label="应用模式：联网搜索 / 深度思考 / 阅读链接（服务端执行）；图片经 Files API 上传，默认 1 小时过期，对话结束后自动删除" hidden title="应用模式：联网搜索 / 深度思考 / 阅读链接（服务端执行，一轮只 1 次请求；会产生搜索/抓取费用） · 应用模式：图片经 Files API 上传，默认 1 小时过期，对话结束后自动删除">🔍</button>
     <!-- P1-5 会话设置弹层（v0.6.19 §3.70）：模型 / 预设 / 权限三件套收进同一个 popover，
          按钮上直接印当前生效的模型与权限（用户一眼知道"东西没丢"）。原三个 select 保留在弹层内
          （send()/init() 仍按既有 id 读取），不再占输入区。 -->
@@ -1912,6 +1912,38 @@ a.hdr-more-item:visited{color:var(--fg-1)}
     <div class="cfg-row" id="appApiRow" data-kw="应用模式 appApi appApiEnabled 联网搜索 深度思考 阅读链接 DeepSeek 应用接口 开关 总开关">
       <label for="appApiEnabledChk"><input type="checkbox" id="appApiEnabledChk"> 应用模式（DeepSeek 端联网搜索 / 深度思考 / 阅读链接）</label>
       <div class="cfg-hint">开启后输入区的 🔍「应用模式」按钮即可用（本轮仍可单独开关）；保存后立即生效，无需重启。需要 DeepSeek 官方 API Key；搜索/抓取会产生费用。</div>
+    </div>
+    <!-- v0.14.0（审计 M-11）：应用模式设置补齐——安全等级 / 最大输出 token / 文件保留秒数 +
+         对话后自动删除 / 历史轮数（maxTurns）/ 实际模型与数据接收方 origin（只读展示）。
+         全部随 #cfgSave 经 POST /api/config 的 appApi 子对象提交（逐字段校验，非法 400）。 -->
+    <div class="cfg-row" data-kw="应用模式 安全等级 safetyLevel safety 内容安全 high low off 复审">
+      <label for="appApiSafetySel" class="u-caption-label">应用模式安全等级
+        <select id="appApiSafetySel" aria-describedby="appApiSafetyHint">
+          <option value="high">high — 严格（默认）</option>
+          <option value="low">low — 宽松</option>
+          <option value="off">off — 关闭安全复审（风险自担）</option>
+        </select>
+      </label>
+      <div class="cfg-hint" id="appApiSafetyHint">内容安全复审强度：high 最严（默认）；low 放宽；off 跳过复审（可能返回未复审内容，请谨慎）。保存后下次应用模式请求生效。</div>
+    </div>
+    <div class="cfg-row cfg-row-flex" data-kw="应用模式 最大输出 token maxTokens max_tokens 文件保留 fileExpiresSeconds 历史轮数 maxTurns">
+      <label class="u-caption-label">最大输出 token
+        <input type="number" id="appApiMaxTokensInput" min="1" max="131072" step="256" aria-label="应用模式最大输出 token">
+      </label>
+      <label class="u-caption-label">文件保留秒数
+        <input type="number" id="appApiFileExpiresInput" min="3600" max="2592000" step="3600" aria-label="上传文件保留秒数">
+      </label>
+      <label class="u-caption-label">历史轮数
+        <input type="number" id="appApiMaxTurnsInput" min="1" max="50" step="1" aria-label="应用模式历史轮数">
+      </label>
+    </div>
+    <div class="cfg-hint" data-kw="maxTokens fileExpiresSeconds maxTurns 默认 8192 3600 8">默认：最大输出 8192 token（上限 131072）；文件保留 3600 秒 = 1 小时（官方范围 3600–2592000 秒）；历史轮数 8（1–50，超出会裁剪并提示「应用模式仅带最近 N 轮对话」）。</div>
+    <div class="cfg-row" data-kw="上传文件 自动删除 cleanupFiles Files API 清理 删除">
+      <label><input type="checkbox" id="appApiCleanupChk"> 对话结束后自动删除上传文件（DeepSeek Files API DELETE）</label>
+      <div class="cfg-hint">开启（默认）后成功/失败/拒答/中止都会删除本次上传的图片；关闭后不 DELETE，文件仍按「文件保留秒数」过期（不会永久保存）。删除失败会在对话里提示 file_id。</div>
+    </div>
+    <div class="cfg-row" data-kw="应用模式 实际模型 model 数据接收方 recipient origin 端点 baseUrl">
+      <div class="cfg-hint">应用模式实际模型：<code id="appApiModelText">deepseek-flash</code>（服务端工具仅支持 deepseek-flash，其它配置会回落并提示）；数据接收方：<code id="appApiRecipientText">—</code>（实际 origin 来自 appApi.baseUrl / MINGDAO_APP_BASEURL；图片将上传至该接收方，默认保留 1 小时）。</div>
     </div>
     <div class="cfg-row" data-kw="路由 routing 模型 router planner executor"><label><input type="checkbox" id="routeChk"> 自动模型路由（规划→pro / 执行→flash）</label></div>
     <div class="cfg-row" data-kw="上下文预算 context budget tokens 窗口"><label>上下文预算 tokens <input type="number" id="budgetInput" min="1000" step="1000"></label></div>

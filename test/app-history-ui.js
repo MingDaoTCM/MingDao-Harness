@@ -268,9 +268,10 @@ const RAW = [
   assert.ok((appSrc.match(/renderAppDestBar\(\);/g) || []).length >= 2, 'applyAppModeUI 的开/关两个分支都必须刷新数据去向条（点击也走 applyAppModeUI）');
   assert.ok(/b\.disabled=!cfgOn;/.test(appSrc), '配置硬关时本轮开关必须 disabled（b.disabled=!cfgOn）');
   assert.ok(/if\(!cfgOn\)\{[\s\S]{0,900}applyAttachModeHint\(false\);\n    renderAppDestBar\(\);\n    return;/.test(appSrc), '硬关分支必须先刷新数据去向条（含禁用原因）再返回');
-  // 附件限制（v0.13.2 M-08）：文本附件随本轮消息发送；图片无 Files API 路径 → 明确不支持（不静默丢）
-  assert.ok(/function applyAttachModeHint\(on\)\{[\s\S]{0,500}应用模式下文本附件会随消息发送；图片暂不支持（Web 未接 Files）/.test(appSrc), '应用模式开时附件按钮 title/aria-label 必须写明文本随发/图片不支持');
-  assert.ok(/应用模式下文本附件会随本轮消息发送（与落盘一致）；图片暂不支持（Web 未接 Files）/.test(appSrc), '选择文件时必须给出文本随发/图片不支持的横幅提示');
+  // 附件提示（v0.13.2 M-08 / v0.14.0 M-11）：文本附件随本轮消息发送；图片经 Files API 上传
+  //（默认保留 1 小时、对话结束后自动删除），不再声称「图片不支持」。
+  assert.ok(/function applyAttachModeHint\(on\)\{[\s\S]{0,700}应用模式：图片经 Files API 上传，默认 1 小时过期，对话结束后自动删除/.test(appSrc), '应用模式开时附件按钮 title/aria-label 必须写明图片经 Files 上传/1 小时过期/自动删除');
+  assert.ok(/应用模式：图片经 Files API 上传（默认保留 1 小时，对话结束后自动删除）/.test(appSrc), '选择文件时必须给出图片经 Files 上传的生命周期提示');
   assert.ok(/\$\('#fileInput'\)\.addEventListener\('change',\(\)=>\{[\s\S]{0,200}appSearchBtn/.test(appSrc), '附件限制提示必须挂在 #fileInput change 上');
 
   // 行为化：用最小假 DOM 跑真实 renderBanner 切片——回落 banner 带「恢复原模型」按钮，

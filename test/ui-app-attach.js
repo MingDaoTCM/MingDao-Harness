@@ -9,9 +9,10 @@
 //   ② 落盘与发送逐字一致（user 消息 == 请求里的 user 正文）+ assistant 落盘 + done.ok；
 //   ③ 第二轮历史带回首轮附件内容（首轮/后续轮不再"第一问没看到、第二问突然看到"）；
 //   ④ 无附件：行为不变（请求 user 正文 = 问题原文，不出现附件标记）；
-//   ⑤ 图片（built.content 含 image_url）→ 明确 error 帧 + finishChat 失败，**不调用 fetch、不落盘**；
-//   ⑥ appModeUserText 纯函数：优先 persistText / 拒绝图片 / 文本数组 / 旧调用方回退；
-//   ⑦ UI 闸门 appModeAttachmentGate（图片拦截、文本放行）+ appDestView / 按钮 hint 文案；
+//   ⑤ 图片（built.content 含 image_url）→ v0.14.0（M-11）起上传 Files API → document(file) 块随本轮
+//      发送 → 结束后 DELETE；落盘仍是 persistText 字符串；上传失败/清理失败见 test/web-app-files.js；
+//   ⑥ appModeUserText 纯函数：优先 persistText / 图片不拒绝 / 文本数组 / 旧调用方回退；
+//   ⑦ UI 闸门 appModeAttachmentGate（图片放行并计数、文本放行）+ appDestView / 按钮 hint 文案（Files API）；
 //   ⑧ app.js / app-mode-run.js 接线绊线（发送前闸门、首轮用 appUser.text、落盘同源）。
 //
 // 运行：node test/ui-app-attach.js
@@ -86,8 +87,8 @@ const APP_CFG = {
 };
 
 /**
- * 跑一轮真实 runAppModeChat（假 SSE；真 appendMessages 落盘）。
- * @param {{messages?: any[], built: any, userMessage: string, file: string, taskId: string}} p
+ * 跑一轮真实 runAppModeChat（假 SSE；真 appendMessages 落盘；上传/删除可注入）。
+ * @param {{messages?: any[], built: any, userMessage: string, file: string, taskId: string, uploadAppFile?: any, deleteAppFile?: any}} p
  */
 async function runRound(p) {
   const sent = [];
@@ -114,6 +115,8 @@ async function runRound(p) {
     claimSessionKey: () => {},
     chatFailure: (/** @type {any} */ message) => new Error(String(message || 'chat failure')),
     finishChat: (/** @type {any} */ cause) => finished.push(cause || null),
+    uploadAppFile: p.uploadAppFile,
+    deleteAppFile: p.deleteAppFile,
   });
   return { sent, finished, entry };
 }
@@ -203,31 +206,46 @@ try {
   }
 
   // =========================================================================
-  // ③ 图片：明确 error，不静默丢、不发请求、不落盘
+  // ③ 图片（v0.14.0 M-11）：上传 Files → document 引用 → 结束清理；落盘仍是 persistText 字符串
   // =========================================================================
   {
     const png = 'data:image/png;base64,' + Buffer.from('fake-png-bytes').toString('base64');
     const built = A.buildUserContent('看图', [{ type: 'image', name: 'pic.png', dataUrl: png }], true);
     assert.ok(Array.isArray(built.content), '（前置）有图片时 built.content 是图文数组');
     assert.ok(built.content.some((/** @type {any} */ p) => p.type === 'image_url'), '（前置）含 image_url part');
+    /** @type {any[]} */
+    const uploads = [];
+    /** @type {any[]} */
+    const deletes = [];
     const restore = stubFetch(FRAMES);
     const file = path.join(home, 'sessions', 'app-attach-image.jsonl');
     let round;
     try {
-      round = await runRound({ built, userMessage: '看图', file, taskId: 'attach-image' });
+      round = await runRound({
+        built, userMessage: '看图', file, taskId: 'attach-image',
+        uploadAppFile: async (/** @type {any} */ o) => { uploads.push(o); return { ok: true, fileId: 'file_img_1' }; },
+        deleteAppFile: async (/** @type {any} */ o) => { deletes.push(o); return { ok: true }; },
+      });
     } finally {
       restore();
     }
-    assert.equal(captured.length, 0, '图片附件被拒绝：不得发出任何上游请求（不静默丢给模型）');
-    const err = round.sent.find((/** @type {any} */ f) => f.type === 'error');
-    assert.ok(err, '图片附件必须发 error 帧（用户可见）');
-    assert.ok(String(err.message).includes('应用模式暂不支持图片附件（Web 未接 Files）'), 'error 必须逐字写明「应用模式暂不支持图片附件（Web 未接 Files）」');
-    assert.equal(round.sent.some((/** @type {any} */ f) => f.type === 'done'), false, '被拒绝的图片回合不得发成功 done');
-    assert.equal(round.finished.length, 1, '被拒绝回合只收尾一次');
-    assert.ok(round.finished[0] instanceof Error, 'finishChat 必须带失败 cause');
-    assert.equal(round.entry.status, 'failed', 'entry.status=failed');
-    assert.equal(fs.existsSync(file), false, '图片被拒绝 → 不落盘任何 user/assistant');
-    ok('⑤ 图片附件：明确 error 帧 + 失败收尾，不调用上游、不落盘（不静默丢）');
+    assert.equal(uploads.length, 1, '图片附件必须上传 Files API（一次）');
+    assert.equal(uploads[0].purpose, 'rich_layout_recognition', '图片 purpose = rich_layout_recognition（CLI 同口径）');
+    assert.equal(uploads[0].mime, 'image/png', '上传 MIME 取图片 dataURL');
+    assert.equal(uploads[0].filename, 'pic.png', '上传文件名保留原名');
+    assert.equal(uploads[0].expiresAfterSeconds, 3600, '默认 1 小时过期');
+    assert.equal(captured.length, 1, '上传成功后只发 1 次应用接口请求');
+    const reqUser = captured[0].body.messages.filter((/** @type {any} */ m) => m.role === 'user').pop();
+    assert.ok(Array.isArray(reqUser.content), '带图片的本轮 user content 是内容块数组');
+    assert.deepEqual(reqUser.content[0], { type: 'text', text: built.persistText }, 'text 块 = persistText（含 [图片：name] 占位）');
+    assert.deepEqual(reqUser.content[1], { type: 'document', source: { type: 'file', file_id: 'file_img_1' } }, '图片也必须用 document(file) 块引用（DS-16）');
+    assert.equal(round.finished[0], null, '图片回合成功');
+    assert.equal(round.entry.status, 'done', 'entry.status=done');
+    assert.equal(deletes.length, 1, '结束后必须 DELETE 本轮上传的 Files');
+    assert.equal(deletes[0].fileId, 'file_img_1', 'DELETE 带 file_id');
+    const loaded = S.loadSession(file).messages;
+    assert.equal(loaded[0].content, built.persistText, '落盘 user 仍是 persistText 字符串（不是数组）');
+    ok('⑤ 图片附件：上传 Files → document(file) 引用 → 结束清理；落盘仍是 persistText 字符串');
   }
 
   // =========================================================================
@@ -239,34 +257,34 @@ try {
       'appModeUserText 优先 built.persistText（与落盘一致）');
     const imgBuilt = { content: [{ type: 'text', text: '看图' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,AA==' } }], persistText: '看图 [图片：x]' };
     const img = W.appModeUserText(imgBuilt, '看图');
-    assert.equal(img.ok, false, 'built.content 含 image_url → 明确拒绝');
-    assert.equal(img.error, W.APP_MODE_IMAGE_UNSUPPORTED, '错误文案走同一常量（UI/服务端同口径）');
+    assert.deepEqual(img, { ok: true, text: '看图 [图片：x]', error: '' }, '图片不再拒绝：正文仍取 persistText（上传后按 document 块引用）');
     assert.deepEqual(W.appModeUserText(null, '旧调用方'), W.appModeUserText(null, '旧调用方'), '纯函数幂等');
     assert.deepEqual(W.appModeUserText(null, '旧调用方'), { ok: true, text: '旧调用方', error: '' }, '无 built → 回退 userMessage（旧调用方不变）');
     assert.deepEqual(W.appModeUserText({ persistText: '' }, '回退'), { ok: true, text: '回退', error: '' }, '空 persistText → 回退 userMessage');
     assert.deepEqual(W.appModeUserText({ content: '纯文本 content' }, '其它'), { ok: true, text: '纯文本 content', error: '' }, '只有 content 字符串时用 content');
     assert.equal(W.appModeUserText({ content: [{ type: 'text', text: 'A' }, { type: 'text', text: 'B' }] }, '').text, 'A\n\nB', '无图片的文本 part 数组可拼接');
-    assert.equal(W.appModeUserText({ content: [{ type: 'input_image', image_url: 'x' }] }, '').ok, false, 'input_image 也拒绝');
-    ok('⑥ appModeUserText：persistText 优先 / 图片拒绝 / 文本数组 / 旧调用方回退');
+    assert.equal(W.appModeUserText({ content: [{ type: 'input_image', image_url: 'x' }] }, '').ok, true, 'input_image 也不拒绝（由 app-files 的 dataURL 校验兜底）');
+    ok('⑥ appModeUserText：persistText 优先 / 图片不拒绝（Files 接力）/ 文本数组 / 旧调用方回退');
   }
 
   // =========================================================================
-  // ⑤ UI 闸门：发送前拦截图片；文本附件放行；提示文案合理
+  // ⑤ UI 闸门：图片放行并计数（经 Files 上传）；文本附件放行；提示文案说明 Files 生命周期
   // =========================================================================
   {
     const gText = VM.appModeAttachmentGate([{ type: 'text', name: 'a.txt', content: 'x' }]);
     assert.equal(gText.ok, true, '纯文本附件 → UI 放行（随消息发送）');
     assert.equal(gText.texts, 1, '文本附件计数 1');
     const gImg = VM.appModeAttachmentGate([{ type: 'image', name: 'p.png', dataUrl: 'data:image/png;base64,AA' }, { type: 'text', name: 'a.txt', content: 'x' }]);
-    assert.equal(gImg.ok, false, '含图片 → UI 发送前拦截');
+    assert.equal(gImg.ok, true, '含图片 → UI 放行（服务端上传 Files）');
     assert.equal(gImg.images, 1, '图片计数 1');
-    assert.ok(gImg.error.includes('应用模式暂不支持图片附件（Web 未接 Files）'), 'UI 错误文案与服务器同口径');
+    assert.equal(gImg.texts, 1, '文本计数 1');
+    assert.equal(gImg.error, '', '不再产生「不支持」错误');
     assert.equal(VM.appModeAttachmentGate([]).ok, true, '无附件放行');
     assert.equal(VM.appModeAttachmentGate(null).ok, true, 'null 附件安全放行');
     const on = VM.appDestView({ enabled: true, on: true, model: 'deepseek-flash', keyReady: true });
-    assert.ok(on.attachHint.includes('文本附件') && on.attachHint.includes('图片暂不支持'), '数据去向条：文本随发 / 图片不支持');
+    assert.ok(on.attachHint.includes('文本附件') && on.attachHint.includes('Files API') && on.attachHint.includes('1 小时') && on.attachHint.includes('自动删除'), '数据去向条：文本随发 / 图片经 Files 上传（1 小时过期、自动删除）');
     assert.equal(VM.appDestView({ enabled: true, on: false, keyReady: true }).attachHint, '', '本轮关：不显示应用模式附件限制');
-    ok('⑦ UI 闸门：文本放行 / 图片拦截（同口径文案）/ appDestView 提示更新');
+    ok('⑦ UI 闸门：文本/图片均放行（图片计数）/ appDestView 提示说明 Files API 生命周期');
   }
 
   // =========================================================================
@@ -275,7 +293,8 @@ try {
   {
     const runSrc = fs.readFileSync(path.join(webDir, 'app-mode-run.js'), 'utf8');
     assert.ok(/const appUser = appModeUserText\(built, userMessage\);/.test(runSrc), 'runAppModeChat 必须调 appModeUserText(built, userMessage)');
-    assert.ok(/buildAppMessages\(session\.messages, appUser\.text, \{ maxTurns: 8 \}\)/.test(runSrc), 'buildAppMessages 必须用 appUser.text（不是 userMessage）');
+    assert.ok(/const currentUserContent = appUserContent\(appUser\.text, documentBlocks\);/.test(runSrc), '本轮 user content 由 appUser.text + document 块拼成');
+    assert.ok(/buildAppMessages\(session\.messages, currentUserContent, \{ maxTurns \}\)/.test(runSrc), 'buildAppMessages 必须用 currentUserContent（不是 userMessage）');
     assert.ok(/const persistUser = \{ role: 'user', content: appUser\.text \};/.test(runSrc), '落盘 user 必须用同一 appUser.text（发送与落盘同源）');
     assert.ok(/send\(\{ type: 'error', message: appUser\.error \}\)/.test(runSrc), '图片拒绝必须发 error 帧');
     assert.ok(/if \(!appUser\.ok\)/.test(runSrc), 'appModeUserText 失败必须提前返回');
@@ -286,10 +305,10 @@ try {
     assert.ok(/if\(!attachGate\.ok\)\{ renderBanner\(\{text:'⚠ '\+attachGate\.error, warn:true\}\); return; \}/.test(gateSrc),
       '图片闸门必须在清空输入/附件之前 return（保留用户输入，移除图片即可继续）');
     assert.ok(appSrc.indexOf('if(!attachGate.ok)') < appSrc.indexOf('attachments=[]; renderAttachments();', appSrc.indexOf('const appModeOn=!!')), '闸门在 attachments 清空之前');
-    assert.ok(/function applyAttachModeHint\(on\)\{[\s\S]{0,500}应用模式下文本附件会随消息发送；图片暂不支持（Web 未接 Files）/.test(appSrc),
-      '附件按钮 title 必须写清文本随发/图片不支持');
-    assert.ok(/应用模式下文本附件会随本轮消息发送（与落盘一致）；图片暂不支持（Web 未接 Files）/.test(appSrc),
-      'fileInput change 必须提示文本随发/图片不支持');
+    assert.ok(/function applyAttachModeHint\(on\)\{[\s\S]{0,700}应用模式：图片经 Files API 上传，默认 1 小时过期，对话结束后自动删除/.test(appSrc),
+      '附件按钮 title/aria 必须写清图片经 Files 上传、1 小时过期、自动删除');
+    assert.ok(/应用模式：图片经 Files API 上传（默认保留 1 小时，对话结束后自动删除）/.test(appSrc),
+      'fileInput change 必须提示图片经 Files 上传的生命周期');
     assert.ok(html.includes('id="fileInput"') && html.includes('id="appDestBar"'), '附件入口/去向条仍在 HTML 中');
     ok('⑧ 接线：server 用 appUser.text 建消息与落盘 / app.js 发送前闸门 + 提示文案');
   }

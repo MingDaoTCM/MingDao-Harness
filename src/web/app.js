@@ -1424,8 +1424,8 @@ async function send(){
     stopTurn(curTaskId).catch(()=>{});
   },120000); };
   arm();
-  // M-08：应用模式下图片附件明确拒绝（文本附件随本轮消息发送，见 app-mode-run.js）。
-  // 闸门放在清空输入/附件之前——用户不用重打一遍，移除图片即可继续。
+  // M-08 / v0.14.0（M-11）：应用模式附件闸门放在清空输入/附件之前（不阻断图片：图片由服务端
+  // 上传 Files API 后以 document 块随本轮发送，见 app-mode-run.js / app-files.js）。
   const appModeOn=!!$('#appSearchBtn')?.classList.contains('on');
   if(appModeOn){
     const attachGate=appModeAttachmentGate(attachments);
@@ -3669,7 +3669,7 @@ function applyAppModeUI(enabled, gate){
   const b=$('#appSearchBtn'); if(!b) return;
   const g=gate||{}; if(gate) appModeGateCache=gate;
   const cfgOn=enabled===true||g.enabled===true;
-  const base='应用模式：联网搜索 / 深度思考 / 阅读链接（服务端执行，一轮只 1 次请求；会产生搜索/抓取费用）';
+  const base='应用模式：联网搜索 / 深度思考 / 阅读链接（服务端执行，一轮只 1 次请求；会产生搜索/抓取费用） · 应用模式：图片经 Files API 上传，默认 1 小时过期，对话结束后自动删除';
   b.hidden=false;
   b.disabled=!cfgOn;
   b.setAttribute('aria-disabled',cfgOn?'false':'true');
@@ -3691,14 +3691,40 @@ function applyAppModeUI(enabled, gate){
 }
 
 /**
- * v0.13.2 M-08：应用模式附件规则——文本附件随本轮消息发送（与落盘一致）；图片需 Files API，
- * Web 未接 → 明确不支持。按钮 title/aria-label 同步这条规则（不再说"附件不会上传"）。
+ * v0.13.2 M-08 / v0.14.0（审计 M-11）：应用模式附件规则——文本附件随本轮消息发送（与落盘一致）；
+ * 图片经 Files API 上传至数据接收方（默认 1 小时过期，对话结束后自动删除）。按钮 title/aria-label
+ * 同步这条规则（不再说"图片暂不支持"）。
  * @param {boolean} on
  */
 function applyAttachModeHint(on){
   const at=$('#attachBtn'); if(!at) return;
-  at.title='上传图片或文本文件（图片需支持视觉的模型）'+(on?' · 应用模式下文本附件会随消息发送；图片暂不支持（Web 未接 Files），请关闭应用模式后再发图片':'');
-  at.setAttribute('aria-label',on?'添加附件（应用模式仅支持文本附件，图片暂不支持）':'添加附件');
+  at.title='上传图片或文本文件（普通模式图片需支持视觉的模型）'+(on?' · 应用模式：文本附件随消息发送；应用模式：图片经 Files API 上传，默认 1 小时过期，对话结束后自动删除':'');
+  at.setAttribute('aria-label',on?'添加附件（应用模式：文本随消息发送；图片经 Files API 上传，默认 1 小时过期，对话结束后自动删除）':'添加附件');
+}
+// v0.14.0（审计 M-11）：/api/state.appApi 的最近一次快照（设置面板回显 + 保存失败回退用）。
+let appApiSettingsCache=null;
+/**
+ * 把 /api/state.appApi（服务端有效配置 + 实际接收方 origin）回显到「应用模式」设置控件。
+ * 只读展示模型；数据接收方显示 resolveAppEndpoint 的实际 origin（官方/自定义如实显示）。
+ * @param {any} s
+ */
+function applyAppApiSettingsUI(s){
+  if(!s||typeof s!=='object') return;
+  appApiSettingsCache=s;
+  const setVal=(id,v)=>{ const el=$(id); if(el&&v!==undefined&&v!==null) el.value=String(v); };
+  setVal('#appApiSafetySel', ['high','low','off'].includes(s.safetyLevel)?s.safetyLevel:'high');
+  setVal('#appApiMaxTokensInput', s.maxTokens||8192);
+  setVal('#appApiFileExpiresInput', s.fileExpiresSeconds||3600);
+  setVal('#appApiMaxTurnsInput', s.maxTurns||8);
+  const cleanup=$('#appApiCleanupChk'); if(cleanup) cleanup.checked=s.cleanupFiles!==false;
+  const modelEl=$('#appApiModelText'); if(modelEl) modelEl.textContent=String(s.model||'deepseek-flash');
+  const recEl=$('#appApiRecipientText');
+  if(recEl){
+    const origin=String(s.recipientOrigin||'');
+    const official=s.recipientOfficial===true;
+    recEl.textContent=origin?(official?'DeepSeek 应用接口（'+origin+'）':'自定义端点 '+origin):(s.recipientError?'地址无效：'+s.recipientError:'—');
+    recEl.classList.toggle('u-warn', !official);
+  }
 }
 
 /**
@@ -3813,6 +3839,7 @@ async function init(){
     $('#notifyChk').checked=j.notify!==false;
     // v0.13.2：设置面板的 appApi.enabled 总闸开关回显 /api/state.appMode（与 🔍 按钮可用态同源）。
     const appApiChk=$('#appApiEnabledChk'); if(appApiChk) appApiChk.checked=j.appMode===true;
+    if(j.appApi) applyAppApiSettingsUI(j.appApi); // v0.14.0（M-11）：应用模式设置控件回显
     applyReasoningUI(j.reasoning);
     applyAppModeUI(j.appMode, j.appModeGate);
     setRouteSandbox(j);
@@ -4168,6 +4195,7 @@ async function reloadModels(){
     applyAppModeUI(j.appMode, j.appModeGate);
     // 保存 appApiEnabled 后 reloadModels 刷新 /api/state → 同步设置面板勾选 + 🔍 按钮可用态（无需刷新页面）。
     const appApiChk=$('#appApiEnabledChk'); if(appApiChk) appApiChk.checked=j.appMode===true;
+    if(j.appApi) applyAppApiSettingsUI(j.appApi); // v0.14.0（M-11）：应用模式设置控件随 /api/state 刷新
     renderWorkStatus();
     renderSessionSettings();
     renderEmptyState();
@@ -4323,6 +4351,14 @@ function readSettingsForm(){
   if(ft>0) to.firstTokenMs=Math.round(ft*1000); if(si>0) to.streamIdleMs=Math.round(si*1000); if(tt>0) to.totalMs=Math.round(tt*1000);
   const payload={sandbox:$('#sbxSel')?.value, routing:Boolean($('#routeChk')?.checked), contextBudget:Number($('#budgetInput')?.value), autostart:Boolean($('#autoStartChk')?.checked), notify:Boolean($('#notifyChk')?.checked), appApiEnabled:Boolean($('#appApiEnabledChk')?.checked)};
   if(Object.keys(to).length) payload.timeout=to;
+  // v0.14.0（审计 M-11）：应用模式子字段（经 body.appApi 提交；控件缺失的旧测试切片不产生该键）。
+  const appApi={};
+  const safety=$('#appApiSafetySel')?.value; if(['high','low','off'].includes(safety)) appApi.safetyLevel=safety;
+  const maxTokens=Number($('#appApiMaxTokensInput')?.value); if(Number.isFinite(maxTokens)&&maxTokens>0) appApi.maxTokens=Math.round(maxTokens);
+  const expires=Number($('#appApiFileExpiresInput')?.value); if(Number.isFinite(expires)&&expires>0) appApi.fileExpiresSeconds=Math.round(expires);
+  const maxTurns=Number($('#appApiMaxTurnsInput')?.value); if(Number.isFinite(maxTurns)&&maxTurns>0) appApi.maxTurns=Math.round(maxTurns);
+  const cleanupEl=$('#appApiCleanupChk'); if(cleanupEl) appApi.cleanupFiles=Boolean(cleanupEl.checked);
+  if(Object.keys(appApi).length) payload.appApi=appApi;
   return payload;
 }
 /** 脏检查：当前表单与打开设置时的基线不同才算有改动。 */
@@ -4389,6 +4425,10 @@ async function applyConfig(payload, revertTarget){
   // typeof 守卫：ui-u4 用受限 new Function 跑本函数，不注入 appModeGateCache（真实页面里必有）。
   if(payload.appApiEnabled!==undefined && typeof appModeGateCache!=='undefined'){
     const chk=$('#appApiEnabledChk'); if(chk) chk.checked=appModeGateCache?appModeGateCache.enabled===true:false;
+  }
+  // v0.14.0（M-11）：应用模式子字段保存失败 → 控件回退到最近一次 /api/state.appApi（状态不变）。
+  if(payload.appApi!==undefined && typeof appApiSettingsCache!=='undefined'){
+    if(appApiSettingsCache) applyAppApiSettingsUI(appApiSettingsCache);
   }
   // 行内错误：弹窗开着 → #cfgSaveMsg（不自动消失）；弹窗关着（模型/权限即时切换）→ 顶栏 #cfgMsg + banner。
   if(m){ m.textContent='✖ '+err; m.classList.remove('u-ok'); m.classList.add('u-err'); m.hidden=false; clearTimeout(cfgMsgTimer); }
@@ -6024,16 +6064,16 @@ function toggleComposerMore(){
   updateRunEntry();
 })();
 
-// v0.13.2 M-08：应用模式开启时选了附件 → 文本附件随本轮发送；图片明确不支持（不静默丢）。
+// v0.13.2 M-08 / v0.14.0（审计 M-11）：应用模式开启时选了附件 → 文本附件随本轮发送；
+// 图片经 Files API 上传（默认保留 1 小时，对话结束后自动删除），不再拦截（不静默丢）。
 $('#fileInput').addEventListener('change',()=>{
   if(!$('#appSearchBtn')?.classList.contains('on')) return;
   if(!attachments.length) return;
   const gate=appModeAttachmentGate(attachments);
-  if(!gate.ok){
-    renderBanner({text:'⚠ '+gate.error, warn:true});
-    return;
-  }
-  renderBanner({text:'ℹ 应用模式下文本附件会随本轮消息发送（与落盘一致）；图片暂不支持（Web 未接 Files）。', warn:false});
+  if(!gate.ok){ renderBanner({text:'⚠ '+gate.error, warn:true}); return; }
+  renderBanner({text:gate.images>0
+    ? 'ℹ 应用模式：图片经 Files API 上传（默认保留 1 小时，对话结束后自动删除）；文本附件随本轮消息发送。'
+    : 'ℹ 应用模式下文本附件会随本轮消息发送（与落盘一致）。', warn:false});
 });
 
 // v0.13.0 U3-1：历史协议块的「引用 ↔ 来源」定位——点编号/定位：展开所在 details、滚到目标、短暂高亮。

@@ -225,7 +225,7 @@ const m1100 = mediaBlocks(1100);
   assert.ok(on.segments.some((s) => s.k === '本轮' && s.v === '开'), '本轮=开');
   assert.ok(on.segments.some((s) => s.k === '实际模型' && s.v.includes('deepseek-flash')), '显示实际模型');
   assert.ok(on.segments.some((s) => /数据将发送至 DeepSeek/.test(s.k + ' ' + s.v)), '开启时必须写明「数据将发送至 DeepSeek」');
-  assert.ok(on.attachHint.includes('文本附件') && on.attachHint.includes('图片暂不支持') && on.attachHint.includes('Files'), '本轮开时附件限制提示必须出现（文本随发 / 图片不支持）');
+  assert.ok(on.attachHint.includes('文本附件') && on.attachHint.includes('Files API') && on.attachHint.includes('1 小时') && on.attachHint.includes('自动删除'), '本轮开时附件提示必须出现（文本随发 / 图片经 Files 上传，1 小时过期、自动删除）');
   const offTurn = appDestView({ enabled: true, on: false, model: 'deepseek-flash', keyReady: true });
   assert.equal(offTurn.state, 'off', '全局开、本轮关 → off');
   assert.ok(offTurn.segments.some((s) => s.k === '本轮' && s.v === '关'), '本轮=关');
