@@ -1,11 +1,36 @@
 {
-  "version": 1,
-  "generatedAt": "2026-12-12T14:59:11.858Z",
+  "schemaVersion": 1,
+  "version": "0.13.2",
+  "commit": "1cc24bf0bb9103811d01f4539c9af76556bca3db",
+  "generatedAt": "2026-12-27T00:00:00.000Z",
   "node": "v24.20.0",
   "platform": "darwin arm64",
-  "srcFiles": 103,
-  "note": "v0.12.0（UI v2）按实测重建地板：src 101→103 文件、code-lines 76.5%→74.8%（分母 30916→32735，新增 UI v2 前端代码；覆盖 23649→24500，+851）。同一棵树独立数据目录实测两次：24497/32735（74.8%）与 24500/32735（74.8%），取本次实测值写回。这是真实下降（app.js 3892 行 DOM 渲染/事件绑定只由 smoke 的 DOM 桩覆盖到 35%），不是平台/V8 差异；闸门未关，CI 仍 COVERAGE_GATE=1，跌破新地板即红。",
+  "srcFiles": 108,
+  "note": "v0.14.0 元数据刷新（审计 L-04 / M-15）：version/schemaVersion/srcFiles/generatedAt 更新为 v0.13.2 实测，并新增 measured（v0.13.2 真实值：code-lines 27558/36491=75.5%、all-lines 52.6%、functions 82.4%、srcFiles 108；来源 v0.13.2 发布说明 §10 的 CI ubuntu20 覆盖率腿）。**floor 未抬升**：metrics 仍是 v0.12.0 实测地板（code-lines 74.8% / all-lines 52.5% / functions 81.8%，见 floor），本轮只更新元数据与说明，避免功能开发期把门禁抬到会误伤新代码。后续要抬地板须显式跑 `npm run coverage:baseline` 并在 note 写明原因与实测环境。",
   "command": "NODE_V8_COVERAGE=<tmp> node test/run-all.mjs && node scripts/coverage-report.mjs",
+  "floor": {
+    "generatedAt": "2026-12-12T14:59:11.858Z",
+    "srcFiles": 103,
+    "note": "v0.12.0（UI v2）按实测重建的地板：src 101→103 文件、code-lines 76.5%→74.8%（分母 30916→32735，新增 UI v2 前端代码；覆盖 23649→24500，+851）。同一棵树独立数据目录实测两次：24497/32735（74.8%）与 24500/32735（74.8%），取本次实测值写回。这是真实下降（app.js 3892 行 DOM 渲染/事件绑定只由 smoke 的 DOM 桩覆盖到 35%），不是平台/V8 差异；闸门未关，CI 仍 COVERAGE_GATE=1，跌破新地板即红。",
+    "version": "0.12.0"
+  },
+  "measured": {
+    "generatedAt": "2026-12-27T00:00:00.000Z",
+    "srcFiles": 108,
+    "source": "RELEASE-NOTES-0.13.2.md §10 / CI ubuntu20 覆盖率腿（code-lines 有精确 covered/total；all-lines 与 functions 仅有发布说明记录的百分比）",
+    "code-lines": {
+      "covered": 27558,
+      "total": 36491,
+      "pct": 75.5
+    },
+    "all-lines": {
+      "pct": 52.6
+    },
+    "functions": {
+      "pct": 82.4
+    },
+    "version": "0.13.2"
+  },
   "metrics": {
     "code-lines": {
       "covered": 24500,

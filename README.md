@@ -56,27 +56,29 @@ npm install -g mingdao-harness   # 之后 mingdao / mdh 即可用（升级：npm
 
 ```bash
 # Gitee（国内推荐）
-curl -fsSL -o /tmp/mingdao-install.sh https://gitee.com/MingDaoTCM/MingDao-harness/raw/main/install.sh && bash /tmp/mingdao-install.sh gitee
+curl -fsSL -o /tmp/mingdao-install.sh https://gitee.com/MingDaoTCM/MingDao-harness/raw/v0.14.0/install.sh && bash /tmp/mingdao-install.sh gitee
 
-# GitCode（国内推荐；其 raw 接口对 curl 有反爬拦截，改用克隆式）
-git clone https://gitcode.com/MingDaoTCM/MingDao-Harness.git MingDao-Harness && cd MingDao-Harness && bash install.sh
+# GitCode（国内推荐；其 raw 接口对 curl 有反爬拦截，改用克隆式并钉 tag）
+git clone --branch v0.14.0 --depth 1 https://gitcode.com/MingDaoTCM/MingDao-Harness.git MingDao-Harness && cd MingDao-Harness && bash install.sh
 
 # GitHub（海外）
-curl -fsSL -o /tmp/mingdao-install.sh https://raw.githubusercontent.com/MingDaoTCM/MingDao-Harness/main/install.sh && bash /tmp/mingdao-install.sh github
+curl -fsSL -o /tmp/mingdao-install.sh https://raw.githubusercontent.com/MingDaoTCM/MingDao-Harness/v0.14.0/install.sh && bash /tmp/mingdao-install.sh github
 ```
 
+> **tag 固定版本**：上面 URL / 克隆命令里的 `v0.14.0` 是发布 tag（`install.sh` 也把源码取源钉在同一 tag），不是可变的 `main`——装到的就是该 tag 的源码。升级请跑 `mingdao update`（git 安装形态）或 `npm update -g mingdao-harness`（npm 形态）。
+>
 > **为什么不是 `curl … | bash`**：管道形式下 curl 失败（网络中断/被反爬拦截）时不会输出任何内容，
 > 右侧 bash 读到 EOF 后**以 0 退出**——终端什么都不打印，用户会以为装好了。先下载再执行可以用
 > `&&` 卡住失败，也能看到真实报错。
 >
 > 若某平台的 raw 脚本下载被反爬拦截，改用克隆式安装（见下方「手动克隆」）。
 
-或手动克隆（建议在本平台克隆，速度最快；目录名统一为 `MingDao-Harness`）：
+或手动克隆（建议在本平台克隆，速度最快；目录名统一为 `MingDao-Harness`；同样钉发布 tag）：
 
 ```bash
-git clone https://gitee.com/MingDaoTCM/MingDao-harness.git MingDao-Harness     # Gitee
-git clone https://gitcode.com/MingDaoTCM/MingDao-Harness.git MingDao-Harness  # GitCode
-git clone https://github.com/MingDaoTCM/MingDao-Harness.git MingDao-Harness   # GitHub
+git clone --branch v0.14.0 --depth 1 https://gitee.com/MingDaoTCM/MingDao-harness.git MingDao-Harness     # Gitee
+git clone --branch v0.14.0 --depth 1 https://gitcode.com/MingDaoTCM/MingDao-Harness.git MingDao-Harness  # GitCode
+git clone --branch v0.14.0 --depth 1 https://github.com/MingDaoTCM/MingDao-Harness.git MingDao-Harness   # GitHub
 cd MingDao-Harness && bash install.sh
 ```
 
@@ -85,7 +87,7 @@ cd MingDao-Harness && bash install.sh
 
 ### Windows 10 / 11
 
-1. 在本平台克隆或下载本项目并解压（上方三条克隆地址任选其一，国内建议 Gitee / GitCode）；
+1. 在本平台克隆或下载本项目并解压（上方三条克隆命令任选其一，均已钉 `v0.14.0`；或下载 `v0.14.0` 的 tag 源码归档，国内建议 Gitee / GitCode）；
 2. 双击 `install.bat`（自动经 winget 安装 Node.js，无需管理员权限）；
 3. 运行 `mingdao init` → `mingdao`。
 

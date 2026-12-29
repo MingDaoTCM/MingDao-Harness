@@ -82,7 +82,9 @@
     "mutate:changed": "node test/mutate/run.mjs --changed HEAD~1",
     "desktop:audit": "node scripts/dependency-audit.mjs",
     "desktop:sbom": "node scripts/desktop-sbom.mjs",
-    "release:state": "node scripts/release-state.mjs"
+    "release:state": "node scripts/release-state.mjs",
+    "forum:announce": "node scripts/forum-announce.mjs",
+    "release:sha256sums": "node scripts/gen-sha256sums.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.2.0",

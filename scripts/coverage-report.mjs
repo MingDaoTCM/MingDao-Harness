@@ -45,6 +45,7 @@
 //   MINGDAO_COVERAGE_THRESHOLD=70 …                      # 绝对下限（默认 = 基线 code-lines）
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -398,8 +399,44 @@ export function describeCoverageEnv(baseline, env = {}) {
   };
 }
 
+/**
+ * 基线元数据 vs 当前仓库（v0.14.0 / 审计 L-04）：**只提示，不参与棘轮与阈值**。
+ *
+ * 基线的 `metrics` 是地板（只许升不许降），而 `version` / `srcFiles` 是「这份基线元数据是
+ * 按哪个版本、多少个 src 文件记录的」（`schemaVersion` 是基线格式版本，不参与比较；旧基线把
+ * 发布版本放在 `releaseVersion` / `measured.releaseVersion`，这里兼容读取）。版本 bump 或新增
+ * src 模块后，地板不必立刻抬，但元数据会落后——报告里要显式说明，避免把旧元数据当成当前实测。
+ * `--update-baseline` 会刷新这些字段。
+ *
+ * @param {{version?: string|number, releaseVersion?: string, srcFiles?: number, measured?: {version?: string, releaseVersion?: string}}|null} baseline
+ * @param {{ pkgVersion?: string, srcCount?: number }} [current]
+ */
+export function describeBaselineMeta(baseline, { pkgVersion = '', srcCount = 0 } = {}) {
+  /** @type {string[]} */
+  const hints = [];
+  if (!baseline || typeof baseline !== 'object') return { stale: false, hints, detail: '', baselineVersion: '', baselineSrcFiles: null };
+  const curVer = String(pkgVersion || '').trim();
+  const curCount = Number(srcCount) || 0;
+  const isSemver = (/** @type {any} */ s) => /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(String(s ?? '').trim());
+  const baseVer = String(
+    (isSemver(baseline.version) ? baseline.version : '') ||
+      baseline.releaseVersion ||
+      (baseline.measured && (baseline.measured.version || baseline.measured.releaseVersion)) ||
+      ''
+  ).trim();
+  const baseCount = Number.isFinite(Number(baseline.srcFiles)) && Number(baseline.srcFiles) > 0 ? Number(baseline.srcFiles) : null;
+  if (!baseVer) hints.push('未记录 version');
+  else if (curVer && baseVer !== curVer) hints.push(`version ${baseVer} → 当前 ${curVer}`);
+  if (baseCount === null) hints.push('未记录 srcFiles');
+  else if (curCount && baseCount !== curCount) hints.push(`srcFiles ${baseCount} → 当前 ${curCount}`);
+  return { stale: hints.length > 0, hints, detail: hints.join('；'), baselineVersion: baseVer, baselineSrcFiles: baseCount };
+}
+
 /** 生成基线对象（供 --update-baseline 与测试使用）。 */
-export function buildBaseline(totals, { generatedAt = new Date().toISOString(), nodeVersion = process.version, srcFiles = 0, platform = `${process.platform} ${process.arch}`, note = '' } = {}) {
+export function buildBaseline(
+  totals,
+  { generatedAt = new Date().toISOString(), nodeVersion = process.version, srcFiles = 0, platform = `${process.platform} ${process.arch}`, note = '', releaseVersion = '', commit = '' } = {}
+) {
   /** @type {Record<string, any>} */
   const metrics = {};
   for (const metric of METRICS) {
@@ -407,7 +444,9 @@ export function buildBaseline(totals, { generatedAt = new Date().toISOString(), 
     metrics[metric] = metricOf(m.covered, m.total);
   }
   return {
-    version: 1,
+    schemaVersion: 1,
+    version: releaseVersion || 1,
+    ...(commit ? { commit } : {}),
     generatedAt,
     node: nodeVersion,
     platform,
@@ -615,6 +654,13 @@ export function runReport(argv = process.argv.slice(2), io = {}) {
   }
 
   const baseline = loadBaseline();
+  const pkgVersion = (() => {
+    try {
+      return String(JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version || '');
+    } catch {
+      return '';
+    }
+  })();
   const baseCode = baseline && baseline.metrics['code-lines'] ? baseline.metrics['code-lines'].pct : null;
   const envThreshold = process.env.MINGDAO_COVERAGE_THRESHOLD;
   const threshold = envThreshold !== undefined && envThreshold !== '' && Number.isFinite(Number(envThreshold)) ? Number(envThreshold) : baseCode !== null ? baseCode : 60;
@@ -637,7 +683,15 @@ export function runReport(argv = process.argv.slice(2), io = {}) {
     log(
       '⚠ 环境差异提示：基线与本次采集不在同一平台/Node 版本，V8 块覆盖区间跨平台、跨大版本的一致性未验证；' +
         'code-lines 的轻微漂移可能来自环境而非代码回退。棘轮与阈值仍按基线执行（不因此放宽）；' +
-        '若确认是环境差异导致点红，按 docs/DEVELOPER.md §7.4 在同一次提交按该环境实测值重建基线并写明原因。'
+      '若确认是环境差异导致点红，按 docs/DEVELOPER.md §7.4 在同一次提交按该环境实测值重建基线并写明原因。'
+    );
+  }
+  // v0.14.0（L-04）：基线元数据（version / srcFiles）落后于当前仓库时提示——只提示，不 fail。
+  const metaInfo = describeBaselineMeta(baseline, { pkgVersion, srcCount });
+  if (metaInfo.stale) {
+    log(
+      `⚠ 基线元数据提示：${metaInfo.detail}（v0.14.0 / L-04：只提示，不参与棘轮与阈值；` +
+        '地板仍是旧 metrics，需要刷新元数据/抬地板时显式跑 npm run coverage:baseline 并在 note 写明原因）'
     );
   }
   for (const r of ratchet) {
@@ -668,7 +722,14 @@ export function runReport(argv = process.argv.slice(2), io = {}) {
   if (updateBaseline) {
     // note 默认沿用旧基线（例如"过渡基线"的说明），要改就显式 --note。
     const note = argValue(argv, '--note') || (baseline && typeof baseline.note === 'string' ? baseline.note : '');
-    const baselineObj = buildBaseline(totals, { srcFiles: srcCount, note });
+    const commit = (() => {
+      try {
+        return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+      } catch {
+        return '';
+      }
+    })();
+    const baselineObj = buildBaseline(totals, { srcFiles: srcCount, note, releaseVersion: pkgVersion, commit });
     fs.mkdirSync(path.dirname(BASELINE_PATH), { recursive: true });
     fs.writeFileSync(BASELINE_PATH, `${JSON.stringify(baselineObj, null, 2)}\n`);
     log(`已更新基线：${path.relative(root, BASELINE_PATH)}（code-lines ${baselineObj.metrics['code-lines'].pct}% / all-lines ${baselineObj.metrics['all-lines'].pct}% / functions ${baselineObj.metrics.functions.pct}%）`);

@@ -6,6 +6,8 @@
 > 起因：2026-09-11 明确发版纪律。**本清单是发版的唯一准入流程**——任何一步没做，就不算发布完成。
 > 纪律的核心是两条：**发布前必须由人验收**，以及**发布是「四平台 + 官网」的同一批产物**，
 > 不允许「GitHub 发了、镜像/npm/官网还是旧版本」这种半发布状态。
+>
+> **规则在 [RELEASE-POLICY.md](RELEASE-POLICY.md)**（v0.14.0 起）：patch 仅缺陷修复、minor 承载功能、破坏性变更显式标注；固定窗口 + RC soak ≥24h；版本验证机器化；用户反馈闭环。本清单是**执行步骤**，两者冲突时以政策为准并同步修清单。
 
 ### 0.1 「四平台」的定义（2026-09-13 负责人明确）
 
@@ -14,7 +16,7 @@
 | **GitHub** | 代码（main + tag）+ Release（安装包长期保留） | `git push origin main` + tag 触发 `desktop.yml` |
 | **Gitee** | 代码（main + tag）+ Release（**不附安装包**） | `bash scripts/publish-mirror-releases.sh` |
 | **GitCode** | 同上 | 同上（同一脚本） |
-| **npm** | **版本化包**（不是代码分支） | `npm publish`（见 RELEASE-TRAIN §2；补发用 `--tag backfill`），**发布后必须** `node scripts/verify-npm-tarball.mjs <版本>` 且 exit 0 |
+| **npm** | **版本化包**（不是代码分支） | `npm publish`（见 RELEASE-TRAIN §2；补发用 `--tag backfill`），**发布后必须** `node scripts/verify-npm-tarball.mjs <version>` 且 exit 0 |
 
 > ⚠ **npm 不能「推分支」**：它只接收带版本号的包。所以「代码改动」推的是三个 git 平台，
 > 而**每次发版必须四个渠道齐全**——npm 只在发版时加入。别把这两件事混为一谈。
@@ -72,10 +74,13 @@ node src/cli.js diagnose             # 自检报告（脱敏）
 
 补充检查：
 - [ ] `package.json` 版本号 = 本次要发布的版本；`CHANGELOG.md` 有对应条目
-- [ ] `RELEASE-NOTES-<版本>.md` 已写好（三平台正文共用）
+- [ ] `RELEASE-NOTES-<version>.md` 已写好（三平台正文共用）
 - [ ] `node src/cli.js --version` 与版本号一致
 - [ ] 工作区干净（`git status` 无未提交改动），且已推到 `origin/main`
 - [ ] **在标准 Windows 账户（未开 Developer Mode / 非管理员）上 `npm test` 全绿**（见 §1.3）
+- [ ] **版本范围检查**（v0.14.0 起，按 [RELEASE-POLICY.md](RELEASE-POLICY.md) §1）：列出上个 tag 以来触及 `src/**`/`desktop/**`/`packs/**`/配置 schema 的提交，逐条确认 patch 仅缺陷修复；任何新功能/新配置/协议字段/默认行为变化 → minor（本版 v0.14.0 为 minor）
+- [ ] **README 安装 URL 钉到本次 tag**（`v<version>`；不得指向可变的 `main` 分支），`install.sh` 的 `MINGDAO_DEFAULT_VERSION` 已同步（见 [INSTALL-SUPPLY-CHAIN.md](INSTALL-SUPPLY-CHAIN.md)）；`node scripts/doc-lint.mjs` 通过
+- [ ] **覆盖率基线元数据**：若版本号/`src/**` 文件数已变化，`coverage-report` 会提示「基线元数据落后」；本轮不强制抬地板，但发布说明/基线 `note` 要写明（见 [RELEASE-POLICY.md](RELEASE-POLICY.md) §4）
 
 ---
 
@@ -233,7 +238,7 @@ v0.6.0 / v0.6.1 上线后负责人与用户发现下面几个问题，都是**�
 
 ```bash
 # 已在官网仓库提供生成器，**别再手写**（手写过两次，两次都错）：
-ssh mingdao-server 'bash /tmp/gen-update-feeds.sh <版本> <downloads 目录> <updates 目录> https://harness.mingdao.ai/downloads'
+ssh mingdao-server 'bash /tmp/gen-update-feeds.sh <version> <downloads 目录> <updates 目录> https://harness.mingdao.ai/downloads'
 #   源文件：MingDao-Harness-Site/scripts/gen-update-feeds.sh（scp 到服务器再跑）
 #
 #   /updates/latest.yml         → Windows NSIS exe
@@ -245,7 +250,7 @@ ssh mingdao-server 'bash /tmp/gen-update-feeds.sh <版本> <downloads 目录> <u
 > 「`ZIP file not provided`」，根因就是 mac feed 指向了 dmg——electron-updater 在 macOS 上
 > 要下载 **zip** 解包替换 .app，dmg 只能手动安装。**0.4.5 的 feed 也是 dmg，所以这个错误一直存在**
 > （该步由「服务器侧发布流程」生成，长期没人写对）。相应地在**收割步骤**里也要把两个
-> `MingDao.Harness-<版本>-{arm64-,}mac.zip` 一并放进 downloads，否则 feed 指向的文件不存在。
+> `MingDao.Harness-<version>-{arm64-,}mac.zip` 一并放进 downloads，否则 feed 指向的文件不存在。
 
 ```bash
 # 验收（三个平台各自取 feed → 下载 → 核对字节 sha512 与 size）：
@@ -262,10 +267,10 @@ done
 ```bash
 # 发布时必须把分支与 tag 一起推（tag 触发 CI 构建，分支供人阅读/克隆）
 git push <mirror> main:main
-git push <mirror> refs/tags/v<版本>:refs/tags/v<版本>
+git push <mirror> refs/tags/v<version>:refs/tags/v<version>
 ```
 **验收**：三平台的 `git ls-remote <url> refs/heads/main` 与本地 `main` 同 SHA；
-`git ls-remote <url> 'refs/tags/v<版本>^{}'` 解析到的提交也一致。
+`git ls-remote <url> 'refs/tags/v<version>^{}'` 解析到的提交也一致。
 
 > **2026-09-12 又犯了一次，所以改成脚本硬约束。** 现象：GitHub `main` 到了 `d986d1c`，
 > 两个镜像还停在 `f6b7d92` 的 `chore: release v0.6.1`。两个原因叠加：
@@ -312,7 +317,7 @@ git push <mirror> refs/tags/v<版本>:refs/tags/v<版本>
 **首选路径**（不占任何机器上行，实测 100 秒内跑完）：
 
 ```
-Actions → MirrorSync → Run workflow → tag=v<版本>
+Actions → MirrorSync → Run workflow → tag=v<version>
 # 它做三件事：从 Release 下载资产 → 上传对象存储 → 匿名 Range 拉 1KB 断言 206
 ```
 
@@ -322,20 +327,20 @@ Actions → MirrorSync → Run workflow → tag=v<版本>
 **只有以下情况才走下面的收割兜底**：对象存储不可用、或需要把包同步回服务器本地做回滚副本。
 
 ```bash
-# 采集：用脚本，别再手写 /tmp/harvest-<版本>.sh（手写漏过 mac zip，见 ①）
+# 采集：用脚本，别再手写 /tmp/harvest-<version>.sh（手写漏过 mac zip，见 ①）
 scp MingDao-Harness-Site/scripts/harvest-release.mjs mingdao-server:/tmp/
 # ⚠ token **不要**写进 ssh 的命令串（那等于放进 argv，本地与服务器的 ps 都能读到几小时，
 #   与 §3.22 修掉的是同一个毛病）。经 stdin 落到 umask 077 的临时文件，用完即删：
 umask 077; printf 'MINGDAO_GITHUB_TOKEN=%s\n' "$MINGDAO_GITHUB_TOKEN" > /tmp/hr.env
 ssh mingdao-server 'umask 077; cat > /tmp/harvest.env' < /tmp/hr.env && rm -f /tmp/hr.env
 ssh mingdao-server 'set -a; . /tmp/harvest.env; set +a; rm -f /tmp/harvest.env; \
-  node /tmp/harvest-release.mjs <版本> /opt/1panel/www/sites/mingdao-site/downloads'
+  node /tmp/harvest-release.mjs <version> /opt/1panel/www/sites/mingdao-site/downloads'
 #   · 采安装包 + *.blockmap + latest.yml/latest-linux.yml，跳过 latest-mac.yml 与 builder-debug.yml
 #   · 每个文件按 GitHub 的 sha256(digest) + size 双校验，不符即删并退出非 0
 #   · 末尾会打印「差量更新素材」自查（缺哪个平台的 .blockmap 会直接点名）
 
 # 生成 feed（生成器自身也会打印同一份自查）
-ssh mingdao-server 'bash /tmp/gen-update-feeds.sh <版本> <downloads> <updates> https://harness.mingdao.ai/downloads'
+ssh mingdao-server 'bash /tmp/gen-update-feeds.sh <version> <downloads> <updates> https://harness.mingdao.ai/downloads'
 ```
 
 **验收**：生成器输出里 Windows/mac 三项 `.blockmap` 都是 `✓`，
@@ -380,7 +385,7 @@ ssh mingdao-server 'bash /tmp/gen-update-feeds.sh <版本> <downloads> <updates>
 ### 3.1 打 tag 并推送（触发桌面版构建与 GitHub Release）
 
 ```bash
-git tag v<版本> && git push origin v<版本>
+git tag v<version> && git push origin v<version>
 ```
 
 `desktop.yml` 会在三平台构建并上传安装包到 GitHub Release；正文由工作流写入
@@ -395,8 +400,8 @@ git tag v<版本> && git push origin v<版本>
 cd MingDao-Harness-Site
 # 1) 服务器 downloads/ 已收到本版本 7 个包（官网收割流程）
 # 2) 机械字段交给脚本，别手改（scripts/update-downloads.mjs 已覆盖下载区 **和首页标语**）：
-node scripts/update-downloads.mjs <版本> --check   # 先查：标语或下载区过期会退出非 0
-node scripts/update-downloads.mjs <版本>           # 再改：链接/体积/sha256/平台标签/首页标语
+node scripts/update-downloads.mjs <version> --check   # 先查：标语或下载区过期会退出非 0
+node scripts/update-downloads.mjs <version>           # 再改：链接/体积/sha256/平台标签/首页标语
 # 3) 更新日志 / 版本号相关内容同步（展示区卡片、版本历史表属于**内容**，脚本不碰，要人写）
 bash deploy.sh
 ```
@@ -408,6 +413,27 @@ bash deploy.sh
 - [ ] 首页无残留旧版本号——注意区分：**「vX.Y.Z 起 /（vX.Y.Z 已修复）」是历史叙述，不要改**；
       版本历史表与功能展示区的旧版本锚点也是故意的。脚本每次会列出所有旧版本号位置供扫一眼。
 - [ ] `bash deploy.sh` 成功，线上页面可访问（`curl -s https://harness.mingdao.ai/ | grep 开放内核`）
+
+### 3.2.1 发布产物摘要清单 `SHA256SUMS`（v0.14.0 起，产物齐全后、四平台验收/论坛公告前）
+
+> 审计 M-14：安装包/源码归档/install.sh 需要一份官方摘要清单。**何时跑**：本版 7 个安装包已收割到 downloads 目录、源码归档已下载/放置、`install.sh` 取自**待发布 tag 的树**之后；在 `verify-release` 四平台验收与论坛公告之前。`SHA256SUMS` 与产物放同一目录发布（官网 `/downloads/SHA256SUMS`）。
+
+```bash
+cd MingDao-Harness
+# 1) downloads 目录里应有：本版 7 个安装包（+ 存在的 .blockmap）、install.sh、源码归档（tag 归档）
+#    缺源码归档时把 GitHub/Gitee/GitCode 的 tag 源码归档放进目录，或 --archive <path> 指定
+# 2) 先干跑核对文件清单（stdout 是标准 sha256sum 清单，不写文件）
+node scripts/gen-sha256sums.mjs <version> --dir <downloads 目录> --dry-run
+# 3) 生成（默认写 <downloads 目录>/SHA256SUMS；--out 可改位置）
+node scripts/gen-sha256sums.mjs <version> --dir <downloads 目录>
+# 4) 同目录校验
+(cd <downloads 目录> && sha256sum -c SHA256SUMS)   # macOS: shasum -a 256 -c SHA256SUMS
+```
+
+- [ ] `SHA256SUMS` 列出本版全部 7 个安装包（+ 存在的 `.blockmap`）、`install.sh`、至少一个源码归档；无旧版本/别版本文件混入
+- [ ] `sha256sum -c SHA256SUMS` 全部 `OK`
+- [ ] `SHA256SUMS` 已与安装包一起发布到官网 downloads（及 GitHub Release 正文/附件说明）
+- [ ] **边界如实**：本轮只做到「生成并发布清单」；`install.sh` 自身的清单引导校验仍待做（见 [INSTALL-SUPPLY-CHAIN.md](INSTALL-SUPPLY-CHAIN.md)「未做边界」），不要把「有 SHA256SUMS」写成「安装器已验清单」
 
 ### 3.35 查 CI 必须带令牌（否则会把「限流」看成「还在排队」）
 
@@ -427,7 +453,7 @@ curl -s "https://api.github.com/rate_limit"   # 自查额度：core.remaining �
 ```bash
 cd MingDao-Harness
 set -a && . ./.env && set +a          # 需要三个 token 才能读到镜像的 Release
-node scripts/verify-release.mjs <版本>  # 四个渠道逐项核对，任一缺失即非 0 退出
+node scripts/verify-release.mjs <version>  # 四个渠道逐项核对，任一缺失即非 0 退出
 ```
 
 它逐项核对：
@@ -438,7 +464,7 @@ node scripts/verify-release.mjs <版本>  # 四个渠道逐项核对，任一缺
 - **npm 是否已发布该版本**、`dist-tags.latest` 指向哪里（回填版会用 `--tag backfill`，
   latest 不指向它属正常，脚本只警告不判失败）。
 
-- [ ] `node scripts/verify-release.mjs <版本>` **退出 0**
+- [ ] `node scripts/verify-release.mjs <version>` **退出 0**
 - [ ] 若输出 `⚠ npm/dist-tags.latest` 不是本版本，确认这是有意的回填（否则 latest 需要修正）
 
 **退出码（v0.6.26 §3.95 起区分三态，别再一律当成「发布坏了」）：**
@@ -468,7 +494,7 @@ node scripts/verify-release.mjs <版本>  # 四个渠道逐项核对，任一缺
 ```bash
 cd MingDao-Harness
 MINGDAO_GITEE_TOKEN=xxx MINGDAO_GITCODE_TOKEN=yyy \
-  bash scripts/publish-mirror-releases.sh <版本> RELEASE-NOTES-<版本>.md
+  bash scripts/publish-mirror-releases.sh <version> RELEASE-NOTES-<version>.md
 ```
 
 - [ ] 两个平台均已有对应 tag（与 GitHub 同 commit）
@@ -483,6 +509,27 @@ MINGDAO_GITEE_TOKEN=xxx MINGDAO_GITCODE_TOKEN=yyy \
 - [ ] 三处附件为**同一批 sha256**（与官网下载页一致）
 - [ ] 官网下载页三平台链接均可用（抽测每个平台至少一个包）
 - [ ] `git push` 后 `origin/main` 与本机一致；tag 已推送
+- [ ] `SHA256SUMS` 已发布且与官网/GitHub 附件一致（§3.2.1）
+- [ ] 发版后论坛公告已发（§3.5）
+
+### 3.5 发版后必做：论坛公告（v0.14.0 起；自动 + 幂等）
+
+> 用户要求「以后官网论坛公告自动补上最新版本说明文档」。**发版后必做**（不是可选）：每个版本发布完成后运行；脚本幂等（announce 板块已有同标题 → `已存在 → skip`），不会重复发。规则见 [RELEASE-POLICY.md](RELEASE-POLICY.md) §5。
+
+```bash
+cd MingDao-Harness
+# 1) 干跑：只查重 + 打印标题/正文前 200 字，不写任何东西（已有同标题会显示 已存在 → skip）
+node scripts/forum-announce.mjs <version> --dry-run
+# 2) 发布：自动从 RELEASE-NOTES-<version>.md 生成公告；先备份 posts.jsonl，写后 API 回读确认
+npm run forum:announce -- <version>
+# 仅当确认要追加一条同标题新帖（不修改旧帖）时才加 --force：
+# npm run forum:announce -- <version> --force
+```
+
+- [ ] `--dry-run` 显示标题 `MingDao Harness v<version> 发布说明`；若已有同标题则显示 `已存在 → skip`（脚本不会重复发已有公告，例如 v0.13.2）
+- [ ] 正式运行输出 `✓ 已写入公告` 与 `✓ 回读确认：论坛 API 已能读到…`
+- [ ] 论坛公告出现在 https://harness.mingdao.ai/forum/ 的「公告」板块且置顶
+- [ ] 若确认旧版同标题需重发，先 `--dry-run` 核对再用 `--force`；脚本不编辑旧帖（论坛 API 无按标题编辑接口）
 
 ---
 
@@ -508,14 +555,14 @@ MINGDAO_GITEE_TOKEN=xxx MINGDAO_GITCODE_TOKEN=yyy \
 > npm 已发，`.sig` 还是 404）。
 >
 > 正确顺序：**Desktop 发布（Release 就绪）→ MirrorSync → publish-update-sigs → 再 gen-update-feeds + update-downloads**。
-> 命令：`MINGDAO_GITHUB_TOKEN=... MDH_SITE_HOST=mingdao-server node scripts/publish-update-sigs.mjs <版本>`
+> 命令：`MINGDAO_GITHUB_TOKEN=... MDH_SITE_HOST=mingdao-server node scripts/publish-update-sigs.mjs <version>`
 > 然后按验收第 ⑦ 条验一遍：取 feed 里的包名 → 下载 → 取 `/updates/<包名>.sig` → 用内置公钥验签必须通过。
 > 回滚：`ssh mingdao-server 'rm -f /opt/1panel/www/sites/mingdao-site/updates/*.sig'`（立即回到"提示后照常安装"）。
 
 ## npm 发布后核对（强制，2026-11-15 事故后加）
 
 ```bash
-node scripts/verify-npm-tarball.mjs <版本>   # 从 registry 拉 tarball，与 tag 树**全文件**逐字节（sha256）比对
+node scripts/verify-npm-tarball.mjs <version>   # 从 registry 拉 tarball，与 tag 树**全文件**逐字节（sha256）比对
 ```
 
 **为什么必须做**：v0.9.0 发布时 tag 被重打过两次（修 pack 引擎窗口 / 补打包白名单），而 `npm publish`
@@ -544,7 +591,7 @@ node scripts/verify-npm-tarball.mjs <版本>   # 从 registry 拉 tarball，与 
   tag 之后 main 上的纯文档提交不算漂移）。该 job 的 checkout 设 `fetch-depth: 0`（浅克隆无法 merge-base）。
   旧 tag 门禁只校验 `tag == v${version}`；现在 tag 不在 main / main 改了发布路径都会在 publish 前被拒。
   回归：`test/release-gates-0.13.2.js`（YAML 源码绊线 + 把那段 shell 在临时 git 仓库跑 5 个场景）。
-- **npm tarball 全文件比对**：发布后强制 `node scripts/verify-npm-tarball.mjs <版本>` 必须 exit 0（见上）。
+- **npm tarball 全文件比对**：发布后强制 `node scripts/verify-npm-tarball.mjs <version>` 必须 exit 0（见上）。
   回归：`test/verify-npm-tarball.js`。
 
 **未做 / 仍需外部条件（不要当成已有）**：
