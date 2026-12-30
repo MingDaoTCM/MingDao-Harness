@@ -37,7 +37,7 @@
 "overrides": {
   "minimatch@>=9.0.0 <11.0.1": "11.0.27",  // 只换 9.x/10.x（vulnerable）；3.1.5、5.1.9 保持给老调用方
   "semver@>=7.0.0 <7.8.6": "7.8.6",         // 只换 7.x 的 vulnerable 副本；5.7.3、6.3.2 保持
-  "tar@>=7.5.7 <8.0.2": "8.2.1"             // tar 8.2.1（>=8.0.2 修复全部 22 条）
+  "tar@>=7.5.7 <8.2.2": "8.2.3"             // tar 8.2.3（>=8.2.2 修 GHSA-h4px-73qx-fmc4；v0.14.2 再升）
 }
 ```
 
@@ -70,6 +70,11 @@
 | EXC-2026-006 | `tar` | critical | 版本限定 override 到 8.2.1（≥8.0.2），22 条公告全部消除 |
 
 （旧例外覆盖的 45 条 Electron 公告、25 条 tar 公告等不再逐条列出——它们已不在 `npm audit` 输出中。）
+
+## 2026-12-30 追加（v0.14.2）
+
+- 新公告 **GHSA-h4px-73qx-fmc4**（`node-tar`，low，Windows 上 `extract()` 经符号链接写入；影响 `tar` 8.2.0–8.2.1，仅 desktop dev/build 链）→ **升级而非登记例外**：`tar` override 范围扩为 `"tar@>=7.5.7 <8.2.2": "8.2.3"`（8.2.2 修复，latest 8.2.3；同时覆盖 7.x 与 8.2.0/8.2.1）。
+  实测：`cd desktop && npm audit` **0 条**、`npm audit --omit=dev` **0 条**、`npm ls tar` 全部 **8.2.3**；`node test/dependency-audit.js` 通过。
 
 ## 三平台构建与验证边界（2026-12-26 本机）
 

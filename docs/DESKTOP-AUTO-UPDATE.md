@@ -718,7 +718,7 @@ GitHub 的 `releases/tags/<tag>` 端点会被 CDN 缓存住：Release 刚由工�
   `electron-builder` **26.18.1**（`^26.18.1`）、`electron-updater` **6.8.12**（保持；运行时 production audit 0）。
   `electron-updater` 的 `semver` 仍由版本限定 override 钉在 7.8.6（6.8.12 自身声明 `~7.7.3`，该范围仍中
   GHSA-rfgr-cjwv-66j6）。electron-builder 26 链的 `tar@7.5.24` / `minimatch@9|10` / `semver@7.7.4`
-  用版本限定 overrides 替换为 `tar@8.2.1` / `minimatch@11.0.27` / `semver@7.8.6`（详见该文档）。
+  用版本限定 overrides 替换为 `tar@8.2.1` / `minimatch@11.0.27` / `semver@7.8.6`；v0.14.2 再升 `tar@8.2.3`（GHSA-h4px-73qx-fmc4，low，dev/build 链）。（详见该文档）
 - **Node 要求**：Electron 45 engines `>=22.12.0`（tar 8 / minimatch 11 也要求 Node >=22）→
   `desktop/package.json` 增 `engines.node`、`.github/workflows/desktop.yml` build job 的
   `node-version: 20 → 22`（test/mutate/dependency-audit 原就是 22）。

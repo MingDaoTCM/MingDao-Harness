@@ -203,14 +203,14 @@ function makeExceptions(items) {
   // Electron 45 / tar 8 要求 Node >=22.12；desktop 包声明 engines，CI build job 用 Node 22。
   assert.match(String(desktopPkg.engines?.node || ''), />=22\.12\.0/, 'desktop engines.node 应声明 >=22.12.0（Electron 45 的要求）');
 
-  // 受控 overrides：版本限定（只替换 vulnerable 的 9/10.x minimatch 与 7.x semver 与 tar 7.x）。
+  // 受控 overrides：版本限定（只替换 vulnerable 的 9/10.x minimatch 与 7.x semver 与 tar 7.x / 8.2.0–8.2.1）。
   assert.equal(desktopPkg.overrides?.['minimatch@>=9.0.0 <11.0.1'], '11.0.27', 'minimatch 9/10 应被 override 到 11.0.27');
   assert.equal(desktopPkg.overrides?.['semver@>=7.0.0 <7.8.6'], '7.8.6', 'semver 7.x 应被 override 到 7.8.6（含 electron-updater 链）');
-  assert.equal(desktopPkg.overrides?.['tar@>=7.5.7 <8.0.2'], '8.2.1', 'tar 7.x 应被 override 到 8.2.1');
+  assert.equal(desktopPkg.overrides?.['tar@>=7.5.7 <8.2.2'], '8.2.3', 'tar 7.x 与 8.2.0–8.2.1 应被 override 到 8.2.3（GHSA-h4px-73qx-fmc4）');
   assert.equal(desktopPkg.overrides?.['electron-updater']?.semver, undefined, '旧写法（仅 electron-updater 下嵌套 semver）应已被版本限定 override 取代');
 
-  // 锁文件实际落到了修复版本；旧 vulnerable 副本（electron 31 / tar 7 / minimatch 9|10 / semver 7.7.x）不在树内。
-  assert.deepEqual(versionsOf('tar'), ['8.2.1'], 'lock 里所有 tar 都应是 8.2.1（>=8.0.2）');
+  // 锁文件实际落到了修复版本；旧 vulnerable 副本（electron 31 / tar <8.2.2 / minimatch 9|10 / semver 7.7.x）不在树内。
+  assert.deepEqual(versionsOf('tar'), ['8.2.3'], 'lock 里所有 tar 都应是 8.2.3（>=8.2.2，修 GHSA-h4px-73qx-fmc4）');
   assert.deepEqual(versionsOf('minimatch'), ['11.0.27', '3.1.5', '5.1.9'].sort(), '只替换 9/10.x；老调用方的 minimatch 3.1.5 / 5.1.9 应保留');
   assert.deepEqual(versionsOf('semver'), ['5.7.3', '6.3.2', '7.8.6'].sort(), '只替换 7.x；5.7.3 / 6.3.2 应保留');
   assert.deepEqual(versionsOf('electron'), ['45.8.2'], '旧 Electron 31 不应仍在 lock');
@@ -219,7 +219,7 @@ function makeExceptions(items) {
     if (name === 'semver' && /^7\./.test(version)) assert.equal(version, '7.8.6', `semver 7.x 必须全部是 7.8.6（实际 ${version}）`);
     if (name === 'minimatch') assert.ok(!/^(9|10)\./.test(version), `minimatch 9/10 不应残留（实际 ${version}）`);
   }
-  ok('MDH-H-002-B：electron 45.8.2 + builder 26.18.1 + updater 6.8.12；版本限定 override（tar 8.2.1 / minimatch 11.0.27 / semver 7.8.6）');
+  ok('MDH-H-002-B：electron 45.8.2 + builder 26.18.1 + updater 6.8.12；版本限定 override（tar 8.2.3 / minimatch 11.0.27 / semver 7.8.6）');
 }
 
 // ⑨ SBOM：从 lock 生成、绑定 commit 与 lockfile sha256、组件排序且不写入仓库。
