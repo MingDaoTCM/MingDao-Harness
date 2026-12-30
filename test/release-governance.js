@@ -49,22 +49,22 @@ const capture = () => {
 // ① README / README.en：安装命令钉 tag，无 raw/main/install.sh
 // ---------------------------------------------------------------------------
 {
-  const TAG = 'v0.14.2';
+  const TAG = 'v0.15.0';
   const readme = read('README.md');
   assert.ok(!readme.includes('raw/main/install.sh'), 'README 不得再引导 raw/main/install.sh（M-14）');
   assert.ok(!readme.includes('/main/install.sh'), 'README 不得再出现 /main/install.sh');
   assert.ok(!/raw\/main/.test(readme), 'README 不得再出现 raw/main（安装链应钉 tag）');
   assert.ok(
-    readme.includes('https://gitee.com/MingDaoTCM/MingDao-harness/raw/v0.14.2/install.sh'),
-    'README 的 Gitee 安装命令必须钉到 v0.14.2 tag 的 raw URL'
+    readme.includes('https://gitee.com/MingDaoTCM/MingDao-harness/raw/v0.15.0/install.sh'),
+    'README 的 Gitee 安装命令必须钉到 v0.15.0 tag 的 raw URL'
   );
   assert.ok(
-    readme.includes('https://raw.githubusercontent.com/MingDaoTCM/MingDao-Harness/v0.14.2/install.sh'),
-    'README 的 GitHub 安装命令必须钉到 v0.14.2 tag 的 raw URL'
+    readme.includes('https://raw.githubusercontent.com/MingDaoTCM/MingDao-Harness/v0.15.0/install.sh'),
+    'README 的 GitHub 安装命令必须钉到 v0.15.0 tag 的 raw URL'
   );
   assert.ok(
-    readme.includes('git clone --branch v0.14.2 --depth 1 https://gitcode.com/MingDaoTCM/MingDao-Harness.git'),
-    'README 的 GitCode 安装命令必须用 --branch v0.14.2 钉 tag（其 raw 接口有反爬）'
+    readme.includes('git clone --branch v0.15.0 --depth 1 https://gitcode.com/MingDaoTCM/MingDao-Harness.git'),
+    'README 的 GitCode 安装命令必须用 --branch v0.15.0 钉 tag（其 raw 接口有反爬）'
   );
   const manualClones = readme.split('\n').filter((l) => /^git clone .*MingDao-Harness\.git/.test(l));
   assert.ok(manualClones.length >= 3, 'README 手动克隆应保留三平台命令');
@@ -81,13 +81,13 @@ const capture = () => {
   assert.ok(!/raw\/main/.test(en), 'README.en 不得再出现 raw/main');
   assert.ok(
     en.includes(`https://raw.githubusercontent.com/MingDaoTCM/MingDao-Harness/${TAG}/install.sh`),
-    'README.en 的 Linux/macOS 安装命令必须钉到 v0.14.2 tag 的 raw URL'
+    'README.en 的 Linux/macOS 安装命令必须钉到 v0.15.0 tag 的 raw URL'
   );
   assert.ok(/tag-pinned|pinned to the release tag/i.test(en), 'README.en 必须注明安装器钉发布 tag');
   assert.ok(/mingdao update/.test(en), 'README.en 必须注明升级跑 mingdao update');
   assert.ok(!/Current version: \*\*0\.6\.30\*\*/.test(en), 'README.en 的 Current version 不得停留在 0.6.30');
   assert.ok(!/release pipeline does not sign builds yet/.test(en), 'README.en 不得再写「发布流水线尚未签名」的旧说法（M-12）');
-  ok('README / README.en：三平台安装 URL 钉 v0.14.2 tag、无 raw/main，注明 tag 固定 + mingdao update');
+  ok('README / README.en：三平台安装 URL 钉 v0.15.0 tag、无 raw/main，注明 tag 固定 + mingdao update');
 }
 
 // ---------------------------------------------------------------------------

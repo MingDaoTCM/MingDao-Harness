@@ -21,7 +21,8 @@
 > - **输入框 UI 去重/反馈**：删 #enhanceMeta、统一停止符号 ■、附件 pending、空输入禁发、插话 toast、appModePop role=region（batch141）。
 > - **M-08（agent.js 一半）**：createAgent 2220→1586、runTurnInner 1707→1347；抽出 `agent-tasks.js`/`agent-loop.js`（batch140；15 个既有批重锚）。
 > - **Playwright e2e**：@playwright/test 4 条旅程 + CI 腿；**live 契约**：read_url/title/refusal（限 10 次真实请求）。
-> - 门禁：run-all **126/126**、变异 **1652 → 1670 条 / 129 批**、视觉 108/108；CI/发布实测见 `RELEASE-NOTES-0.15.0.md`。
+> - 门禁：run-all **126/126**、变异 **1652 → 1670 条 / 129 批**、视觉 108/108；CI 实测（run 52779661714 @7003b87 attempt 2）六腿全绿 47m16s（含 macOS 16m54 / playwright-e2e 51s 真 Chromium 4/4）、coverage 76.3%（29725/38942）；详见 `RELEASE-NOTES-0.15.0.md` §6。
+> - **发布方式偏离（RELEASE-POLICY §2，按 §7 记录）**：v0.15.0（minor）**未走 `v0.15.0-rc.N` + ≥24h soak、直接发布正式版**。原因：本仓 RC 工具链尚不存在（install.sh 版本正则只认 X.Y.Z、desktop publish 不标 prerelease、verify-release/feed/官网/镜像/公告均按正式版设计）；已过周三窗口；门禁充分（六腿含 macOS、playwright 4/4、visual 108/108、变异 1670/129、coverage 76.3%）；先例 v0.14.0/v0.13.0 直接发。**纠正**：RC 预发流程脚本化列入后续 v0.15.x/运维待办（详见 `RELEASE-NOTES-0.15.0.md` §8）。
 > - **未做**：app.js/viewmodel.js 前端拆分、tsconfig exclude 清空、L-05 注释考古/RELEASE-NOTES 迁移；真机（macOS Squirrel/bwrap/快捷键/菜单）与真实 live 待验证。
 
 ## v0.14.2（2026-12-30）— v0.14.1 内容首发（tag v0.14.1 未发布）+ batch135 锚点版本无关化 + tar 8.2.3

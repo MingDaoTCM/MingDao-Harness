@@ -2,7 +2,7 @@
 
 > 依据：`MingDao-Harness-v0.14.2-代码审计报告.md`（R-01..R-09 / RR-1..RR-9 / I-01..I-11）+ `MingDao-Harness-v0.14.2-输入框UI优化示意.html`
 > 性质：**minor**（含 M-08 结构拆分、Playwright 真浏览器 e2e、live 契约扩展、输入框 UI 变化）
-> 状态：**已实现，待门禁/发布**（详见 `RELEASE-NOTES-0.15.0.md`）
+> 状态：**已实现，已发布 v0.15.0**（2026-12-30；直接发布、跳过 RC soak——按 RELEASE-POLICY §7 记录于 `RELEASE-NOTES-0.15.0.md` §8 与 CHANGELOG；详见 `RELEASE-NOTES-0.15.0.md`）
 
 ## 1. 用户直接点名的「关于」版本 bug
 

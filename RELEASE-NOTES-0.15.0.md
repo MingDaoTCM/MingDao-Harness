@@ -1,6 +1,6 @@
 # MingDao Harness v0.15.0 发布说明
 
-> 状态：**待发布**（tag `v0.15.0`）
+> 状态：**已发布**（tag `v0.15.0`）
 > 主题：**v0.14.2 审计修复（R-01..R-09 / RR-2..RR-6）+ 输入框 UI 去重 + M-08 结构拆分（agent.js）+ Playwright e2e + live 契约扩展 + 修复「关于」版本获取失败**
 > 性质：**minor**（含结构拆分、真浏览器 e2e、live 契约扩展、输入框 UI 变化）
 > 依据：`MingDao-Harness-v0.14.2-代码审计报告.md`、`MingDao-Harness-v0.14.2-输入框UI优化示意.html`；分诊 `docs/PLAN-v0.15.0.md`
@@ -58,18 +58,27 @@
 - `scripts/live-contract.mjs` 新增 `read_url` / `title` / `refusal` 三项（仍 opt-in、限 10 次真实请求、缺 `--live` 即 SKIP）；`docs/LIVE-ACCEPTANCE-0.15.0.md` 模板。
 - `test/live-contract-logic.js` 28 组离线全绿。
 
-## 6. 门禁（本机）
+## 6. 门禁（本机 + CI 实测）
 
 - typecheck 0 / typecheck:strict 0 / doc-lint ✓ / preflight ✓ / smoke ✓ / run-all **126/126** / 视觉门禁 **108/108**
 - 变异 **1652 → 1670 条 / 129 批**（`batch140` 12、`batch141` 6；`batch113/132/135` 与 15 个 agent.js 批重锚）——全量 `mutate:shard` 4/4 片全中
-- CI 实测 / coverage：待发布时回填。
+- **CI 实测**（run `52779661714` @ `7003b87`，attempt 2）：六腿全绿（wall **47m16s**，15:21:34→16:08:50Z；attempt 1 的 ubuntu18/20/22/24 + windows + **playwright-e2e** 已 ✓，macOS 腿 runner 容量被取消 → attempt 2 **16m54s** 补齐 15:51:53→16:08:47Z）：ubuntu22 28m18 / ubuntu20 27m12 / ubuntu18 26m57 / windows 22m03 / ubuntu24 20m02 / **macOS 16m54**；dependency-audit ✓；`visual` 4 组合 / 20 屏 / **108/108** ✓（attempt 1，1m39s）；**playwright-e2e 51s**：Chromium Headless Shell 真实下载（15:22:22Z）+ 4 spec 全过（7.4s，非假绿）；Windows shard3 **32 批全过**；`batch140` 12/12、`batch141` 6/6、`batch135` 27/27；Linux 四腿 38 套件步 ✓；**coverage 76.3%**（29725/38942 code-lines；基线 74.8%，**+1.5pp**）· all-lines 53.2% · functions 83.1%。
+- **本机全量变异**（`@7003b87`）：**1670 条 / 129 批，4/4 片全中**；bump 树复验：`pack-window` 9 项 ✓、smoke 156 组 ✓、batch135 27/27、batch140 12/12、batch141 6/6、batch113 13/13、batch126 14/14。
 
 ## 7. 未做 / 未验证（如实）
 
 - app.js / viewmodel.js 前端结构拆分、`tsconfig.full.json` exclude 清空（M-08 仅 agent.js 一半）。
 - L-05 注释考古 / 83 个 RELEASE-NOTES 迁移、空 catch 分级留痕（R-06 部分）。
 - 真实 macOS Squirrel 应用内升级、Linux+bwrap、macOS 三平台快捷键、UOS/Windows 菜单（RR-1/R-09）。
-- 真实 live 契约（read_url/title/refusal 需真 key 实跑）；Playwright CI 标准 chromium 未本机实跑（下载被 CDN 拦）。
+- 真实 live 契约（read_url/title/refusal 需真 key 实跑）；Playwright CI 标准 chromium 未本机实跑（下载被 CDN 拦）。（注：CI 已实跑标准 Chromium 成功，见 §6；本机仍为 Chrome channel。）
+
+## 8. 发布方式说明：跳过 RC soak（RELEASE-POLICY §2 偏离，按 §7 记录）
+
+- **政策原文**（`docs/RELEASE-POLICY.md` §2）：minor **必须先出** `vX.Y.Z-rc.N`（npm 用 `--tag rc`，不推 `latest`），**RC soak ≥24h** 且覆盖真机冒烟（至少 Linux/macOS/Windows 各一台或 CI 对应腿 + 本机人工验收）后才可转正式版。
+- **本次实际**：v0.15.0（minor）**未走 `v0.15.0-rc.N` + ≥24h soak**，直接发布正式版。
+- **原因**：① 本仓 **RC 工具链尚不存在**——`test/live-contract-logic.js` 的 install.sh 版本正则只认 `X.Y.Z`（`-rc.N` 会红）、`desktop.yml` publish 对任意 `v*` tag 建普通 Release（不标 prerelease）、`verify-release` / 更新 feed / 官网 / 深圳镜像 / 论坛公告均按正式版设计；临时搭 RC 需改测试与脚本，反而引入发布风险；② 发布时间已过周三固定窗口（CI 于 2026-12-31 00:09 CST 收尾）；③ 门禁充分：CI 六腿含 macOS、Playwright 4/4 真浏览器、视觉 108/108、变异 1670/129 全中、coverage 76.3%；M-08 行为保持有 `structure-limits` 基线 + `agent-loop-split` 19 项 + 15 批重锚兜底；④ 先例：v0.14.0、v0.13.0 等历史 minor 均直接发，§2 无机器闸门。
+- **纠正措施**（§7）：把「RC 预发流程脚本化」（install.sh/README 版本断言支持预发布、Desktop 预发布标记、feed/官网/镜像/公告的 RC 分支、release-state 对 RC 的支持）列入后续 **v0.15.x / 运维待办**；在下一次 minor 前补齐，避免 §2 继续被跳过。
+- **影响评估**：v0.15.0 是行为保持的 M-08 结构拆分 + 输入框 UI 细节 + 审计修复；若真机暴露问题，按既有流程发 patch（v0.15.x）纠正。
 
 ## 状态记录
 
