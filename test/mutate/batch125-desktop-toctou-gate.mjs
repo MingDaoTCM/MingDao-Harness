@@ -92,11 +92,11 @@ M.mutate({
   run: GUARD,
 });
 
-// ⑦ 确认路径不经状态机 confirm（true 不再只属于 confirmed）
+// ⑦ 确认路径不经状态机 confirm / 平台判定（true 不再只属于 confirmed；v0.14.1 重锚到新确认分支）
 M.mutate({
   name: '⑦ 放行分支不经状态机 confirm 直接置 true',
   file: 'desktop/main.js',
-  from: "            installGateState = nextUpdateInstallState(installGateState, 'confirm');\n            autoUpdater.autoInstallOnAppQuit = autoInstallOnAppQuitForState(installGateState);",
+  from: "            installGateState = nextUpdateInstallState(installGateState, 'confirm');\n            autoUpdater.autoInstallOnAppQuit = autoInstallOnAppQuitForConfirm(installGateState, process.platform);",
   to: '            autoUpdater.autoInstallOnAppQuit = true;',
   expect: ['不得再出现无条件的 autoInstallOnAppQuit = true'],
   run: GUARD,
