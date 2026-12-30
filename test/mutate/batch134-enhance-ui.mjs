@@ -8,7 +8,8 @@
 //     provider.chat 参数（tools=[] / signal）、每分钟限流；
 //   · misc.js 路由：输入校验/无 Key 503/限流 acquire/429 retryAfterMs/记账/客户端断开中止；
 //   · viewmodel.js：dirty 提示/输入已变覆盖/过期响应保护/应用模式 chip 自建网关；
-//   · app.js：面板 textContent（innerHTML 变异）/25s 超时/⌘I preventDefault/桌面壳隐藏帮助按钮；
+//   · app.js：面板 textContent（innerHTML 变异）/25s 超时/⌘I preventDefault/桌面壳显示帮助按钮（v0.14.1 重锚：
+//     重新在桌面壳隐藏 hb.hidden=true 即复现「界面找不到帮助」）；
 //   · index.html：帮助菜单 5 项顺序/窄屏隐藏增强文字按钮。
 //
 // 用法：node test/mutate/batch134-enhance-ui.mjs
@@ -263,13 +264,14 @@ M.mutate({
   run: SUITE,
 });
 
-// ㉔ 桌面壳不隐藏 Web 帮助按钮：与原生「帮助」菜单 5 项重复。
+// ㉔ v0.14.1 重锚：桌面壳重新隐藏 Web 帮助按钮（旧断言是「不要隐藏」，新契约是「桌面壳也必须显示」；
+// 重新引入旧逻辑 = 复现用户反馈「界面找不到帮助」）。
 M.mutate({
-  name: '㉔ 桌面壳不隐藏 Web 帮助按钮（与原生菜单重复）',
+  name: '㉔ 桌面壳重新隐藏 Web 帮助按钮（hb.hidden=true，复现「界面找不到帮助」）',
   file: APP,
-  from: `    try { if (window.__MDH_DESKTOP__ && window.__MDH_DESKTOP__.isDesktop === true) hb.hidden = true; } catch {}`,
-  to: `    try { /* 变异：桌面壳也不隐藏 Web 帮助按钮 */ } catch {}`,
-  expect: ['桌面壳内必须隐藏 Web 帮助按钮'],
+  from: '    hb.hidden = false;\n',
+  to: '    try { if (window.__MDH_DESKTOP__ && window.__MDH_DESKTOP__.isDesktop === true) hb.hidden = true; } catch {} // 变异：桌面壳隐藏帮助\n',
+  expect: ['桌面壳也必须显示 Web 帮助按钮'],
   run: SUITE,
 });
 

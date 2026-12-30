@@ -8,10 +8,14 @@
 //   ④ `shortcutAction` 的快捷键矩阵：Cmd/Ctrl+C/X/V/A/Z（Shift=redo）、Cmd/Ctrl+W 关闭窗口、
 //      开发态 reload/F12、缩放与全屏、修饰键/键型/大小写边界；
 //   ⑤ `shouldQuitOnAllClosed`：darwin/win32/linux × 有/无托盘（M-09 托盘降级退出）；
-//   ⑥ main.js 源码绊线：菜单只经 help-menu.js 组装、不再有四个业务顶级菜单、autoHideMenuBar +
-//      setMenuBarVisibility(false)、before-input-event 接线各动作、buildTray 失败留痕/置降级标志、
-//      close 仅在托盘可用时拦截、window-all-closed 调用 app.quit()、关于弹窗文案；
+//   ⑥ main.js 源码绊线：菜单只经 help-menu.js 组装、不再有四个业务顶级菜单、autoHideMenuBar 按平台条件
+//      （macOS 不隐藏系统菜单栏，Win/Linux 默认隐藏）+ setMenuBarVisibility(false) 仅在 Win/Linux、
+//      before-input-event 接线各动作、buildTray 失败留痕/置降级标志、close 仅在托盘可用时拦截、
+//      window-all-closed 调用 app.quit()、关于弹窗文案；
 //      electron-builder.yml files 白名单含 help-menu.js（main.js 静态 import，漏打包 = 主进程起不来）。
+//   ⑧ v0.14.1：桌面壳帮助入口可见（顶栏 ? 与原生「帮助」菜单两处并存，hb.hidden=false）、
+//      mdh:check-updates 注册（无参数 / 受信发送方校验 / 触发 checkUpdatesFromMenu）、
+//      preload 暴露 checkForUpdates 且只走该通道。
 //
 // 诚实边界（未验证项）：真实 Electron 的 before-input-event 在各平台/输入法/密码框/多行选区下的
 // 分发行为、macOS 真机 Cmd+C/V/X/A/Z 与 Cmd+Q/Cmd+W/全屏、Windows/Linux Alt 唤出菜单栏，需真机
@@ -27,6 +31,9 @@ const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const H = await import(pathToFileURL(path.join(root, 'desktop', 'help-menu.js')).href);
 const mainSrc = fs.readFileSync(path.join(root, 'desktop', 'main.js'), 'utf8');
 const builderYml = fs.readFileSync(path.join(root, 'desktop', 'electron-builder.yml'), 'utf8');
+const preloadSrc = fs.readFileSync(path.join(root, 'desktop', 'preload.cjs'), 'utf8');
+const appSrcForHelp = fs.readFileSync(path.join(root, 'src', 'web', 'app.js'), 'utf8');
+const indexHtmlForHelp = fs.readFileSync(path.join(root, 'src', 'web', 'index.html'), 'utf8');
 
 let passed = 0;
 const ok = (/** @type {string} */ name) => {
@@ -356,10 +363,34 @@ const FORBIDDEN_TOP = ['文件', '编辑', '视图', '窗口'];
     '关于弹窗必须包含简介与官网（沿用既有文案）'
   );
 
-  // 菜单栏默认隐藏（Windows/Linux Alt 唤出）
-  assert.match(mainCode, /autoHideMenuBar:\s*true\s*,/, 'BrowserWindow 必须 autoHideMenuBar: true（Windows/Linux 菜单栏默认隐藏，Alt 唤出）');
-  assert.equal(/autoHideMenuBar:\s*false/.test(mainCode), false, '不得再配置 autoHideMenuBar: false（菜单栏常驻已取消）');
-  assert.match(mainCode, /win\.setMenuBarVisibility\(false\)\s*;/, 'createWindow 必须调用 win.setMenuBarVisibility(false)（默认隐藏、Alt 可唤出）');
+  // v0.14.1：菜单栏按平台条件——macOS 的系统菜单栏（appMenu + 帮助）必须始终可见；
+  // 只有 Windows/Linux 才隐藏窗口内菜单栏（Alt 唤出「帮助」，见 setMenuBarVisibility）。
+  assert.match(
+    mainCode,
+    /autoHideMenuBar:\s*process\.platform !== 'darwin'\s*,/,
+    "BrowserWindow 必须 autoHideMenuBar: process.platform !== 'darwin'（macOS 不隐藏系统菜单栏；Win/Linux 默认隐藏、Alt 唤出）"
+  );
+  assert.equal(
+    /autoHideMenuBar:\s*(?:true|false)\b/.test(mainCode),
+    false,
+    '不得写死 autoHideMenuBar: true/false 字面量（必须按平台条件；macOS 不隐藏系统菜单栏）'
+  );
+  // 语义：该表达式 darwin → false（系统菜单栏可见）、win32/linux → true（默认隐藏，Alt 唤出）。
+  const autoHideExpr = (mainCode.match(/autoHideMenuBar:\s*(process\.platform !== 'darwin'),/) || [])[1];
+  assert.ok(autoHideExpr, '（前置）应能提取 autoHideMenuBar 的平台表达式');
+  const autoHideOn = (/** @type {string} */ platform) => Function('process', `return (${autoHideExpr});`)({ platform });
+  assert.equal(autoHideOn('darwin'), false, 'macOS 上 autoHideMenuBar 必须为 false（系统菜单栏里的「帮助」始终可见）');
+  assert.equal(autoHideOn('win32'), true, 'Windows 上 autoHideMenuBar 必须为 true（菜单栏默认隐藏，Alt 唤出）');
+  assert.equal(autoHideOn('linux'), true, 'Linux 上 autoHideMenuBar 必须为 true（菜单栏默认隐藏，Alt 唤出）');
+  // 只有 Windows/Linux 才调用 setMenuBarVisibility(false)；不得有无条件调用（macOS 无窗口内菜单栏，也不得隐藏系统菜单栏）。
+  const visCalls = mainCode.split('\n').filter((l) => /win\.setMenuBarVisibility\(false\)/.test(l));
+  assert.equal(visCalls.length, 1, 'createWindow 必须恰好调用一次 win.setMenuBarVisibility(false)（仅 Windows/Linux）');
+  assert.match(
+    visCalls[0],
+    /if \(process\.platform !== 'darwin'\) win\.setMenuBarVisibility\(false\);/,
+    "只有 Windows/Linux 才能调用 win.setMenuBarVisibility(false)（macOS 无窗口内菜单栏，不得隐藏系统菜单栏）"
+  );
+  assert.equal(/win\.setMenuBarVisibility\(true\)/.test(mainCode), false, '不得把菜单栏设为常显（Win/Linux 默认隐藏、Alt 唤出）');
 
   // before-input-event 快捷键兜底
   const bipStart = mainCode.indexOf("win.webContents.on('before-input-event'");
@@ -437,7 +468,84 @@ const FORBIDDEN_TOP = ['文件', '编辑', '视图', '窗口'];
     /^\s*-\s+help-menu\.js\s*$/m,
     'electron-builder.yml 的 files 白名单必须包含 help-menu.js（main.js 静态 import，漏打包 = 打包版主进程起不来）'
   );
-  ok('⑦ 源码绊线：import 单源 / 无四个业务顶级菜单 / 关于弹窗 / autoHideMenuBar+setMenuBarVisibility / before-input-event 全部动作 / buildTray 降级留痕 / close 条件 / window-all-closed / 打包白名单');
+  ok('⑦ 源码绊线：import 单源 / 无四个业务顶级菜单 / 关于弹窗 / autoHideMenuBar 按平台条件（macOS 不隐藏）+ setMenuBarVisibility 仅 Win/Linux / before-input-event 全部动作 / buildTray 降级留痕 / close 条件 / window-all-closed / 打包白名单');
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ⑧ v0.14.1：桌面壳帮助入口可见 + 检查更新 IPC（mdh:check-updates）+ preload 暴露面
+// ─────────────────────────────────────────────────────────────────────────────
+{
+  // —— 桌面壳也显示 Web 顶栏 ? 帮助入口（与原生「帮助」菜单两处并存，5 项语义一致）——
+  const initHelpStart = appSrcForHelp.indexOf('function initEnhanceChrome');
+  const initHelpEnd = appSrcForHelp.indexOf('// v0.13.0 U2 / U3 接线', initHelpStart);
+  assert.ok(initHelpStart >= 0 && initHelpEnd > initHelpStart, '（前置）应能定位 initEnhanceChrome 帮助入口接线');
+  const initHelpSlice = appSrcForHelp.slice(initHelpStart, initHelpEnd);
+  assert.ok(
+    initHelpSlice.includes('hb.hidden = false;'),
+    '桌面壳也必须显示 Web 帮助按钮（initEnhanceChrome 显式 hb.hidden = false；v0.14.1 用户反馈界面找不到帮助）'
+  );
+  assert.equal(/hb\.hidden\s*=\s*true/.test(initHelpSlice), false, '不得在桌面壳隐藏 Web 帮助按钮（v0.14.1 修复前桌面壳 hb.hidden = true）');
+  assert.ok(initHelpSlice.includes('hb.onclick = () => toggleHelpMenu();'), '桌面壳顶栏 ? 必须接线到 toggleHelpMenu（与原生帮助菜单两处并存）');
+  assert.ok(indexHtmlForHelp.includes('id="helpBtn"'), 'index.html 顶栏帮助入口 #helpBtn 必须存在（桌面壳也渲染同一 WebUI）');
+  const helpMenuAt = indexHtmlForHelp.indexOf('id="helpMenu"');
+  assert.ok(helpMenuAt > 0, 'index.html 帮助菜单 #helpMenu 必须存在（#helpBtn 与 #helpMenu 两处入口并存）');
+  const helpMenuHtml = indexHtmlForHelp.slice(helpMenuAt);
+  for (const act of ['official', 'update', 'docs', 'feedback', 'about']) {
+    assert.ok(helpMenuHtml.includes(`data-help-act="${act}"`), `#helpMenu 必须含第 ${act} 项（5 项与原生帮助菜单一致）`);
+  }
+
+  // —— main.js：mdh:check-updates 注册（无参数、受信发送方校验、触发既有 checkUpdatesFromMenu）——
+  const updStart = mainCode.indexOf("ipcMain.removeHandler('mdh:check-updates');");
+  assert.ok(updStart >= 0, 'main.js 必须注册 mdh:check-updates（先 ipcMain.removeHandler 防重复注册）');
+  const updEnd = mainCode.indexOf('const fileActionErr', updStart);
+  assert.ok(updEnd > updStart, '（前置）应能定位 mdh:check-updates 注册块结尾');
+  const updSlice = mainCode.slice(updStart, updEnd);
+  const updHandlerMatch = updSlice.match(/ipcMain\.handle\('mdh:check-updates', async \(evt\) => \{([\s\S]*?)\n  \}\);/);
+  assert.ok(
+    updHandlerMatch,
+    'mdh:check-updates 必须经 ipcMain.handle 注册，handler 签名只接事件对象 evt（无业务参数）'
+  );
+  const updHandler = updHandlerMatch[1];
+  const trustAt = updSlice.indexOf('isTrustedIpcSender(evt, { allowedOrigin, mainWindow: win })');
+  const invokeAt = updSlice.indexOf('void checkUpdatesFromMenu();');
+  assert.ok(
+    trustAt >= 0,
+    'mdh:check-updates handler 必须先用 isTrustedIpcSender(evt, { allowedOrigin, mainWindow: win }) 校验发送方（主窗口主框架 + 精确受信 origin）'
+  );
+  assert.ok(invokeAt > trustAt, 'mdh:check-updates 必须在校验通过后才触发 checkUpdatesFromMenu()（拒绝分支不得触发检查更新）');
+  assert.ok(
+    /if \(!isTrustedIpcSender\(evt, \{ allowedOrigin, mainWindow: win \}\)\) \{/.test(updHandler),
+    'mdh:check-updates 必须用 !isTrustedIpcSender(...) 作为拒绝条件（校验失败即拒绝）'
+  );
+  assert.ok(/return \{ ok: false, error: [^}]+ \};/.test(updHandler), 'mdh:check-updates 拒绝分支必须返回 { ok: false, error: ... }');
+  assert.ok(
+    /void checkUpdatesFromMenu\(\);[\s\S]{0,80}return \{ ok: true \};/.test(updHandler),
+    'mdh:check-updates 校验通过后必须触发 checkUpdatesFromMenu() 并返回 { ok: true }'
+  );
+  assert.equal(
+    /\b(startDir|root|path|payload)\b/.test(updHandler),
+    false,
+    'mdh:check-updates 不得读取/使用任何业务参数（能力面最小：无参数）'
+  );
+  assert.equal(
+    (updSlice.match(/ipcMain\.handle\('mdh:check-updates'/g) || []).length,
+    1,
+    'mdh:check-updates 只能注册一次（重复注册会抛错）'
+  );
+
+  // —— preload：暴露 checkForUpdates，且只走 mdh:check-updates（箭头函数、无参数）——
+  assert.match(
+    preloadSrc,
+    /checkForUpdates:\s*\(\)\s*=>\s*ipcRenderer\.invoke\('mdh:check-updates'\),/,
+    'preload 必须暴露 checkForUpdates 且只走 mdh:check-updates 通道（无参数；结果由主进程原生对话框呈现）'
+  );
+  assert.equal(/checkForUpdates[^\n]*ipcRenderer\.invoke\('mdh:pick-directory'/.test(preloadSrc), false, 'checkForUpdates 不得错走 mdh:pick-directory 通道');
+  assert.equal(
+    (preloadSrc.match(/ipcRenderer\.invoke\('mdh:check-updates'/g) || []).length,
+    1,
+    'mdh:check-updates 通道只允许在 checkForUpdates 一处 invoke'
+  );
+  ok('⑧ v0.14.1：桌面壳帮助入口可见（hb.hidden=false；顶栏 ? 与原生帮助菜单两处并存）/ mdh:check-updates 注册·受信校验·无参数·触发 checkUpdatesFromMenu / preload checkForUpdates 只走该通道');
 }
 
 console.log(`\n桌面菜单改版 + 快捷键兜底 + 托盘降级（v0.14.0 §6.1 / M-09）：${passed} 项通过`);

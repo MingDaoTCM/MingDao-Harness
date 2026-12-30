@@ -20,7 +20,9 @@
 //   ⑪ 前端 DOM/源码接线：index.html 的 #enhanceBar/#enhancePanel/#enhanceBtn/#helpBtn/#helpMenu/
 //      #appModeChip/#appModePop 语义与可访问名；<560 隐藏按钮并收入 #composerMoreMenu；
 //      app.js 只在增强面板用 textContent（绝不 innerHTML）；快捷键 ⌘/Ctrl+I 仅 WebUI 捕获 preventDefault；
-//      帮助 5 项与版本 /api/version；应用模式状态 chip 三态与去设置；请求中可取消、25s 客户端超时、
+//      帮助 5 项与版本 /api/version；v0.14.1 桌面壳也显示帮助入口（hb.hidden=false）且桌面「检查更新」
+//      走 checkForUpdates IPC（helpShowUpdateInfo / #updateBtn），帮助 5 项与原生 HELP_MENU_ITEMS 一致；
+//      应用模式状态 chip 三态与去设置；请求中可取消、25s 客户端超时、
 //      输入已变化不自动覆盖、applied 后撤销直到下次编辑。
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -930,6 +932,36 @@ try {
       assert.ok(/target="_blank"/.test(m[0]) && /rel="noopener noreferrer"/.test(m[0]), `帮助外链 ${m[1]} 必须 target=_blank + rel=noopener noreferrer`);
     }
     assert.ok(/id="helpVersion"/.test(helpBlock), '关于项必须带版本节点 #helpVersion');
+    // —— v0.14.1：Web 帮助菜单 5 项与桌面原生 HELP_MENU_ITEMS 一致性（两处入口并存、同一份语义）——
+    const H = await import(pathToFileURL(path.join(root, 'desktop', 'help-menu.js')).href);
+    const nativeHelp = H.HELP_MENU_ITEMS;
+    assert.equal(nativeHelp.length, 5, '原生 HELP_MENU_ITEMS 必须 5 项（与 Web 帮助菜单一致）');
+    const HELP_ACT_TO_NATIVE_KEY = { official: 'official', update: 'checkUpdates', docs: 'docs', feedback: 'feedback', about: 'about' };
+    assert.deepEqual(
+      nativeHelp.map((i) => i.key),
+      acts.map((a) => HELP_ACT_TO_NATIVE_KEY[a]),
+      'Web 帮助菜单 data-help-act 顺序（official,update,docs,feedback,about）必须与原生 HELP_MENU_ITEMS keys（official,checkUpdates,docs,feedback,about）一一对应'
+    );
+    const helpHrefOf = (act) => {
+      const tag = helpBlock.match(new RegExp('<a\\b[^>]*data-help-act="' + act + '"[^>]*>'));
+      assert.ok(tag, `（前置）Web 帮助菜单必须含外链项 data-help-act="${act}"`);
+      const href = tag[0].match(/\bhref="([^"]*)"/);
+      assert.ok(href, `（前置）Web 帮助菜单 ${act} 必须有 href`);
+      return href[1];
+    };
+    for (const act of ['official', 'docs', 'feedback']) {
+      const key = HELP_ACT_TO_NATIVE_KEY[act];
+      const nativeItem = nativeHelp.find((i) => i.key === key);
+      assert.equal(helpHrefOf(act), nativeItem.url, `帮助外链 ${act} 的 URL 必须与原生 HELP_MENU_ITEMS.${key}.url 一致`);
+    }
+    // 文案：前 4 项一致；「关于」是既定差异——Web 为「关于 MingDao Harness」（带空格），
+    // 原生按审计 §6.1 逐字为「关于MingDao Harness」（无空格）。两处各自保持，不为对齐改源码。
+    for (const label of ['官网', '检查更新', '文档（Gitee）', '问题反馈']) {
+      assert.ok(nativeHelp.some((i) => i.label === label), `原生 HELP_MENU_ITEMS 必须含文案「${label}」（与 Web 帮助菜单一致）`);
+      assert.ok(helpBlock.includes(label), `Web 帮助菜单必须含文案「${label}」`);
+    }
+    assert.equal(nativeHelp.find((i) => i.key === 'about').label, '关于MingDao Harness', '原生关于项文案按审计 §6.1 逐字为「关于MingDao Harness」（无空格，既定差异，不得改源码）');
+    assert.ok(helpBlock.includes('关于 MingDao Harness'), 'Web 关于项文案为「关于 MingDao Harness」（带空格，既定差异；不为对齐改源码）');
     const rows = [...html.matchAll(/data-shortcut="([^"]+)"/g)].map((m) => m[1]);
     assert.ok(rows.includes('⌘I'), '快捷键表必须新增 ⌘I（增强提示词，已实现的快捷键）');
     assert.ok(/data-shortcut="⌘I"[\s\S]{0,200}增强提示词/.test(html), '⌘I 行必须说明「增强提示词（只改写输入，不发送）」');
@@ -957,8 +989,28 @@ try {
     assert.ok(/if \(inComposer && input\.value === snap\.value\) \{[\s\S]{0,220}applyBtn\.focus/.test(enhanceSrc), '结果返回且输入未变时焦点必须进入面板「替换输入」；输入已变不抢焦点');
     assert.ok(/function enhanceClose\(\)\{[\s\S]{0,300}input\.focus\(\)/.test(enhanceSrc), '关闭面板必须把焦点还给输入框');
     assert.ok(/function closeHelpMenu\(\)\{[\s\S]{0,200}closeOverlay\(menu\)/.test(enhanceSrc) && /function toggleHelpMenu\(\)\{[\s\S]{0,300}openOverlay\(menu, \{ modal: false, trap: false, onClose: closeHelpMenu/.test(enhanceSrc), '帮助菜单必须复用统一 overlay 管理器（非模态 popover，Esc/点击外关闭并还焦点）');
-    assert.ok(/__MDH_DESKTOP__\.isDesktop === true\) hb\.hidden = true/.test(enhanceSrc), '桌面壳内必须隐藏 Web 帮助按钮（原生帮助菜单已有同样 5 项，避免重复）');
-    assert.ok(/helpShowUpdateInfo[\s\S]{0,400}npm i -g mingdao-harness@latest/.test(enhanceSrc), 'Web 检查更新必须提示 npm/安装脚本/官网升级路径（不造 /api/update）');
+    // —— v0.14.1（用户反馈「界面找不到帮助」）：桌面壳也显示顶栏 ?，不再隐藏；与原生帮助菜单两处并存 ——
+    assert.ok(enhanceSrc.includes('hb.hidden = false;'), '桌面壳也必须显示 Web 帮助按钮（initEnhanceChrome 显式 hb.hidden = false；v0.14.1 起不再在桌面壳隐藏）');
+    assert.ok(enhanceSrc.includes('hb.onclick = () => toggleHelpMenu();'), '桌面壳顶栏 ? 必须接线到 toggleHelpMenu（点击展开 5 项帮助菜单，与原生帮助菜单一致）');
+    assert.equal(/hb\.hidden\s*=\s*true/.test(enhanceSrc), false, '不得在桌面壳隐藏 Web 帮助按钮（v0.14.1 修复前桌面壳 hb.hidden = true，用户界面找不到帮助）');
+    // 桌面壳内「检查更新」走主进程真实检查（IPC mdh:check-updates），非桌面才落到 Web/CLI 升级路径提示。
+    const helpUpdateSrc = between(enhanceSrc, 'async function helpShowUpdateInfo(){', 'async function helpShowAbout(){', 'helpShowUpdateInfo');
+    assert.ok(/const d = window\.__MDH_DESKTOP__;/.test(helpUpdateSrc), 'helpShowUpdateInfo 桌面壳分支必须读取 window.__MDH_DESKTOP__');
+    assert.ok(/if \(d && d\.isDesktop === true && typeof d\.checkForUpdates === 'function'\) \{/.test(helpUpdateSrc), "helpShowUpdateInfo 桌面壳分支条件必须是 d.isDesktop === true 且 typeof d.checkForUpdates === 'function'（只在真实桌面壳且能力就绪时走 IPC）");
+    assert.ok(/await d\.checkForUpdates\(\);/.test(helpUpdateSrc), 'helpShowUpdateInfo 桌面壳分支必须 await d.checkForUpdates()（触发主进程真实检查更新）');
+    const helpUpdateDesktopAt = helpUpdateSrc.indexOf('await d.checkForUpdates()');
+    const helpUpdateWebAt = helpUpdateSrc.indexOf('npm i -g mingdao-harness@latest');
+    assert.ok(helpUpdateDesktopAt >= 0 && helpUpdateWebAt > helpUpdateDesktopAt, 'helpShowUpdateInfo 必须先尝试桌面检查更新（await d.checkForUpdates()），非桌面才落到 Web/CLI 升级提示');
+    assert.ok(/await d\.checkForUpdates\(\);[\s\S]{0,260}return;[\s\S]{0,600}npm i -g mingdao-harness@latest/.test(helpUpdateSrc), 'helpShowUpdateInfo 桌面壳分支必须在 await d.checkForUpdates() 后 return（不得继续弹 Web/CLI 提示）');
+    assert.ok(/helpShowUpdateInfo[\s\S]{0,700}npm i -g mingdao-harness@latest/.test(enhanceSrc), 'Web 检查更新必须提示 npm/安装脚本/官网升级路径（不造 /api/update）');
+    // 顶栏 ⤓ (#updateBtn) 与帮助菜单「检查更新」同一优先级：桌面壳走真实检查，非桌面保留 Web/CLI 提示。
+    const updateBtnSrc = between(appSrc, "$('#updateBtn').onclick=()=>{", '// 思考模式 / 推理等级', 'updateBtn');
+    assert.ok(/const d = window\.__MDH_DESKTOP__;/.test(updateBtnSrc), '#updateBtn 桌面壳内必须优先走主进程真实检查更新（读取 window.__MDH_DESKTOP__）');
+    assert.ok(/if \(d && d\.isDesktop === true && typeof d\.checkForUpdates === 'function'\) \{ Promise\.resolve\(d\.checkForUpdates\(\)\)\.catch\(\(\)=>\{\}\); return; \}/.test(updateBtnSrc), '#updateBtn 桌面壳内必须调用 d.checkForUpdates() 并直接 return（真实检查更新，结果由原生对话框呈现）');
+    const ubDesktopAt = updateBtnSrc.indexOf('Promise.resolve(d.checkForUpdates())');
+    const ubWebAt = updateBtnSrc.indexOf('npm i -g mingdao-harness@latest');
+    assert.ok(ubDesktopAt >= 0 && ubWebAt > ubDesktopAt, '#updateBtn 必须先尝试桌面检查更新，非桌面才落到 Web/CLI 升级提示');
+    assert.ok(/uiAlert\('检查更新：CLI \/ Web 端执行 npm i -g mingdao-harness@latest/.test(updateBtnSrc), '#updateBtn Web/CLI 升级提示必须保留（不造 /api/update）');
     assert.ok(/helpShowAbout[\s\S]{0,400}关于 MingDao Harness[\s\S]{0,160}'v' \+ v/.test(enhanceSrc), '关于必须显示版本（来自 /api/version，经 loadHelpVersion）');
     assert.ok(/loadHelpVersion[\s\S]{0,300}fetch\('\/api\/version'/.test(enhanceSrc), '版本必须从 GET /api/version 获取');
     const destBarSrc = between(appSrc, 'function renderAppDestBar(){', 'function applyReasoningUI(', 'renderAppDestBar');
@@ -979,7 +1031,7 @@ try {
     assert.ok(/else if\(act==='help'\)\{ toggleHelpMenu\(\); \}/.test(appSrc), '窄屏 #hdrMoreMenu 的「帮助」项必须打开帮助菜单');
     const initTail = appSrc.slice(appSrc.lastIndexOf('renderTracePanels();'));
     assert.ok(/renderTracePanels\(\);[\s\S]{0,200}enhanceRender\(\);/.test(initTail), 'init() 收尾必须 enhanceRender()（草稿回填后刷新按钮 disabled 态）');
-    ok('⑪ 前端 DOM/源码：enhanceBar/Panel 语义与顺序、textContent 写入、25s 超时/取消/过期序号、快捷键、帮助 5 项+版本、应用模式 chip 三态+去设置、窄屏收入菜单');
+    ok('⑪ 前端 DOM/源码：enhanceBar/Panel 语义与顺序、textContent 写入、25s 超时/取消/过期序号、快捷键、帮助 5 项+版本+与原生 HELP_MENU_ITEMS 一致、桌面壳帮助入口可见（hb.hidden=false）与桌面检查更新分支（helpShowUpdateInfo/#updateBtn→checkForUpdates）、应用模式 chip 三态+去设置、窄屏收入菜单');
   }
 } finally {
   // 清理：恢复环境（避免影响同进程其它测试）

@@ -7,7 +7,8 @@
 // 覆盖：
 //   · help-menu.js：5 项顺序/文案/URL、分隔线位置、回调分派、macOS/Windows 顶级模板、
 //     shortcutAction（redo/copy/closeWindow/reload/F12/zoom/fullscreen）、shouldQuitOnAllClosed（darwin/无托盘/有托盘）；
-//   · main.js：autoHideMenuBar + setMenuBarVisibility、before-input-event 经 shortcutAction、
+//   · main.js：autoHideMenuBar 按平台条件（v0.14.1 重锚：macOS 不隐藏系统菜单栏、Win/Linux 默认隐藏）+
+//     setMenuBarVisibility 仅 Win/Linux（v0.14.1 重锚）、before-input-event 经 shortcutAction、
 //     buildTray 失败留痕/置降级标志、close 仅在托盘可用时拦截、window-all-closed 调 app.quit()、
 //     不得恢复「编辑」业务菜单、关于弹窗显示版本；
 //   · electron-builder.yml：files 白名单含 help-menu.js（main.js 顶部静态 import，漏打包 = 主进程起不来）。
@@ -235,23 +236,23 @@ M.mutate({
 // desktop/main.js —— 菜单/快捷键/托盘接线（⑲–㉖）
 // ─────────────────────────────────────────────────────────────────────────────
 
-// ⑲ 菜单栏不再自动隐藏（回到 autoHideMenuBar:false）
+// ⑲ v0.14.1：autoHideMenuBar 改回写死的 true（macOS 系统菜单栏里的「帮助」也被自动隐藏）
 M.mutate({
-  name: '⑲ §6.1：autoHideMenuBar 改回 false（Windows/Linux 菜单栏常驻）',
+  name: '⑲ §6.1/v0.14.1：autoHideMenuBar 改回写死的 true（macOS 系统菜单栏也被隐藏，用户找不到「帮助」）',
   file: 'desktop/main.js',
-  from: '    autoHideMenuBar: true,',
-  to: '    autoHideMenuBar: false, // 变异',
-  expect: ['BrowserWindow 必须 autoHideMenuBar: true'],
+  from: "    autoHideMenuBar: process.platform !== 'darwin',",
+  to: '    autoHideMenuBar: true, // 变异：macOS 也隐藏系统菜单栏',
+  expect: ["BrowserWindow 必须 autoHideMenuBar: process.platform !== 'darwin'"],
   run: MENU,
 });
 
-// ⑳ 不再隐藏菜单栏（Alt 唤出前提被破坏）
+// ⑳ v0.14.1：去掉 setMenuBarVisibility(false) 的 darwin 守卫（macOS 也无条件隐藏菜单栏）
 M.mutate({
-  name: '⑳ §6.1：去掉 win.setMenuBarVisibility(false)（改成 true 常显）',
+  name: '⑳ §6.1/v0.14.1：去掉 win.setMenuBarVisibility(false) 的 darwin 守卫（macOS 也无条件隐藏系统菜单栏）',
   file: 'desktop/main.js',
-  from: '  win.setMenuBarVisibility(false);',
-  to: '  win.setMenuBarVisibility(true); // 变异',
-  expect: ['createWindow 必须调用 win.setMenuBarVisibility(false)'],
+  from: "  if (process.platform !== 'darwin') win.setMenuBarVisibility(false);",
+  to: '  win.setMenuBarVisibility(false); // 变异：无条件隐藏（macOS 系统菜单栏也被隐藏）',
+  expect: ['只有 Windows/Linux 才能调用 win.setMenuBarVisibility(false)'],
   run: MENU,
 });
 
