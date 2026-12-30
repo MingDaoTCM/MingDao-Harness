@@ -3657,6 +3657,10 @@ $('#crumb').onclick=()=>{ renameCurrentSession(); };
 // v2 M2 §4.5 更新入口：Web 端**没有** /api/update 端点（不造"点了没反应"的按钮）——
 // 这里给出当前版本的升级方式；桌面版由外壳在启动时自动检查更新。
 $('#updateBtn').onclick=()=>{
+  // v0.14.1：桌面壳内直接触发主进程真实检查更新（此前这里给的 Web/CLI 提示对桌面用户不成立）；
+  // 浏览器/Web 端没有 /api/update，仍给升级路径说明。
+  const d = window.__MDH_DESKTOP__;
+  if (d && d.isDesktop === true && typeof d.checkForUpdates === 'function') { Promise.resolve(d.checkForUpdates()).catch(()=>{}); return; }
   uiAlert('检查更新：CLI / Web 端执行 npm i -g mingdao-harness@latest 后重启服务；桌面版在下次启动时自动检查更新。本页不联网检查版本（Web 服务端未提供 /api/update，不造点了没反应的入口）。');
 };
 // 思考模式 / 推理等级（v0.2.8）：与模型选择并列在输入区，按当前模型独立。
@@ -5940,6 +5944,13 @@ function toggleHelpMenu(){
   } else closeHelpMenu();
 }
 async function helpShowUpdateInfo(){
+  // v0.14.1：桌面壳内走主进程真实检查更新（与原生「帮助 › 检查更新」同一流程，结果由原生对话框呈现）；
+  // 浏览器/Web 端没有 /api/update，仍是升级路径提示（不造点了没反应的按钮）。
+  const d = window.__MDH_DESKTOP__;
+  if (d && d.isDesktop === true && typeof d.checkForUpdates === 'function') {
+    try { await d.checkForUpdates(); } catch (e) { uiAlert('检查更新失败：' + String((e && /** @type {any} */ (e).message) || e || '未知原因')); }
+    return;
+  }
   const v = await loadHelpVersion();
   uiAlert('检查更新：' + (v ? '当前版本 v' + v + '。' : '') + 'Web / CLI 端请执行 npm i -g mingdao-harness@latest 后重启服务，或使用安装脚本 / 到官网 https://harness.mingdao.ai 下载最新版；桌面版由外壳在「帮助 › 检查更新」中处理（Web 端不联网检查版本）。');
 }
@@ -5949,10 +5960,12 @@ async function helpShowAbout(){
 }
 
 (function initEnhanceChrome(){
-  // 桌面壳（原生「帮助」菜单已含同样 5 项）隐藏 Web 帮助按钮，避免重复；浏览器/视觉门禁无 __MDH_DESKTOP__ 时保留。
+  // v0.14.1（用户反馈「界面找不到帮助」）：桌面壳**也显示**顶栏 ? 帮助入口——5 项与原生「帮助」菜单
+  // 完全一致（官网 / 检查更新 / 文档（Gitee）/ 问题反馈 / 关于），两处并存；桌面壳内「检查更新」走
+  // 主进程真实检查（见 helpShowUpdateInfo），外链经 setWindowOpenHandler → 系统浏览器打开。
   const hb = $('#helpBtn');
   if (hb) {
-    try { if (window.__MDH_DESKTOP__ && window.__MDH_DESKTOP__.isDesktop === true) hb.hidden = true; } catch {}
+    hb.hidden = false;
     hb.onclick = () => toggleHelpMenu();
   }
   const helpMenu = $('#helpMenu');

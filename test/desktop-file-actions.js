@@ -357,7 +357,8 @@ try {
         token = '';
       } else token = '';
     }
-    assert.deepEqual(keys.sort(), ['fileActions', 'isDesktop', 'pickDirectory'], '暴露面必须只有三个白名单键（不得新增未知能力）');
+    // v0.14.1：新增 checkForUpdates（桌面壳帮助/更新入口触发主进程检查更新；无参数、无返回值）→ 白名单 3 → 4 键。
+    assert.deepEqual(keys.sort(), ['checkForUpdates', 'fileActions', 'isDesktop', 'pickDirectory'], '暴露面必须只有四个白名单键（不得新增未知能力）');
     assert.ok(!keys.includes('ipcRenderer'), 'ipcRenderer 本体绝不能被暴露到 window');
 
     // ipcRenderer 在 preload 里只允许两种出现（注释里的说明文字不算）：require 解构、以及 .invoke(...) 调用
@@ -370,7 +371,7 @@ try {
       else assert.match(after, /^ipcRenderer\.invoke\(/, 'ipcRenderer 只允许以 .invoke(...) 形式出现，不得作为值/键暴露');
     }
     assert.equal(destructured, 1, 'ipcRenderer 只允许在 require 解构里出现一次');
-    ok('⑯ preload：暴露键仅 {pickDirectory,isDesktop,fileActions}；ipcRenderer 只解构 + .invoke（无本体暴露）');
+    ok('⑯ preload：暴露键仅 {pickDirectory,isDesktop,fileActions,checkForUpdates}；ipcRenderer 只解构 + .invoke（无本体暴露）');
   }
 
   // ---------- ⑰ 纯函数层：零 electron / 零网络 / 只用 Node 内置 ----------

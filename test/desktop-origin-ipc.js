@@ -587,7 +587,8 @@ try {
     assert.equal(exposed.length, 1, 'preload 只应暴露一个全局对象');
     const [name, api] = exposed[0];
     assert.equal(name, '__MDH_DESKTOP__');
-    assert.deepEqual(Object.keys(api).sort(), ['fileActions', 'isDesktop', 'pickDirectory'], '暴露面必须只有三个白名单键');
+    // v0.14.1：新增 checkForUpdates（帮助菜单「检查更新」/ 顶栏 ⤓ 在桌面壳内触发主进程真实检查；无入参、无敏感返回）。
+    assert.deepEqual(Object.keys(api).sort(), ['checkForUpdates', 'fileActions', 'isDesktop', 'pickDirectory'], '暴露面必须只有四个白名单键');
     assert.equal(api.ipcRenderer, undefined, 'ipcRenderer 本体绝不能被暴露到 window');
     assert.equal(api.isDesktop, true, 'isDesktop 必须是 true');
     assert.deepEqual(Object.keys(api.fileActions).sort(), ['open', 'reveal', 'saveAs'], 'fileActions 只暴露三个窄方法');
@@ -597,10 +598,14 @@ try {
     assert.deepEqual(invokes.at(-1), ['mdh:save-file-as', { path: '/tmp/a.txt', root: '/tmp/root', defaultName: 'a.txt' }], 'saveAs 通道/载荷形状不变');
     await api.fileActions.open('/tmp/a.txt', '/tmp/root');
     assert.deepEqual(invokes.at(-1), ['mdh:open-file', { path: '/tmp/a.txt', root: '/tmp/root' }], 'open 通道/载荷形状不变');
+    // v0.14.1：checkForUpdates 只触发 mdh:check-updates（无参；结果由主进程原生对话框呈现，不经渲染层）。
+    assert.equal(typeof api.checkForUpdates, 'function', 'preload 必须暴露 checkForUpdates 函数');
+    await api.checkForUpdates();
+    assert.deepEqual(invokes.at(-1), ['mdh:check-updates', undefined], 'checkForUpdates 必须走 mdh:check-updates 通道且不携带参数');
     // 静态面：__MDH_DESKTOP__ 对象字面量里不得出现 ipcRenderer 作为键/值（只允许箭头函数里 .invoke）。
     assert.ok(!/^\s*ipcRenderer\s*[:,]/m.test(preloadCode), 'preload 不得把 ipcRenderer 作为暴露键/值');
     assert.ok(!/ipcRenderer\s*:\s*ipcRenderer/.test(preloadCode), 'preload 不得把 ipcRenderer 原样暴露');
-    ok('㉓ 行为级 preload：暴露键仅 {pickDirectory,isDesktop,fileActions}；无 ipcRenderer 本体；三通道载荷形状不变');
+    ok('㉓ 行为级 preload：暴露键仅 {pickDirectory,isDesktop,fileActions,checkForUpdates}；无 ipcRenderer 本体；三通道载荷形状不变；checkForUpdates 无参走 mdh:check-updates');
   }
 
   // ---------- ㉔ 纯函数层：零 electron / 零网络 / 只依赖 Node 内置 fs/path（可被普通 Node 直接 import） ----------

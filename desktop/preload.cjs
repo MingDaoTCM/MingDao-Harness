@@ -20,6 +20,11 @@ contextBridge.exposeInMainWorld('__MDH_DESKTOP__', {
   /** 供前端判断"我在桌面壳里"（浏览器里为 undefined，会自动回退到内置浏览弹窗） */
   isDesktop: true,
   /**
+   * v0.14.1：桌面壳内「帮助 › 检查更新」（Web 顶栏 ? 菜单与顶栏 ⤓ 共用）触发主进程的更新检查。
+   * 无参数、不返回更新内容（结果由主进程原生对话框呈现）；主进程校验发送方为受信主框架。
+   */
+  checkForUpdates: () => ipcRenderer.invoke('mdh:check-updates'),
+  /**
    * UI v2 §13.3 交付物文件操作（三个**窄**能力，全部返回 { ok, ... } 结果对象）：
    *   · reveal：在文件管理器里定位文件（不执行内容）；
    *   · saveAs：另存为（主进程只做复制，目标由系统保存对话框选择）；

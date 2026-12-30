@@ -14,7 +14,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 // 更新包**来源签名**校验（审计 K-8）：纯函数 + 内置公钥常量，判据/文案/取舍见该模块文件头。
 // electron-updater 自带的 sha512 只防传输损坏，不防"换了发布源 / 被投毒的 feed"——这一步补的是来源。
-import { autoInstallOnAppQuitForState, collectUpdateSignature, evaluateUpdate, keyIdOf, nextUpdateInstallState, resolveUpdateSignaturePolicy, verifyArtifactSignatureWithKeyring, UPDATE_PUBLIC_KEYS } from './update-verify.js';
+import { autoInstallOnAppQuitForConfirm, autoInstallOnAppQuitForState, collectUpdateSignature, evaluateUpdate, keyIdOf, nextUpdateInstallState, resolveUpdateSignaturePolicy, verifyArtifactSignatureWithKeyring, UPDATE_PUBLIC_KEYS } from './update-verify.js';
 // v0.8.3：deb 安装形态（无 $APPIMAGE）的独立更新通道——feed 解析 / 版本比较 / sha512 / 安装计划
 // 都在这个纯函数模块里（可单测）；本文件只负责 https 下载、对话框与 spawn 安装。
 import { DEB_FEED_FILE, explainInstallExit, installPlan, isDebianFamily, isImmutableDpkg, isNewer, parseDebFeed, parseOsRelease, parseSigFile, sigUrlCandidates, verifySha512Base64 } from './deb-update.js';
@@ -297,7 +297,10 @@ async function createWindow() {
     minWidth: 900,
     minHeight: 600,
     // v0.14.0（审计 §6.1）：只保留「帮助」顶级菜单，菜单栏默认隐藏（Alt 可唤出，见 setMenuBarVisibility）。
-    autoHideMenuBar: true,
+    // v0.14.1：仅 Windows/Linux 隐藏——macOS 的菜单是系统全局菜单栏（appMenu + 帮助），
+    // autoHideMenuBar / setMenuBarVisibility 是 win32/linux 专属 API，这里显式按平台书写，
+    // 避免未来 Electron 语义变化连系统菜单栏里的「帮助」一起藏掉（用户反馈界面找不到帮助）。
+    autoHideMenuBar: process.platform !== 'darwin',
     backgroundColor: '#0b0e14',
     title: 'MingDao Harness',
     icon: loadIcon('icon.png') || undefined,
@@ -314,8 +317,9 @@ async function createWindow() {
     },
   });
   mainWindow = win;
-  // 菜单栏默认不可见（Windows/Linux 按 Alt 唤出「帮助」）；macOS 无窗口内菜单栏，调用无副作用。
-  win.setMenuBarVisibility(false);
+  // 菜单栏默认不可见（Windows/Linux 按 Alt 唤出「帮助」）；macOS 无窗口内菜单栏，系统全局菜单栏
+  // （appMenu + 帮助）始终可见——不对 macOS 调用 setMenuBarVisibility（该 API 仅 win32/linux）。
+  if (process.platform !== 'darwin') win.setMenuBarVisibility(false);
   // v0.9.2：下载期间窗口标题要显示"正在下载更新 NN%"（Linux 任务栏进度条多半不显示）。
   // 页面自身的 title 更新会把标题抢回去，所以下载期间拦掉 page-title-updated。
   win.on('page-title-updated', (e) => {
@@ -486,6 +490,19 @@ async function createWindow() {
       appLog('目录选择器失败：' + (e && /** @type {any} */ (e).message ? /** @type {any} */ (e).message : String(e)));
       return null;
     }
+  });
+
+  // v0.14.1：桌面壳的 Web「帮助」菜单（顶栏 ? → #helpMenu，桌面端也显示）里的「检查更新」。
+  // 能力面保持最小：无参数、无返回值敏感数据，只触发 main.js 既有的 checkUpdatesFromMenu()
+  // （结果由原生对话框呈现）；发送方校验与目录选择器同口径（主窗口主框架 + 精确受信 origin）。
+  ipcMain.removeHandler('mdh:check-updates');
+  ipcMain.handle('mdh:check-updates', async (evt) => {
+    if (!isTrustedIpcSender(evt, { allowedOrigin, mainWindow: win })) {
+      appLog('[ipc] 拒绝非受信 IPC 来源 channel=mdh:check-updates');
+      return { ok: false, error: '拒绝：非受信来源' };
+    }
+    void checkUpdatesFromMenu();
+    return { ok: true };
   });
 
   // ── UI v2 §13.3：交付物文件操作（打开所在文件夹 / 另存为 / 默认应用打开）─────────────
@@ -1868,8 +1885,12 @@ function setupAutoUpdate() {
             //   hide 而非 close（quitting 未置位时）。这里在放行分支显式置位两处，再 quitAndInstall，
             //   保证"重启安装"一定先真正退出应用。
             // v0.13.2（M-05(a)）：只有走到这里（验签通过 + 用户点了安装）才允许退出时安装。
+            // v0.14.1（macOS「立即重启安装」不重启不安装修复）：macOS 必须保持 false ——
+            // MacUpdater.quitAndInstall() 只有在 !autoInstallOnAppQuit 时才调 nativeUpdater.checkForUpdates()
+            // 让 Squirrel 从本地代理拉取这份**已验签**的更新包并安装；置 true 会让它注册完监听后空转
+            // （不退出、不安装，26s 后又一轮下载循环）。平台判定单源在 autoInstallOnAppQuitForConfirm。
             installGateState = nextUpdateInstallState(installGateState, 'confirm');
-            autoUpdater.autoInstallOnAppQuit = autoInstallOnAppQuitForState(installGateState);
+            autoUpdater.autoInstallOnAppQuit = autoInstallOnAppQuitForConfirm(installGateState, process.platform);
             quitting = true;
             updLog('stage=install 用户确认安装更新，退出并安装（' + v + '）');
             autoUpdater.quitAndInstall();

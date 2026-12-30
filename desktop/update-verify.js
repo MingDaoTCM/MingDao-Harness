@@ -520,6 +520,34 @@ export function autoInstallOnAppQuitForState(state) {
 }
 
 /**
+ * v0.14.1（macOS「立即重启安装」不重启不安装修复）：**用户确认安装时** `autoInstallOnAppQuit`
+ * 的最终取值（平台感知，纯函数，main.js 只做赋值）。
+ *
+ * 背景（electron-updater 6.8.x `MacUpdater` 的真实语义，见 `out/MacUpdater.js`）：
+ * - `doDownloadUpdate()` 下载完成时：`if (this.autoInstallOnAppQuit) nativeUpdater.checkForUpdates()`
+ *   —— 让 Squirrel.Mac 从本地代理拉包；为 false 时**不拉**（`squirrelDownloadedUpdate` 停在 false）。
+ * - `quitAndInstall()`：若还没拉包，先注册 native `update-downloaded` 监听，然后
+ *   `if (!this.autoInstallOnAppQuit) nativeUpdater.checkForUpdates()` —— **只有 false 时才触发拉取**，
+ *   拉完 `handleUpdateDownloaded()` → `nativeUpdater.quitAndInstall()`（真正退出并安装）。
+ *
+ * v0.13.2 M-05(a) 在 `update-downloaded` 入口置 false（安全初衷：验签 await 期间退出不得安装未验签包），
+ * 于是下载完成时 Squirrel 没拉包；用户确认时又按 `confirmed` 把值改回 true，`quitAndInstall()` 里
+ * 两个分支都不成立 → 什么都不发生（不退出、不安装；约 26s 后再次检查更新，死循环）。
+ *
+ * 修法：macOS 在确认时**保持 false**，让 `quitAndInstall()` 走 `!autoInstallOnAppQuit → checkForUpdates()`
+ * 分支去拉**已经验签通过**的包；Windows/Linux（BaseUpdater）`quitAndInstall()` 直接 `install()` 不依赖该值，
+ * 仍沿用状态机（confirmed → true）。非 macOS 只认状态机；未知状态/缺平台一律 fail-closed。
+ *
+ * @param {string} state
+ * @param {string} [platform] `process.platform`
+ * @returns {boolean}
+ */
+export function autoInstallOnAppQuitForConfirm(state, platform = 'win32') {
+  if (platform === 'darwin') return false;
+  return autoInstallOnAppQuitForState(state);
+}
+
+/**
  * 状态转移（纯函数，未定义的事件不改变状态——绝不"默认放行"）。
  * 关键不变量：从任何非 confirmed 状态，只有 `verified --confirm--> confirmed` 这一条路能到 true；
  * `entered --confirm-->` 仍是 entered（验签没回来之前不能确认）；`rejected/cancelled/confirmed` 是终态。

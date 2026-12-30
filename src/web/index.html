@@ -1386,8 +1386,9 @@ a.hdr-more-item:visited{color:var(--fg-1)}
     <button id="cfgBtn" class="hdr-icon" title="设置" aria-label="设置">⚙</button>
     <button id="themeBtn" class="hdr-icon" title="切换明暗主题（跟随系统时由系统偏好决定）" aria-label="切换明暗主题">🌙</button>
     <button id="updateBtn" class="hdr-icon" title="检查更新（当前版本与升级方式）" aria-label="检查更新">⤓</button>
-    <!-- v0.14.0 §6.3：Web 端帮助入口（浏览器/无原生菜单时承接 官网/检查更新/文档/反馈/关于；桌面壳里由原生「帮助」菜单承接，
-         前端检测到 __MDH_DESKTOP__.isDesktop 时隐藏本按钮避免重复）。窄屏 <560 收进 #hdrMoreMenu 的「? 帮助」。 -->
+    <!-- v0.14.0 §6.3 / v0.14.1：帮助入口（官网/检查更新/文档/反馈/关于 5 项）。浏览器与**桌面壳都显示**：
+         桌面壳内它与系统菜单栏的原生「帮助」菜单并存（同一批 5 项；桌面壳内「检查更新」走主进程真实检查，
+         外链经系统浏览器打开）——v0.14.0 曾在桌面壳隐藏，用户反馈界面找不到帮助。窄屏 <560 收进 #hdrMoreMenu 的「? 帮助」。 -->
     <button id="helpBtn" class="hdr-icon" type="button" title="帮助（官网 / 检查更新 / 文档 / 问题反馈 / 关于）" aria-label="帮助" aria-haspopup="menu" aria-expanded="false" aria-controls="helpMenu">?</button>
     <!-- v0.13.0 U2：<560px 顶栏收敛为 ☰ / 标题 / ⋯；这个「更多」入口只在窄屏显示，
          菜单里承接 运行 / ⌘K / 设置 / 主题 / 更新（原有 id 全部保留、点击行为复用）。 -->
@@ -1409,8 +1410,8 @@ a.hdr-more-item:visited{color:var(--fg-1)}
   <button type="button" role="menuitem" class="hdr-more-item" data-more-act="update">⤓ 检查更新</button>
   <button type="button" role="menuitem" class="hdr-more-item" data-more-act="help">? 帮助</button>
 </div>
-<!-- v0.14.0 §6.3：Web 端「帮助」菜单（5 项 + 版本）。复用统一 overlay 管理器（非模态 popover；
-     官网/文档/反馈为外链 <a>，检查更新/关于为按钮）。桌面壳隐藏 #helpBtn（原生帮助菜单已有同样 5 项）。 -->
+<!-- v0.14.0 §6.3 / v0.14.1：「帮助」菜单（5 项 + 版本）。复用统一 overlay 管理器（非模态 popover；
+     官网/文档/反馈为外链 <a>，检查更新/关于为按钮）。浏览器与桌面壳都可用（桌面壳 5 项与原生帮助菜单一致）。 -->
 <div id="helpMenu" role="menu" aria-label="帮助" hidden>
   <a class="hdr-more-item" role="menuitem" href="https://harness.mingdao.ai" target="_blank" rel="noopener noreferrer" data-help-act="official">官网<span class="hmi-k">harness.mingdao.ai</span></a>
   <button type="button" role="menuitem" class="hdr-more-item" data-help-act="update">检查更新<span class="hmi-k">Web / 桌面</span></button>
