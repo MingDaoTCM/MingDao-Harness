@@ -31,7 +31,7 @@ node test/mutate/run.mjs batch12    # 只跑某一批
 
 ## 变异总数
 
-变异总数：1652（由 `scripts/doc-lint.mjs` 守卫：文档里的数字必须等于各 `batch*.mjs` 里真实的 `name:` 条数，漂移即 CI 红）。
+变异总数：1664（由 `scripts/doc-lint.mjs` 守卫：文档里的数字必须等于各 `batch*.mjs` 里真实的 `name:` 条数，漂移即 CI 红）。
 
 > v2 M2（UI v2 主界面重排：工具行 / 消息节奏 / 流式增量 / 内联确认卡）：在既有
 > `batch45-visual` 上追加 §165 的 9 条——⑩ 工具行成功默认展开（折叠策略失效）/
@@ -108,7 +108,8 @@ adapter 识别、系统安装器优先、manual(immutable)、kind 标记、安�
 > `batch136-perf-markdown`（18 条）——M-07 行内 code span / M-05 会话/事件读取尾读。
 > `batch137-web-files-settings`（28 条）——Web 应用模式图片 Files 上传/引用/清理 + 设置面板 appApi 子字段（M-11）。
 > `batch138-mac-restart`（13 条）——v0.14.1 macOS「立即重启安装」修复：`autoInstallOnAppQuitForConfirm` 平台矩阵（darwin 恒 false / win·linux 状态机）+ main.js 确认分支 + 导入/参数绊线。
-> `batch139-help-menu`（17 条）——v0.14.1 帮助入口桌面可见（不再隐藏 `#helpBtn`）+ 桌面壳检查更新 IPC（`mdh:check-updates` 受信校验/触发/preload 通道）+ `autoHideMenuBar`/`setMenuBarVisibility` 平台条件 + 帮助 5 项一致性。
+> `batch139-help-menu`（17 条）——v0.14.1 帮助入口桌面可见（不再隐藏 `#helpBtn`）+ 桌面壳检查更新 IPC（`mdh:check-updates` 受信校验/触发/preload 通道）+ `autoHideMenuBar`/`setMenuBarVisibility` 平台条件 + 帮助 5 项一致性。> `batch139-help-menu`（17 条）
+> `batch140-agent-split`（12 条）——v0.15.0 M-08 拆分 createAgent/runTurnInner 到 agent-tasks/agent-loop 子模块（预算推导/看门狗/工具管线/事件双写/工具可见性/spawnTask/packLlm）的不变量。
 
 > v0.11.2（UI v2 §13.1，编辑用户消息后重发 —— 服务端原子截断 + 可撤销恢复）：新增
 > `batch102-session-edit`（9 条）——① `file` 不校验路径字符（`../x.jsonl` 被 `path.basename`
@@ -313,7 +314,7 @@ node test/mutate/run.mjs --changed HEAD~1 --select-only   # 只看会跑哪些�
 | --- | --- | --- |
 | **提交前**（2 秒，只查结构） | `npm run preflight` | **0.03 秒** |
 | **日常迭代**（只跑受影响的批次） | `npm run mutate:changed` | 1–6 分钟（6–17/70 批） |
-| **发版前**（全量，必须） | `node test/mutate/run.mjs`（127 批 1652 条） | ~25 分钟 |
+| **发版前**（全量，必须） | `node test/mutate/run.mjs`（128 批 1664 条） | ~25 分钟 |
 | **发版前（推荐，并行）** | `npm run mutate:shard`（默认 4 片） | **约 8 分钟**（实测 73 批全中） |
 
 `shard.mjs` 的做法：按批次体积做 LPT 分桶 → 每片一个 **独立 `git worktree`**（HEAD）+ 独立
