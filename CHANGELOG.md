@@ -11,6 +11,19 @@
 > tarball 与 tag 树的 sha256，已写入 RELEASE-CHECKLIST），并在下一个版本重新发布修正后的包。
 > 桌面版 / GitHub Release / feed / 镜像的 0.9.0 **没有**此问题。**已在 v0.9.1 修正 npm 包。**
 
+## v0.15.0（2026-12-30）— v0.14.2 审计修复（R-01..R-09 / RR-2..RR-6）+ 输入框 UI 去重 + M-08 结构拆分（agent.js）+ Playwright e2e + live 契约扩展 + 修复「关于」版本
+
+> **minor**。详见 `RELEASE-NOTES-0.15.0.md`。
+>
+> - **修复「关于」版本获取失败（用户点名）**：桌面壳打包态 `/api/version` 相对解析到 `Resources/package.json`（不存在）→ 恒空。`desktop/main.js` 注入 `MINGDAO_VERSION`，`misc.js` 优先读 env 回退 package.json。
+> - **审计 P0/P2**：SECURITY.md 支持版本刷 0.14.x、docs/CONFIG(.en).md 补 appApi 四字段、coverage-baseline 元数据刷新（110→112 / 76.1%）、npm OIDC/tag 签名启用步骤写入 RELEASE-POLICY §9。
+> - **回归修复**：RR-2 bwrap cwd∈~/.mingdao 单文件/子目录遮蔽；RR-3 跨模式投影真实 compact 回归；RR-5 prompt-enhance 记账失败留痕；RR-6 CSP img-src 口径明确。
+> - **输入框 UI 去重/反馈**：删 #enhanceMeta、统一停止符号 ■、附件 pending、空输入禁发、插话 toast、appModePop role=region（batch141）。
+> - **M-08（agent.js 一半）**：createAgent 2220→1586、runTurnInner 1707→1347；抽出 `agent-tasks.js`/`agent-loop.js`（batch140；15 个既有批重锚）。
+> - **Playwright e2e**：@playwright/test 4 条旅程 + CI 腿；**live 契约**：read_url/title/refusal（限 10 次真实请求）。
+> - 门禁：run-all **126/126**、变异 **1652 → 1670 条 / 129 批**、视觉 108/108；CI/发布实测见 `RELEASE-NOTES-0.15.0.md`。
+> - **未做**：app.js/viewmodel.js 前端拆分、tsconfig exclude 清空、L-05 注释考古/RELEASE-NOTES 迁移；真机（macOS Squirrel/bwrap/快捷键/菜单）与真实 live 待验证。
+
 ## v0.14.2（2026-12-30）— v0.14.1 内容首发（tag v0.14.1 未发布）+ batch135 锚点版本无关化 + tar 8.2.3
 
 > **patch（紧急修复）**。v0.14.2 = v0.14.1 的全部修复内容（macOS 桌面版「立即重启安装」空转 + 帮助 5 项界面找不到 + app-cost-breakdown 高峰时段 flaky）**+** `bb5e1a4`（`test/mutate/batch135` ⑰⑱ 锚点版本无关化，test-only）**+** `a84e530`（`tar` override 8.2.1 → 8.2.3，修 GHSA-h4px-73qx-fmc4，low，dev/build 链）。
