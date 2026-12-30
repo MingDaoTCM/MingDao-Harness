@@ -50,9 +50,14 @@ const ALLOWED_LONG_FUNCTIONS = {
   //   runTurnInner  1734 → 1707
   //   runWebServer  1008 →  986
   //   handleChat     695 →  673
+  // v0.15.0（M-08 结构拆分，本仓库实现）：把 createAgent / runTurnInner 的闭包单元抽成
+  // src/agent-tasks.js（spawnTask/packLlm）与 src/agent-loop.js（看门狗/工具管线/发送前预告/
+  // 预算推导/内核 ctx/回合包装层/事件双写/工具可见性），行为逐字不变。按实测同步（只降不升）：
+  //   createAgent   2220 → 1586
+  //   runTurnInner  1707 → 1347
   // 之后仍只许降不许升：若再长回去，S3 会当场红。
-  'src/agent.js::createAgent': 2220,
-  'src/agent.js::runTurnInner': 1707,
+  'src/agent.js::createAgent': 1586,
+  'src/agent.js::runTurnInner': 1347,
   // v0.8.1：应用模式分支切到 `web/app-mode-run.js` 后两个函数各降 1 行；v0.11.1 再按实测收紧。
   'src/web/server.js::runWebServer': 986,
   'src/web/server.js::handleChat': 673,

@@ -116,6 +116,8 @@ function lastRunEvents(/** @type {string} */ home) {
 // ===========================================================================
 {
   const agentSrc = fs.readFileSync(path.join(srcDir, 'agent.js'), 'utf8');
+  // v0.15.0 M-08（agent.js 结构拆分）：runTool / finishTool 已抽到 agent-loop.js，结构守卫改扫该模块。
+  const loopSrc = fs.readFileSync(path.join(srcDir, 'agent-loop.js'), 'utf8');
 
   // v0.7.1：allSettled 抽成模块级 runToolBatch helper 后，正文只剩 1 处 Promise.allSettled，
   // 但两处并行批都必须调用 helper——所以同时钉「helper 内用 allSettled」与「两处调用 helper」。
@@ -140,12 +142,12 @@ function lastRunEvents(/** @type {string} */ home) {
   const batchSrc = agentSrc.slice(batchStart, batchEnd > batchStart ? batchEnd : batchStart + 2000);
   assert.ok(/try\s*\{/.test(batchSrc) && /catch\s*\(/.test(batchSrc), 'runToolBatch 必须逐项 try/catch（否则收尾抛错会让整批拒绝、兄弟结果全丢）');
   assert.ok(batchSrc.includes('onFinishError'), 'runToolBatch 的 catch 必须回调 onFinishError 回填失败 tool 消息（否则 tool_calls 无响应 → 下一轮 400）');
-  const finishSrc = agentSrc.slice(agentSrc.indexOf('async function finishTool('), agentSrc.indexOf('function emitDeniedToolEvents('));
+  const finishSrc = loopSrc.slice(loopSrc.indexOf('async function finishTool('), loopSrc.indexOf('function emitDeniedToolEvents('));
   assert.ok(/try\s*\{[\s\S]{0,300}io\.renderTool\(/.test(finishSrc), 'io.renderTool 必须单独包 try（渲染抛错不得中断收尾）');
   ok('结构守卫：runToolBatch 逐项 try/catch + onFinishError 回填 + io.renderTool 单独 try');
 
   // 用带括号的形式避免前缀匹配到 `runToolBatch`（否则 try 会去 helper 里找，守卫失效）。
-  const runToolSrc = agentSrc.slice(agentSrc.indexOf('async function runTool('), agentSrc.indexOf('async function finishTool('));
+  const runToolSrc = loopSrc.slice(loopSrc.indexOf('async function runTool('), loopSrc.indexOf('async function finishTool('));
   const tryAt = runToolSrc.indexOf('try {');
   assert.ok(tryAt !== -1 && tryAt < runToolSrc.indexOf('io.renderToolStart'), 'io.renderToolStart 必须在 try 内（渲染抛错才不拒绝整批）');
   ok('结构守卫：io.renderToolStart 在 try 内');
@@ -157,7 +159,7 @@ function lastRunEvents(/** @type {string} */ home) {
   assert.ok(runToolSrc.indexOf('JSON.stringify(prep.args') > tryAt, '去重键（JSON.stringify(prep.args)）必须在 try 内');
   ok('结构守卫：去重键在 try 内');
 
-  const toolOkBlock = agentSrc.slice(agentSrc.indexOf('let toolOk = true'), agentSrc.indexOf('if (toolOk && repeatedBefore === 0)'));
+  const toolOkBlock = loopSrc.slice(loopSrc.indexOf('let toolOk = true'), loopSrc.indexOf('if (toolOk && repeatedBefore === 0)'));
   assert.ok(toolOkBlock.includes('JSON.parse(result)'), 'toolOk 必须用顶层 ok 解析（JSON.parse），不得退回字符串包含');
   ok('结构守卫：toolOk 用顶层 ok 解析');
 }

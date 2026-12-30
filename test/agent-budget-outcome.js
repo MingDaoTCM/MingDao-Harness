@@ -1018,8 +1018,11 @@ function m13Agent(
 // —— M-13⑪：结构守卫——所有 runTurnInner turn 出口都走 settled；runTurn / server 不再按标志猜 status ——
 {
   const agentSrc = fs.readFileSync(path.join(srcDir, 'agent.js'), 'utf8');
+  // v0.15.0 M-08（agent.js 结构拆分）：runTurn 包装层已抽到 agent-loop.js 的 makeRunTurn，
+  // runTurnInner 仍在 agent.js（其 17 个 settled 出口不变）；turn.end status 守卫改扫两个模块。
+  const loopSrc = fs.readFileSync(path.join(srcDir, 'agent-loop.js'), 'utf8');
   const innerStart = agentSrc.indexOf('async function runTurnInner(');
-  const innerEnd = agentSrc.indexOf('async function runTurn(', innerStart);
+  const innerEnd = agentSrc.indexOf('const runTurn = makeRunTurn(', innerStart);
   const innerSrc = agentSrc.slice(innerStart, innerEnd);
   assert.ok(innerStart > 0 && innerEnd > innerStart, '应能定位 runTurnInner 源码区间');
   const settledCount = (innerSrc.match(/return settled\(/g) || []).length;
@@ -1027,8 +1030,8 @@ function m13Agent(
   assert.ok(innerSrc.includes("markOutcome('blocked')"), '费用护栏拦截出口必须显式 markOutcome(blocked)');
   assert.equal((innerSrc.match(/return \{/g) || []).length, (innerSrc.match(/return \{ tc,|return \{ text,|return \{ text: fixed|return \{ text: blocked/g) || []).length,
     'runTurnInner 内不得残留未经 settled(...) 的 turn 级 return { ... }（仅允许嵌套 helper 的 {tc}/{text} 返回）');
-  assert.ok(!/status: r\?\.stalled \? 'stalled'/.test(agentSrc), 'runTurn 不得再按 r.stalled/r.capHit 标志猜 turn.end status');
-  assert.ok(agentSrc.includes("status: String(r?.status || 'done')"), 'turn.end 的 status 必须直接取 r.status');
+  assert.ok(!/status: r\?\.stalled \? 'stalled'/.test(agentSrc + loopSrc), 'runTurn 不得再按 r.stalled/r.capHit 标志猜 turn.end status');
+  assert.ok((agentSrc + loopSrc).includes("status: String(r?.status || 'done')"), 'turn.end 的 status 必须直接取 r.status');
   ok('M-13⑪ 结构守卫：runTurnInner 全部 17 个出口经 settled(outcome)；runTurn 的 turn.end 直接取 r.status');
 
   const serverSrc = fs.readFileSync(path.join(srcDir, 'web', 'server.js'), 'utf8');

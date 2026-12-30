@@ -13197,7 +13197,12 @@ console.log(`\n全部通过：${passed} 组断言 ✓`);
 
   // ⑩ 单源结构守卫：agent.js 必须调用新模块，且不得再内联那段判据
   {
-    const agentSrc = fs.readFileSync(path.join(srcDir, 'agent.js'), 'utf8');
+    // v0.15.0 M-08（agent.js 结构拆分）：工具管线 / 可见性 / 派发的编排已抽到 agent-loop.js /
+    // agent-tasks.js，但判据**仍**必须单源在 tools-flow.js——按「agent 模块族」整体检查
+    // （agent.js + 两个子模块），防止拆分后把判据抄回任一 agent 模块。
+    const agentSrc = ['agent.js', 'agent-loop.js', 'agent-tasks.js']
+      .map((f) => fs.readFileSync(path.join(srcDir, f), 'utf8'))
+      .join('\n');
     // 先查"有没有抄回去"（它才是单源被破坏的现场）；再查"有没有真的调用新模块"。
     // 只查一种写法会被绕过（本仓已经吃过一次：`if (guard.blocked)` → `if (guard && guard.blocked)`）。
     // 所以按**特征表达式逐族**检查：集合判据 / 字面量副本 / 已用工具判据 / 白名单换算 / MCP 三元式。
@@ -13888,7 +13893,11 @@ process.exit(0);
     PREFILL_WARN_RATIO,
     PREFILL_WARN_TOKENS,
   } = await import(pathToFileURL(path.join(srcDir, 'agent.js')).href);
-  const agentSrc = fs.readFileSync(path.join(srcDir, 'agent.js'), 'utf8');
+  // v0.15.0 M-08（agent.js 结构拆分）：子代理派发 / 看门狗已抽到 agent-loop.js / agent-tasks.js，
+  // 文本绊线按「agent 模块族」整体匹配，保护面不缩。
+  const agentSrc = ['agent.js', 'agent-loop.js', 'agent-tasks.js']
+    .map((f) => fs.readFileSync(path.join(srcDir, f), 'utf8'))
+    .join('\n');
   const appSrc = fs.readFileSync(path.join(srcDir, 'web', 'app.js'), 'utf8');
   // v0.6.18（M-8 第二批）：本节还剩 3 处 server.js **加固**守卫（自适应首帧上限/看门狗阈值/
   // 预检调用是否真的交给 provider 与本回合）。它们只做归一化：行尾归一化 + 剥注释。
@@ -14501,7 +14510,11 @@ process.exit(0);
     createAgent,
   } = await import(pathToFileURL(path.join(srcDir, 'agent.js')).href);
   const { probeEndpoint, engineContextFromProps, engineContextNotice } = await import(pathToFileURL(path.join(srcDir, 'model-discovery.js')).href);
-  const agentSrc = fs.readFileSync(path.join(srcDir, 'agent.js'), 'utf8');
+  // v0.15.0 M-08（agent.js 结构拆分）：子代理进度回传 / 截止时刻继承已抽到 agent-loop.js /
+  // agent-tasks.js，文本绊线按「agent 模块族」整体匹配，保护面不缩。
+  const agentSrc = ['agent.js', 'agent-loop.js', 'agent-tasks.js']
+    .map((f) => fs.readFileSync(path.join(srcDir, f), 'utf8'))
+    .join('\n');
   const discoverySrc = fs.readFileSync(path.join(srcDir, 'model-discovery.js'), 'utf8');
   // v0.6.18（M-8 第二批）：**加固**用的归一化内容——行尾归一化 + 剥注释。
   // 本节剩下的 server.js 单行守卫都在代码/字符串字面量上匹配（不在注释上），剥注释不会丢保护面，
@@ -15578,7 +15591,11 @@ process.exit(0);
 
   // ⑫ 单源结构守卫：agent.js 必须调用 parseToolArgs()，且不得再内联 JSON.parse + 容错 + 归一化
   {
-    const agentSrc143 = fs.readFileSync(path.join(srcDir, 'agent.js'), 'utf8');
+    // v0.15.0 M-08（agent.js 结构拆分）：工具参数解析的调用点（prepTool）已抽到 agent-loop.js，
+    // 判据仍单源在 tools-flow.js——按「agent 模块族」整体检查调用点，防止拆分后把判据抄回任一 agent 模块。
+    const agentSrc143 = ['agent.js', 'agent-loop.js', 'agent-tasks.js']
+      .map((f) => fs.readFileSync(path.join(srcDir, f), 'utf8'))
+      .join('\n');
     const flowSrc143 = fs.readFileSync(path.join(srcDir, 'tools-flow.js'), 'utf8');
     // 先查"有没有抄回去"（它才是单源被破坏的现场）；再查"有没有真的调用"。
     // 按**特征表达式逐族**检查，防止"换一种写法又抄回去"：
