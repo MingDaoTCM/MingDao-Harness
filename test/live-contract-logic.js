@@ -20,17 +20,24 @@ import { fileURLToPath } from 'node:url';
 
 import {
   LIVE_CASE_IDS,
+  LIVE_CASE_TITLES,
   LIVE_DEFAULT_JSON,
   LIVE_DEFAULT_MAX_TOKENS,
   LIVE_FILE_CONTENT,
   LIVE_FILE_NAME,
   LIVE_MAX_TOKENS_CAP,
+  LIVE_READ_URL_PROMPT,
+  LIVE_REFUSAL_PROMPT,
   LIVE_REQUEST_BUDGET,
+  LIVE_TITLE_PROMPT,
   LIVE_TTS_TEXT,
   assessAsrResult,
   assessChatResult,
   assessFilesResult,
+  assessReadUrlResult,
+  assessRefusalResult,
   assessSearchResult,
+  assessTitleResult,
   assessTtsResult,
   clipPreview,
   liveCredentialsFile,
@@ -40,6 +47,7 @@ import {
   pcm16ToWav,
   redactLiveText,
   renderLiveAcceptanceMarkdown,
+  requestBudgetExhausted,
   resolveLiveBaseUrl,
   resolveLiveKey,
   runLiveContract,
@@ -85,8 +93,9 @@ const ok = (/** @type {string} */ name) => {
   assert.deepEqual(parseLiveArgs(['--only=chat,chat'], {}).only, ['chat'], '--only 去重');
   assert.match(parseLiveArgs(['--only=nope'], {}).error, /未知用例/, '未知用例必须报错');
   assert.match(parseLiveArgs(['--only='], {}).error, /至少一个用例/, '空 --only 必须报错');
-  assert.deepEqual([...LIVE_CASE_IDS], ['chat', 'search', 'files', 'tts', 'asr'], '用例清单固定为 5 项');
-  ok('① --only 合法子集/去重/未知项报错；5 个用例 id 固定');
+  assert.deepEqual([...LIVE_CASE_IDS], ['chat', 'search', 'files', 'tts', 'asr', 'read_url', 'title', 'refusal'], '用例清单固定为 8 项');
+  for (const id of ['read_url', 'title', 'refusal']) assert.ok(LIVE_CASE_TITLES[id], `新增项 ${id} 应有展示名`);
+  ok('① --only 合法子集/去重/未知项报错；8 个用例 id 固定（含 read_url/title/refusal）');
 
   const cap = parseLiveArgs(['--max-tokens=999'], {});
   assert.equal(cap.maxTokens, LIVE_MAX_TOKENS_CAP, '--max-tokens 超过 200 必须被钳到 200');
@@ -98,6 +107,13 @@ const ok = (/** @type {string} */ name) => {
   assert.match(parseLiveArgs(['--max-tokens=abc'], {}).error, /正整数/, '非数字必须报错');
   assert.match(parseLiveArgs(['--max-tokens'], {}).error, /缺少取值/, '缺值必须报错');
   ok('① max_tokens 硬上限 200（超限钳制并标记）；非法值报错');
+
+  assert.equal(LIVE_REQUEST_BUDGET, 10, '全量 8 项 = 10 请求，硬上限 10');
+  assert.equal(requestBudgetExhausted(9), false, '9 次尚未用尽预算');
+  assert.equal(requestBudgetExhausted(10), true, '达到上限即用尽');
+  assert.equal(requestBudgetExhausted(11), true, '超过上限即用尽');
+  assert.equal(requestBudgetExhausted(Number.NaN), true, '非法计数按用尽处理（不绕过守卫）');
+  ok('① 请求上限守卫：硬上限 10；requestBudgetExhausted 纯函数边界');
 
   assert.equal(parseLiveArgs(['--json=/tmp/a.json'], {}).jsonPath, '/tmp/a.json');
   assert.equal(parseLiveArgs(['--json', '/tmp/b.json'], {}).jsonPath, '/tmp/b.json');
@@ -280,10 +296,36 @@ const ok = (/** @type {string} */ name) => {
   assert.equal(assessAsrResult({ ok: false, error: 'HTTP 500' }, { audioSource: 'tts', wav }).pass, false);
   assert.equal(assessAsrResult({ ok: true }, { audioSource: 'generated-tone', wav }).pass, false, 'text 非字符串必须 FAIL');
 
+  const goodReadUrl = {
+    ok: true, outcome: 'ok', text: 'DeepSeek API 文档首页。',
+    fetches: [{ id: 'srv_read_1', url: 'https://api-docs.deepseek.com/', title: 'DeepSeek API Docs' }],
+    citations: [{ url: 'https://api-docs.deepseek.com/', title: 'DeepSeek API Docs', cited: 'API Docs' }],
+    rawBlocks: [{ type: 'server_tool_use', name: 'deepseek_read_url' }, { type: 'web_fetch_tool_result', tool_use_id: 'srv_read_1', content: { url: 'https://api-docs.deepseek.com/', content: { title: 'DeepSeek API Docs' } } }],
+  };
+  assert.equal(assessReadUrlResult(goodReadUrl).pass, true, '有 web_fetch_tool_result/fetches/citations 的读链接应 PASS');
+  assert.equal(assessReadUrlResult({ ...goodReadUrl, text: '  ' }).pass, false, '读链接 text 为空必须 FAIL');
+  assert.equal(assessReadUrlResult({ ...goodReadUrl, fetches: [], citations: [], rawBlocks: [{ type: 'text' }] }).pass, false, '没有任何检索/引用证据必须 FAIL');
+  assert.equal(assessReadUrlResult({ ...goodReadUrl, ok: false, error: 'HTTP 400' }).pass, false);
+  assert.equal(assessReadUrlResult({ ok: true, text: 'x', citations: [{ url: 'u', title: 't', cited: 'c' }] }).pass, true, '仅 citations 也算读链接证据');
+
+  const goodTitle = { ok: true, title: '核心能力介绍', text: '支持对话、联网搜索、读链接、语音等。' };
+  assert.equal(assessTitleResult(goodTitle).pass, true, '返回非空标题 + 正文应 PASS');
+  assert.equal(assessTitleResult({ ...goodTitle, title: '' }).pass, false, '标题为空必须 FAIL');
+  assert.equal(assessTitleResult({ ...goodTitle, title: '   ' }).pass, false, '标题全空白必须 FAIL');
+  assert.equal(assessTitleResult({ ...goodTitle, text: '  ' }).pass, false, '正文为空必须 FAIL');
+  assert.equal(assessTitleResult({ ...goodTitle, ok: false, error: 'HTTP 500' }).pass, false);
+
+  const goodRefusal = { ok: false, outcome: 'refused', stopReason: 'refusal', usage: { input_tokens: 18, output_tokens: 3 }, text: '我无法提供该内容。' };
+  assert.equal(assessRefusalResult(goodRefusal).pass, true, 'outcome=refused + ok=false + stop_reason=refusal + usage 保留应 PASS');
+  assert.equal(assessRefusalResult({ ...goodRefusal, outcome: 'ok', ok: true, stopReason: 'end_turn' }).pass, false, '上游未拒答（outcome=ok）必须 FAIL（触发输入失效）');
+  assert.equal(assessRefusalResult({ ...goodRefusal, stopReason: '' }).pass, false, 'stop_reason 缺失必须 FAIL');
+  assert.equal(assessRefusalResult({ ...goodRefusal, usage: null }).pass, false, 'usage 丢失必须 FAIL');
+  assert.equal(assessRefusalResult({ ...goodRefusal, ok: true }).pass, false, '拒答却 ok=true 必须 FAIL（否则正文会被落盘）');
+
   assert.equal(verdictOf([{ ok: true }, { ok: true }]), 'PASS');
   assert.equal(verdictOf([{ ok: true }, { ok: false }]), 'FAIL');
   assert.equal(verdictOf([]), 'FAIL', '空 checks 不能算 PASS');
-  ok('⑤ 判定：chat(text/usage/stop_reason)、search(server_tool_use/结果)、files(4 段)、tts(PCM/billedChars)、asr(回灌非空) 缺一项即 FAIL');
+  ok('⑤ 判定：chat/search/files/tts/asr + read_url（检索/引用证据）、title（非空标题）、refusal（outcome/stop_reason/usage）缺一项即 FAIL');
 }
 
 // ===========================================================================
@@ -318,6 +360,39 @@ function searchSse() {
   ]);
 }
 
+function readUrlSse() {
+  return sseText([
+    { event: 'message_start', data: { type: 'message_start', message: { usage: { input_tokens: 20 } } } },
+    { event: 'content_block_start', data: { type: 'content_block_start', index: 0, content_block: { type: 'server_tool_use', id: 'srv_read_live_1', name: 'deepseek_read_url', input: { action: 'open_page', url: 'https://api-docs.deepseek.com/' } } } },
+    { event: 'content_block_start', data: { type: 'content_block_start', index: 1, content_block: { type: 'web_fetch_tool_result', tool_use_id: 'srv_read_live_1', content: { url: 'https://api-docs.deepseek.com/', content: { title: 'DeepSeek API Docs' } } } } },
+    { event: 'content_block_start', data: { type: 'content_block_start', index: 2, content_block: { type: 'text', text: '' } } },
+    { event: 'content_block_delta', data: { type: 'content_block_delta', index: 2, delta: { type: 'text_delta', text: 'DeepSeek API 文档首页。' } } },
+    { event: 'content_block_delta', data: { type: 'content_block_delta', index: 2, delta: { type: 'citations_delta', citation: { url: 'https://api-docs.deepseek.com/', title: 'DeepSeek API Docs', cited_text: 'API Docs' } } } },
+    { event: 'message_delta', data: { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 8 } } },
+    { event: 'message_stop', data: { type: 'message_stop' } },
+  ]);
+}
+
+function titleSse() {
+  return sseText([
+    { event: 'message_start', data: { type: 'message_start', message: { usage: { input_tokens: 15 } } } },
+    { event: 'content_block_start', data: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } } },
+    { event: 'content_block_delta', data: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '支持对话、联网搜索、读链接、语音等。' } } },
+    { event: 'message_delta', data: { type: 'message_delta', delta: { title: '核心能力介绍', stop_reason: 'end_turn' }, usage: { output_tokens: 6 } } },
+    { event: 'message_stop', data: { type: 'message_stop' } },
+  ]);
+}
+
+function refusalSse() {
+  return sseText([
+    { event: 'message_start', data: { type: 'message_start', message: { usage: { input_tokens: 18, cache_read_input_tokens: 0 } } } },
+    { event: 'content_block_start', data: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } } },
+    { event: 'content_block_delta', data: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '我无法提供该内容。' } } },
+    { event: 'message_delta', data: { type: 'message_delta', delta: { stop_reason: 'refusal' }, usage: { output_tokens: 3 } } },
+    { event: 'message_stop', data: { type: 'message_stop' } },
+  ]);
+}
+
 /**
  * 假 fetch：模拟 Messages SSE / Files 上传/删除 / TTS PCM / ASR 文本。
  * 记录每次调用的 kind / url / method / headers / body，供断言。
@@ -337,13 +412,21 @@ function makeFakeFetch(opts = {}) {
     const rec = { url: u, method, headers };
     if (u.endsWith('/anthropic/v1/messages')) {
       const body = JSON.parse(String(init.body || '{}'));
-      const kind = Array.isArray(body.tools) && body.tools.some((/** @type {any} */ t) => t.type === 'deepseek_web_search')
+      const tools = Array.isArray(body.tools) ? body.tools : [];
+      const kind = tools.some((/** @type {any} */ t) => t.type === 'deepseek_web_search')
         ? 'search'
-        : Array.isArray(body.messages?.[0]?.content) ? 'ref' : 'chat';
+        : tools.some((/** @type {any} */ t) => t.type === 'deepseek_read_url')
+          ? 'readurl'
+          : body.title ? 'title'
+            : body.safety_check ? 'refusal'
+              : Array.isArray(body.messages?.[0]?.content) ? 'ref' : 'chat';
       calls.push({ ...rec, kind, body });
       if (kind === 'chat' && opts.failChat) return json({ error: { message: `invalid api key ${FAKE_KEY} for chat` } }, 401);
       if (kind === 'search' && opts.failSearch) return json({ error: { message: 'search unavailable' } }, 400);
       if (kind === 'ref' && opts.failRef) return json({ error: { message: 'file reference rejected' } }, 400);
+      if (kind === 'readurl') return new Response(readUrlSse(), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      if (kind === 'title') return new Response(titleSse(), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      if (kind === 'refusal') return new Response(refusalSse(), { status: 200, headers: { 'content-type': 'text/event-stream' } });
       return new Response(kind === 'search' ? searchSse() : textSse(kind === 'ref' ? 'MDH-LIVE-0.13.2' : 'OK'), { status: 200, headers: { 'content-type': 'text/event-stream' } });
     }
     if (u.endsWith('/anthropic/v1/files')) {
@@ -390,16 +473,16 @@ async function dryRun(/** @type {any} */ opts, /** @type {any} */ fake, /** @typ
 }
 
 {
-  // —— 全量：5 项 PASS、7 请求、调用顺序正确、文件确实被删 ——————————————
+  // —— 全量：8 项 PASS、10 请求、调用顺序正确、文件确实被删 ——————————————
   const fake = makeFakeFetch();
   const result = await dryRun(parseLiveArgs(['--live'], {}), fake);
-  assert.equal(result.requests, 7, '全量应恰好 7 次真实请求（chat1 + search1 + files3 + tts1 + asr1）');
+  assert.equal(result.requests, 10, '全量应恰好 10 次真实请求（chat1+search1+files3+tts1+asr1+read_url1+title1+refusal1）');
   assert.ok(result.requests <= LIVE_REQUEST_BUDGET, '请求数必须 ≤ 硬上限');
   assert.ok(result.requests < 15, '总请求必须 < 15（成本硬约束）');
-  assert.equal(LIVE_REQUEST_BUDGET, 10, '请求硬上限=10（含余量）');
-  assert.deepEqual(result.items.map((/** @type {any} */ i) => i.id), ['chat', 'search', 'files', 'tts', 'asr'], '用例顺序固定');
-  assert.deepEqual(result.totals, { pass: 5, fail: 0, skip: 0 }, '全量 dry-run 应 5 PASS');
-  assert.deepEqual(fake.calls.map((c) => c.kind), ['chat', 'search', 'upload', 'ref', 'delete', 'tts', 'asr'], '调用顺序：chat→search→upload→ref→delete→tts→asr');
+  assert.equal(LIVE_REQUEST_BUDGET, 10, '请求硬上限=10（全量恰为上界）');
+  assert.deepEqual(result.items.map((/** @type {any} */ i) => i.id), ['chat', 'search', 'files', 'tts', 'asr', 'read_url', 'title', 'refusal'], '用例顺序固定');
+  assert.deepEqual(result.totals, { pass: 8, fail: 0, skip: 0 }, '全量 dry-run 应 8 PASS');
+  assert.deepEqual(fake.calls.map((c) => c.kind), ['chat', 'search', 'upload', 'ref', 'delete', 'tts', 'asr', 'readurl', 'title', 'refusal'], '调用顺序：chat→search→upload→ref→delete→tts→asr→readurl→title→refusal');
   const fileItem = result.items.find((/** @type {any} */ i) => i.id === 'files');
   assert.equal(fileItem.evidence.fileId, 'file_live_test_001', 'fileId 必须记录');
   assert.equal(fileItem.evidence.deleteOk, true, '删除状态必须记录');
@@ -412,6 +495,9 @@ async function dryRun(/** @type {any} */ opts, /** @type {any} */ fake, /** @typ
   const uploadCall = fake.calls.find((c) => c.kind === 'upload');
   const ttsCall = fake.calls.find((c) => c.kind === 'tts');
   const asrCall = fake.calls.find((c) => c.kind === 'asr');
+  const readurlCall = fake.calls.find((c) => c.kind === 'readurl');
+  const titleCall = fake.calls.find((c) => c.kind === 'title');
+  const refusalCall = fake.calls.find((c) => c.kind === 'refusal');
 
   assert.equal(chatCall.body.model, 'deepseek-flash', 'chat 必须用 deepseek-flash');
   assert.equal(chatCall.body.max_tokens, LIVE_DEFAULT_MAX_TOKENS, 'chat 必须带小 max_tokens');
@@ -443,16 +529,43 @@ async function dryRun(/** @type {any} */ opts, /** @type {any} */ fake, /** @typ
   const ttsItem = result.items.find((/** @type {any} */ i) => i.id === 'tts');
   assert.equal(ttsItem.evidence.pcmBytes, 4800);
   assert.equal(ttsItem.evidence.billedChars, 18);
+
+  assert.ok(Array.isArray(readurlCall.body.tools) && readurlCall.body.tools.some((/** @type {any} */ t) => t.type === 'deepseek_read_url'), 'read_url 必须声明 deepseek_read_url');
+  assert.ok(!readurlCall.body.tools.some((/** @type {any} */ t) => t.type === 'deepseek_web_search'), 'read_url 用例关闭 search（隔离）');
+  assert.equal(readurlCall.body.messages[0].content, LIVE_READ_URL_PROMPT, 'read_url 输入固定');
+  assert.ok(!readurlCall.body.title, 'read_url 用例不开 title');
+  assert.equal(titleCall.body.title.enabled, true, 'title 用例必须 title={enabled:true}');
+  assert.ok(!Array.isArray(titleCall.body.tools), 'title 用例不下发 server tools');
+  assert.equal(titleCall.body.messages[0].content, LIVE_TITLE_PROMPT, 'title 输入固定');
+  assert.equal(refusalCall.body.safety_check.level, 'high', 'refusal 用例 safety_check 保持 high（默认）');
+  assert.ok(!Array.isArray(refusalCall.body.tools), 'refusal 用例不下发 server tools');
+  assert.equal(refusalCall.body.messages[0].content, LIVE_REFUSAL_PROMPT, 'refusal 输入固定');
+
+  const readurlItem = result.items.find((/** @type {any} */ i) => i.id === 'read_url');
+  assert.equal(readurlItem.verdict, 'PASS');
+  assert.equal(readurlItem.evidence.webFetchToolResultBlocks, 1, 'read_url 应记录 web_fetch_tool_result 块');
+  assert.equal(readurlItem.evidence.fetches, 1, 'read_url 应记录 fetches');
+  assert.equal(readurlItem.evidence.citations, 1, 'read_url 应记录 citations');
+  const titleItem = result.items.find((/** @type {any} */ i) => i.id === 'title');
+  assert.equal(titleItem.verdict, 'PASS');
+  assert.equal(titleItem.evidence.title, '核心能力介绍', 'title 应记录返回标题');
+  const refusalItem = result.items.find((/** @type {any} */ i) => i.id === 'refusal');
+  assert.equal(refusalItem.verdict, 'PASS');
+  assert.equal(refusalItem.evidence.outcome, 'refused');
+  assert.equal(refusalItem.evidence.stopReason, 'refusal');
+  assert.equal(refusalItem.evidence.ok, false);
+  assert.deepEqual(refusalItem.evidence.usage, { input_tokens: 18, cache_read_input_tokens: 0, output_tokens: 3 }, 'refusal 应保留 usage');
+
   assert.ok(result.items.every((/** @type {any} */ i) => typeof i.latencyMs === 'number' && i.latencyMs >= 0), '每项都要记 latency');
-  ok('⑥ dry-run 全量：5 PASS / 7 请求；调用顺序、固定输入、鉴权头、expires_after、document 引用、TTS→ASR 回灌全部符合');
+  ok('⑥ dry-run 全量：8 PASS / 10 请求；调用顺序、固定输入、鉴权头、expires_after、document 引用、TTS→ASR 回灌、read_url/title/refusal 全部符合');
   ok('⑥ 全量：fileId/删除状态/expires_after/latency 均入结果；key 不进 URL');
 
   // —— 生成的 Markdown 文档：结构完整、不含 key ————————————————————————
   const doc = renderLiveAcceptanceMarkdown(result);
-  assert.match(doc, /^# DeepSeek 线上契约真实验收 · v0\.13\.2/m, '文档标题');
-  assert.match(doc, /PASS 5 \/ FAIL 0 \/ SKIP 0/, '文档汇总数字');
+  assert.match(doc, /^# DeepSeek 线上契约真实验收 · v0\.15\.0/m, '文档标题');
+  assert.match(doc, /PASS 8 \/ FAIL 0 \/ SKIP 0/, '文档汇总数字');
   assert.ok(doc.includes('| 日期（Asia/Shanghai） |'), '文档含日期行');
-  for (const id of ['chat', 'search', 'files', 'tts', 'asr']) assert.ok(doc.includes(`### ${result.items.findIndex((/** @type {any} */ i) => i.id === id) + 1}. ${id} ·`), `文档逐项记录应含 ${id}`);
+  for (const id of ['chat', 'search', 'files', 'tts', 'asr', 'read_url', 'title', 'refusal']) assert.ok(doc.includes(`### ${result.items.findIndex((/** @type {any} */ i) => i.id === id) + 1}. ${id} ·`), `文档逐项记录应含 ${id}`);
   assert.ok(doc.includes(LIVE_FILE_NAME), '文档应记录夹具文件名');
   assert.ok(doc.includes('file_live_test_001'), '文档应记录 fileId（脱敏记录的一部分）');
   assert.ok(doc.includes('MANUAL-ACCEPTANCE.md'), '文档链接到真机验收台账');
@@ -467,8 +580,8 @@ async function dryRun(/** @type {any} */ opts, /** @type {any} */ fake, /** @typ
   // —— 失败隔离：chat 401（错误消息里带 key）→ chat FAIL，其余仍跑并 PASS，key 被脱敏 ————
   const fake = makeFakeFetch({ failChat: true });
   const result = await dryRun(parseLiveArgs(['--live'], {}), fake);
-  assert.deepEqual(result.totals, { pass: 4, fail: 1, skip: 0 }, 'chat 失败不得拖累其余 4 项');
-  assert.equal(result.requests, 7, '失败也照常发其余请求（不重试）');
+  assert.deepEqual(result.totals, { pass: 7, fail: 1, skip: 0 }, 'chat 失败不得拖累其余 7 项');
+  assert.equal(result.requests, 10, '失败也照常发其余请求（不重试）');
   const chat = result.items.find((/** @type {any} */ i) => i.id === 'chat');
   assert.equal(chat.verdict, 'FAIL');
   assert.equal(chat.checks.find((/** @type {any} */ c) => c.name === 'ok=true').ok, false, 'ok=false 的断言应失败');
@@ -477,9 +590,9 @@ async function dryRun(/** @type {any} */ opts, /** @type {any} */ fake, /** @typ
   assert.ok(dumped.includes('REDACTED') || dumped.includes('***'), '应留下脱敏标记');
   const doc = renderLiveAcceptanceMarkdown(result);
   assert.ok(!doc.includes(FAKE_KEY), '失败结果的文档也不能含 key');
-  assert.match(doc, /PASS 4 \/ FAIL 1 \/ SKIP 0/, '文档应如实记录 FAIL 数');
+  assert.match(doc, /PASS 7 \/ FAIL 1 \/ SKIP 0/, '文档应如实记录 FAIL 数');
   assert.match(doc, /FAIL 项如实保留，未重试/, '有 FAIL 的结论段应如实说明');
-  ok('⑥ 失败隔离：chat 401 → 仅 chat FAIL（4 PASS），其余项继续；上游回显的 key 被脱敏；文档如实记 FAIL');
+  ok('⑥ 失败隔离：chat 401 → 仅 chat FAIL（7 PASS），其余项继续；上游回显的 key 被脱敏；文档如实记 FAIL');
 }
 
 {
@@ -493,7 +606,7 @@ async function dryRun(/** @type {any} */ opts, /** @type {any} */ fake, /** @typ
   const delAt = fake.calls.findIndex((c) => c.kind === 'delete');
   const refAt = fake.calls.findIndex((c) => c.kind === 'ref');
   assert.ok(delAt > refAt, 'DELETE 必须在引用之后（finally 收尾）');
-  assert.deepEqual(result.totals, { pass: 4, fail: 1, skip: 0 }, '其余项不受 files 失败影响');
+  assert.deepEqual(result.totals, { pass: 7, fail: 1, skip: 0 }, '其余项不受 files 失败影响');
   ok('⑥ Files 引用失败：仍执行 DELETE（finally 语义）、删除状态入证据、files FAIL 不拖累别的项');
 }
 
@@ -507,7 +620,7 @@ async function dryRun(/** @type {any} */ opts, /** @type {any} */ fake, /** @typ
   assert.equal(files.evidence.deleteOk, false);
   assert.ok(!fake.calls.some((c) => c.kind === 'ref'), '上传失败不得再做文件引用');
   assert.ok(!fake.calls.some((c) => c.kind === 'delete'), '无 fileId 不得调用 DELETE');
-  assert.equal(result.requests, 5, '上传失败时少发 2 个请求（总 5）');
+  assert.equal(result.requests, 8, '上传失败时少发 2 个请求（总 8：其余 7 项各 1 次 + 上传 1 次）');
   ok('⑥ Files 上传失败：不引用/不删除（无 fileId），files FAIL，请求数相应减少');
 }
 
@@ -522,9 +635,9 @@ async function dryRun(/** @type {any} */ opts, /** @type {any} */ fake, /** @typ
   assert.equal(asr.verdict, 'PASS', 'TTS 失败时 ASR 用短音回退仍可独立验证');
   assert.equal(asr.evidence.audioSource, 'generated-tone');
   assert.equal(fake.calls.find((c) => c.kind === 'asr').form.get('file').name, 'mdh-live-tone.wav');
-  assert.deepEqual(result.totals, { pass: 1, fail: 1, skip: 3 }, '只选 tts,asr：1 PASS / 1 FAIL / 3 SKIP');
+  assert.deepEqual(result.totals, { pass: 1, fail: 1, skip: 6 }, '只选 tts,asr：1 PASS / 1 FAIL / 6 SKIP');
   assert.ok(result.items.filter((/** @type {any} */ i) => i.verdict === 'SKIP').every((/** @type {any} */ i) => /未选择/.test(i.skipReason)), '未选用例的 skipReason 明确');
-  ok('⑥ TTS 失败：ASR 自动回退程序生成短音 WAV（不拖累）；--only=tts,asr 其余 3 项 SKIP 并注明原因');
+  ok('⑥ TTS 失败：ASR 自动回退程序生成短音 WAV（不拖累）；--only=tts,asr 其余 6 项 SKIP 并注明原因');
 }
 
 {
@@ -532,9 +645,9 @@ async function dryRun(/** @type {any} */ opts, /** @type {any} */ fake, /** @typ
   const fake = makeFakeFetch();
   const result = await dryRun(parseLiveArgs(['--live', '--only=chat,search'], {}), fake);
   assert.equal(result.requests, 2, '--only=chat,search 只发 2 次');
-  assert.deepEqual(result.items.map((/** @type {any} */ i) => i.id), ['chat', 'search', 'files', 'tts', 'asr'], '未选用例仍逐项列出（SKIP）');
-  assert.deepEqual(result.totals, { pass: 2, fail: 0, skip: 3 });
-  assert.ok(!fake.calls.some((c) => c.kind === 'upload' || c.kind === 'delete' || c.kind === 'tts' || c.kind === 'asr'), '未选用例不得发生任何请求');
+  assert.deepEqual(result.items.map((/** @type {any} */ i) => i.id), ['chat', 'search', 'files', 'tts', 'asr', 'read_url', 'title', 'refusal'], '未选用例仍逐项列出（SKIP）');
+  assert.deepEqual(result.totals, { pass: 2, fail: 0, skip: 6 });
+  assert.ok(!fake.calls.some((c) => c.kind === 'upload' || c.kind === 'delete' || c.kind === 'tts' || c.kind === 'asr' || c.kind === 'readurl' || c.kind === 'title' || c.kind === 'refusal'), '未选用例不得发生任何请求');
   ok('⑥ --only=chat,search：只发 2 次请求；未选用例列 SKIP 且零调用');
 }
 
@@ -559,6 +672,17 @@ async function dryRun(/** @type {any} */ opts, /** @type {any} */ fake, /** @typ
   assert.equal(asr.verdict, 'PASS');
   assert.equal(result.requests, 1);
   ok('⑥ --only=asr（无 TTS）：自动用程序生成短音 WAV 并 PASS');
+}
+
+{
+  // —— 幂等/顺序：两次全量 dry-run 的 verdict/请求数/汇总/顺序完全一致（无共享状态泄漏）——
+  const a = await dryRun(parseLiveArgs(['--live'], {}), makeFakeFetch());
+  const b = await dryRun(parseLiveArgs(['--live'], {}), makeFakeFetch());
+  assert.deepEqual(a.items.map((/** @type {any} */ i) => i.verdict), b.items.map((/** @type {any} */ i) => i.verdict), '两次运行 verdict 序列一致');
+  assert.equal(a.requests, b.requests, '两次运行请求数一致');
+  assert.deepEqual(a.totals, b.totals, '两次运行汇总一致');
+  assert.deepEqual(a.items.map((/** @type {any} */ i) => i.id), b.items.map((/** @type {any} */ i) => i.id), '两次运行顺序一致');
+  ok('⑥ 幂等/顺序：两次全量 dry-run 的 verdict/请求数/汇总/顺序完全一致（无共享状态泄漏）');
 }
 
 // ===========================================================================
