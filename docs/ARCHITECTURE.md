@@ -1,6 +1,6 @@
 # MingDao-Harness 架构设计
 
-> 版本口径：v0.14.0（新增 `prompt-enhance.js`、`web/app-files.js`，模块数 +2；v0.13.2 的 `token-budget.js`、`web/markdown-core.js` 已含）。本文档覆盖 `src/` 全部 **110** 个模块（`find src -name '*.js' | wc -l` = 110），
+> 版本口径：v0.15.0（M-08 从 `agent.js` 切出 `agent-loop.js`、`agent-tasks.js`，模块数 +2；v0.14.0 新增 `prompt-enhance.js`、`web/app-files.js`；v0.13.2 的 `token-budget.js`、`web/markdown-core.js` 已含）。本文档覆盖 `src/` 全部 **112** 个模块（`find src -name '*.js' | wc -l` = 112），
 > 按层给出每个模块的职责与它守住的那条不变量；判定以文件头注释与实际实现为准，不做推断性描述。
 >
 > 阅读顺序建议：§2 模块索引（查「某件事归谁管」）→ §3 数据流（看一次回合怎么走）→ §4 已知边界（看它**保证不了**什么）。
@@ -54,11 +54,13 @@ MingDao 是一个「模型循环 + 工具 + 权限」内核，纯 Node.js ≥ 18
 
 ## 2. 模块索引
 
-以下逐文件列出 `src/` 全部 109 个模块。每条格式为「职责 —— 关键不变量/边界」。
+以下逐文件列出 `src/` 全部 112 个模块。每条格式为「职责 —— 关键不变量/边界」。
 
-### 2.1 内核循环与上下文（9）
+### 2.1 内核循环与上下文（11）
 
 - `agent.js` —— Agent 核心循环：消息 → 模型（流式）→ 钩子 → 约束 → 权限 → 工具执行 → 回填 → 循环，直至模型给出纯文本；附带子代理（task 工具）、todo 状态、undo 备份仓、Ctrl+C 中断 —— 每回合结局由 `outcome` 单一来源收敛，返回值与账本 `runEnd` 必须同源。
+- `agent-loop.js`（v0.15.0，M-08 从 `agent.js` 切出）—— Agent 回合编排的依赖注入工厂：无进展看门狗、工具管线、发送前预告、预算推导、内核 ctx、回合包装层、事件双写、工具可见性——全部注入依赖、零 electron/真实网络，行为与拆分前逐字一致。
+- `agent-tasks.js`（v0.15.0，M-08 从 `agent.js` 切出）—— `spawnTask` / `packLlm`：子代理（task 工具）派发与 LLM 请求打包的依赖注入工厂，零 electron/真实网络。
 - `messages.js` —— 文案 / 预测层（v0.7.0 §1.5 第一步，从 `agent.js` **逐字**切出，零 I/O、无状态）：TTFT 提示判定与进程级节流状态、无进展看门狗阈值与中止文案、内存降级的两级压缩（`memoryRecoveryTarget`）、端点学习值预告、prefill 外推与发送前规模预告（`prefillEstimateMs` / `prefillForecast`）、上游错误解读（`describeUpstreamError`）、回合进度行（`formatTurnProgress`）、只读档判定（`startsInReadOnlyPhase`）—— 21 个导出由 `agent.js` 用显式列名再导出（`export { … } from './messages.js'`），导入面与迁移前逐字一致；`messages.js` **不 import agent.js**（依赖方向单向、无环），唯一的模块外依赖是协议层的内存压力判据 `isMemoryPressureError`。
 - `context.js` —— token 计数与预算裁剪：恒保留首条 system，从尾部向前取到预算，被裁剪时插入说明消息；工具结果上限 20000 字符（`TOOL_RESULT_LIMIT`）—— 计数优先走 `tokenizer.js` 精确计数，只在无词表模型上回退启发式；截断按码点安全切分，不留孤立代理项。另含两个**请求前缀**纯函数（v0.10.0）：`sanitizeReasoningContent()`（reasoning 回填防护的裁剪规则，同一输入同一字节）与 `wireMessages()`（只保留 role/content/tool_calls/… 协议字段，本地时间戳 `ts` 不出门）——前缀稳定性由 `test/cache-stability.js` 钉住。
 - `token-budget.js`（v0.13.2，报告1 M-11）—— 请求实际发送的 **tools schema token 记账**（纯函数）：`toolsSchemaHash()`（sha256）与 `toolsSchemaTokens(tools, count)`（按内容哈希 + 计数器函数身份缓存：同一 schema 每个计数器只算一次）—— `agent.js` 把 toolsTokens 并入 promptTokens、trim/compact 预算、费用预检与 prefill 预估；空 tools 恒 0 且不触发计数（无 tools 行为不变）。
@@ -193,8 +195,8 @@ MingDao 是一个「模型循环 + 工具 + 权限」内核，纯 Node.js ≥ 18
 - `help.js` —— 帮助文本的唯一来源：CLI 与 REPL 各用 `variant` 声明自己多出来的那几行 —— 两个入口的差异必须是显式的，不允许各存一份正文。
 - `index.js` —— 库公共 API：导出 `@stable`（minor 内向后兼容）与 `@experimental` 两组能力，契约与示例见 DEVELOPER.md。
 
-模块计数核对：以 `find src -name '*.js' | wc -l` 实测 **109** 个为准（v0.14.0 新增 `prompt-enhance.js`；v0.13.2 新增 `token-budget.js`、`web/markdown-core.js`；v0.13.0 新增 `web/permission-gate.js`、`providers/guarded-fetch.js`）；其中 §2.7 的
-`web/util.js` / `web/app.js` 一条覆盖 2 个文件、`web/viewmodel.js` / `web/preview.js` / `web/markdown-core.js` / `web/capability-matrix.js` / `web/app-projection.js` / `web/permission-gate.js` 单列，故条目覆盖 **109** 个 `src/**/*.js`（每版本以 `find` 实测为准）。
+模块计数核对：以 `find src -name '*.js' | wc -l` 实测 **112** 个为准（v0.15.0 M-08 新增 `agent-loop.js`、`agent-tasks.js`；v0.14.0 新增 `prompt-enhance.js`；v0.13.2 新增 `token-budget.js`、`web/markdown-core.js`；v0.13.0 新增 `web/permission-gate.js`、`providers/guarded-fetch.js`）；其中 §2.7 的
+`web/util.js` / `web/app.js` 一条覆盖 2 个文件、`web/viewmodel.js` / `web/preview.js` / `web/markdown-core.js` / `web/capability-matrix.js` / `web/app-projection.js` / `web/permission-gate.js` 单列，故条目覆盖 **112** 个 `src/**/*.js`（每版本以 `find` 实测为准）。
 
 ## 3. 数据流：一次 `runTurn` 的关键路径
 

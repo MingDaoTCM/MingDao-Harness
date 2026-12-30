@@ -140,7 +140,7 @@ M.mutate({
 M.mutate({
   name: '⑫ ARCHITECTURE.md 模块数退回 94（M-10 回归）',
   file: 'docs/ARCHITECTURE.md',
-  from: '本文档覆盖 `src/` 全部 **110** 个模块（`find src -name \'*.js\' | wc -l` = 110）',
+  from: '本文档覆盖 `src/` 全部 **112** 个模块（`find src -name \'*.js\' | wc -l` = 112）',
   to: '本文档覆盖 `src/` 全部 **94** 个模块（`find src -name \'*.js\' | wc -l` = 94）',
   expect: ['ARCHITECTURE.md 模块数（94）必须等于实际'],
   run: RELEASE_SCRIPTS,

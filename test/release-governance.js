@@ -293,12 +293,12 @@ const capture = () => {
 {
   const baseline = JSON.parse(read('scripts/coverage-baseline.json'));
   assert.equal(baseline.schemaVersion, 1, '基线 schemaVersion 仍为 1');
-  assert.equal(baseline.version, '0.13.2', '基线 version 必须更新为当前发布版本 0.13.2（L-04）');
-  assert.equal(baseline.commit, '1cc24bf0bb9103811d01f4539c9af76556bca3db', '基线应记录生成时的提交 SHA（L-04）');
-  assert.equal(baseline.srcFiles, 108, '基线 srcFiles 必须更新为 v0.13.2 实测的 108');
-  assert.equal(baseline.generatedAt, '2026-12-27T00:00:00.000Z', '基线 generatedAt 应为 v0.13.2 实测日期 2026-12-27');
-  assert.equal(baseline.measured.version, '0.13.2', 'measured.version 应为 0.13.2');
-  assert.equal(baseline.measured.srcFiles, 108, 'measured.srcFiles 应为 108');
+  assert.equal(baseline.version, '0.14.2', '基线 version 必须更新为当前发布版本 0.14.2（L-04）');
+  assert.equal(baseline.commit, 'd3af08a8f8856b004214679824db0ae3f61fd2fa', '基线应记录生成时的提交 SHA（L-04）');
+  assert.equal(baseline.srcFiles, 112, '基线 srcFiles 必须更新为 v0.14.2+v0.15.0 M-08 实测的 112');
+  assert.equal(baseline.generatedAt, '2026-12-30T12:24:00.000Z', '基线 generatedAt 应为 v0.14.2 实测日期 2026-12-30');
+  assert.equal(baseline.measured.version, '0.14.2', 'measured.version 应为 0.14.2');
+  assert.equal(baseline.measured.srcFiles, 112, 'measured.srcFiles 应为 112');
   assert.equal(baseline.measured.generatedAt, baseline.generatedAt, '顶层与 measured 的 generatedAt 应一致');
   assert.equal(baseline.floor.version, '0.12.0', 'floor 应保留 v0.12.0 来源');
   assert.equal(baseline.floor.srcFiles, 103, 'floor 应保留 v0.12.0 的 srcFiles 103');
@@ -313,15 +313,15 @@ const capture = () => {
   assert.equal(baseline.metrics.functions.covered, 2239, '地板 functions covered 必须保持 2239');
   assert.equal(baseline.metrics.functions.total, 2736, '地板 functions total 必须保持 2736');
 
-  // 实测值（v0.13.2 发布说明 §10 / CI ubuntu20）
-  assert.equal(baseline.measured['code-lines'].covered, 27558, '实测 code-lines covered 应为 27558');
-  assert.equal(baseline.measured['code-lines'].total, 36491, '实测 code-lines total 应为 36491');
-  assert.equal(baseline.measured['code-lines'].pct, 75.5, '实测 code-lines 应为 75.5%');
-  assert.equal(baseline.measured['all-lines'].pct, 52.6, '实测 all-lines 应为 52.6%');
-  assert.equal(baseline.measured.functions.pct, 82.4, '实测 functions 应为 82.4%');
+  // 实测值（v0.14.2 发布说明 §3 / CI ubuntu20 覆盖率腿）
+  assert.equal(baseline.measured['code-lines'].covered, 29291, '实测 code-lines covered 应为 29291');
+  assert.equal(baseline.measured['code-lines'].total, 38504, '实测 code-lines total 应为 38504');
+  assert.equal(baseline.measured['code-lines'].pct, 76.1, '实测 code-lines 应为 76.1%');
+  assert.equal(baseline.measured['all-lines'].pct, 53.0, '实测 all-lines 应为 53.0%');
+  assert.equal(baseline.measured.functions.pct, 82.9, '实测 functions 应为 82.9%');
   assert.ok(/L-04/.test(baseline.note), 'note 应写明本次是审计 L-04 元数据刷新');
   assert.ok(/不抬升|未抬升/.test(baseline.note), 'note 必须写明地板未抬升');
-  ok('coverage-baseline.json：version/srcFiles/generatedAt 更新为 v0.13.2，measured 含 75.5/52.6/82.4，地板仍 74.8%');
+  ok('coverage-baseline.json：version/srcFiles/generatedAt 更新为 v0.14.2，measured 含 76.1/53.0/82.9，地板仍 74.8%');
 }
 
 // ---------------------------------------------------------------------------

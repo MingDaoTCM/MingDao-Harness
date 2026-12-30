@@ -59,8 +59,8 @@
 | 四平台一致（GitHub/Gitee/GitCode/npm） | `node scripts/verify-release.mjs <version>`（exit 0/1/2 三态） | 已机器化 |
 | tag 树 = main（发布路径零差异） | `desktop.yml`「断言 tag 树 = main」 | 已机器化（v0.13.2 起） |
 | 版本章节唯一 / README 安装 URL 不指向 `main` / 文档不漂移 | `scripts/doc-lint.mjs`（模块数、模型 id 等）；`test/release-governance.js`（README URL/文档边界） | **部分已机器化**：README URL 断言在本版测试；版本章节唯一断言待并入 doc-lint（当前 CHANGELOG 的重复章节待清理） |
-| npm OIDC trusted publishing / `--provenance` | 无 | **运维待办**（需 npmjs 侧 Trusted Publisher + CI `id-token: write` 发布作业；未配好前不盲加 `--provenance`） |
-| tag 签名（`git tag -s` + workflow `verify-tag`） | 无（现为未签名 annotated tag） | **运维待办**（需签名密钥与密钥管理） |
+| npm OIDC trusted publishing / `--provenance` | 无 | **运维待办**（启用步骤见 §9.1；需 npmjs 侧 Trusted Publisher + CI `id-token: write` 发布作业；未配好前不盲加 `--provenance`） |
+| tag 签名（`git tag -s` + workflow `verify-tag`） | 无（现为未签名 annotated tag） | **运维待办**（启用步骤见 §9.2；需签名密钥与密钥管理） |
 | 禁止移动已发布 tag | 无机器记录比对（仅流程约定） | **待做**（发布后记录 tag 指向的 commit；异常发修正版本） |
 
 **发布流程中的顺序**：`npm run typecheck` + `node scripts/preflight.mjs` + `node scripts/doc-lint.mjs` + 全量测试/变异 → README/安装文档 pin 到目标 tag → 人工验收 → tag → Desktop 构建/Release → MirrorSync → `publish-update-sigs` → feed/官网 → `gen-sha256sums` 生成 `SHA256SUMS` 并发布 → `verify-release` + `verify-npm-tarball` → 论坛公告。
@@ -93,5 +93,24 @@
 - [RELEASE-GATES-0.13.2.md](RELEASE-GATES-0.13.2.md)：发布门禁机器化的现状与缺口
 - [internal/RELEASE-TRAIN.md](internal/RELEASE-TRAIN.md)：历史发版序列与补发步骤
 - [MANUAL-ACCEPTANCE.md](MANUAL-ACCEPTANCE.md)：真机验收台账
+
+## 9. npm OIDC / tag 签名：启用步骤（v0.15.0 起排期，运维待闭环）
+
+> 这两项是**外部条件**型运维项：仓库侧代码已就绪，缺的是 npmjs 账号与签名密钥的配置。启用前**不盲加** `--provenance`，避免「发版时才发现没配」而破坏既有 `npm publish` 流程。
+
+### 9.1 npm OIDC trusted publishing（`--provenance`）
+
+1. npmjs.com 侧：包名 `mingdao-harness` → Settings → Access → 新建 Trusted Publisher，绑定 `MingDaoTCM/MingDao-Harness`、workflow 名 `npm-publish.yml`、分支 `main`、环境可选。
+2. 仓库侧：新增 `.github/workflows/npm-publish.yml`，关键项：`permissions: { id-token: write, contents: read }`、`on: workflow_dispatch`（先手动，验证通过后再挂 tag 触发）、`npm publish --provenance --access public`（**必须从 tag 树发布**，见 RELEASE-CHECKLIST §二）。
+3. 首次启用后：`npm view mingdao-harness@<v> dist-tags.latest` + `npm audit` 不变；`verify-npm-tarball` 仍照跑（它比对 registry tarball 与 tag 树，与 provenance 正交）。
+4. 回退：若 trusted publishing 未就绪，维持现状（人工 `npm publish` + `verify-npm-tarball`），**不得**中途切一半。
+
+### 9.2 tag 签名（`git tag -s` + `verify-tag`）
+
+1. 生成 ed25519 签名子钥（或复用已脱敏的发布钥），公钥不入仓；私钥经 CI secret（`TAG_SIGNING_KEY`）注入或仅本机签。
+2. 打 tag 改为 `git tag -s -m "MingDao Harness v<version>" v<version>`；`desktop.yml`/发布清单加一步 `git verify-tag v<version>`（失败即红）。
+3. 边界：签名只证明「tag 由持有私钥者签发」，不能替代「tag 内容 = main」机器断言与 npm tarball 全文件比对——三者叠加才是完整供应链。
+
+> 状态：**v0.15.0 已把上述步骤写入政策并排期**；实际启用依赖 npmjs 侧 Trusted Publisher 与签名密钥到位，届时在 RELEASE-NOTES 单独记录，不视为本版功能。
 - [scripts/forum-announce.mjs](../scripts/forum-announce.mjs) / [scripts/gen-sha256sums.mjs](../scripts/gen-sha256sums.mjs)
 - [CHANGELOG.md](../CHANGELOG.md)

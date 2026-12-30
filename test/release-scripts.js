@@ -143,12 +143,12 @@ const ok = (name) => {
 {
   const current = String(pkg.version || '');
   const sec = read('SECURITY.md');
-  assert.ok(/0\.12\.x/.test(sec), "SECURITY.md 的当前支持版本必须写 0.12.x（M-10：不得停留在 0.6.x）");
+  assert.ok(/0\.14\.x/.test(sec), "SECURITY.md 的当前支持版本必须写 0.14.x（M-10：不得停留在 0.6.x；v0.15.0 R-01 已刷到 0.14.x）");
   assert.ok(!/\*\*0\.6\.x\*\*\s*\(current/.test(sec), 'SECURITY.md 不得再把 0.6.x 标为当前支持版本');
   assert.ok(/打包版.*默认.*reject|packaged-build\s+default\s+is\s+`reject`/s.test(sec), 'SECURITY.md 默认更新签名策略必须写明「打包版默认拒绝未签名」');
   assert.ok(/MINGDAO_ALLOW_UNSIGNED_UPDATE/.test(sec), 'SECURITY.md 必须写明 break-glass 环境变量（MINGDAO_ALLOW_UNSIGNED_UPDATE）');
   assert.ok(!/default is to install but explicitly report/.test(sec), 'SECURITY.md 不得再写旧的 warn-and-install 默认策略');
-  ok('SECURITY.md：支持版本 0.12.x、打包版默认拒绝未签名、break-glass 口径一致');
+  ok('SECURITY.md：支持版本 0.14.x、打包版默认拒绝未签名、break-glass 口径一致');
 
   const arch = read('docs/ARCHITECTURE.md');
   // 与 scripts/doc-lint.mjs 同一口径：数工作树里全部 src/**/*.js（含尚未 git add 的新模块——文档必须跟上）。

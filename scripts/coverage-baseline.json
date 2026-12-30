@@ -5,8 +5,8 @@
   "generatedAt": "2026-12-30T12:24:00.000Z",
   "node": "v24.20.0",
   "platform": "darwin arm64",
-  "srcFiles": 110,
-  "note": "v0.15.0 元数据刷新（审计 R-07 / L-04）：version/commit/generatedAt/srcFiles 更新为 v0.14.2 实测；measured 更新为 v0.14.2 的真实 code-lines（29291/38504=76.1%，来源 v0.14.2 发布说明 §3 CI ubuntu20 覆盖率腿 run 52671016569 @a84e530）。floor 未抬升（仍 v0.12.0 地板 74.8%/52.5%/81.8%）；后续要抬地板须显式跑 npm run coverage:baseline 并写明原因。",
+  "srcFiles": 112,
+  "note": "v0.15.0 元数据刷新（审计 R-07 / L-04）：version/commit/generatedAt/srcFiles 更新为 v0.14.2+v0.15.0 M-08（110→112）实测；measured 更新为 v0.14.2 的真实 code-lines（29291/38504=76.1%，来源 v0.14.2 发布说明 §3 CI ubuntu20 覆盖率腿 run 52671016569 @a84e530）。floor 未抬升（仍 v0.12.0 地板 74.8%/52.5%/81.8%）；后续要抬地板须显式跑 npm run coverage:baseline 并写明原因。",
   "command": "NODE_V8_COVERAGE=<tmp> node test/run-all.mjs && node scripts/coverage-report.mjs",
   "floor": {
     "generatedAt": "2026-12-12T14:59:11.858Z",
@@ -16,7 +16,7 @@
   },
   "measured": {
     "generatedAt": "2026-12-30T12:24:00.000Z",
-    "srcFiles": 110,
+    "srcFiles": 112,
     "source": "RELEASE-NOTES-0.14.2.md §3 / CI ubuntu20 覆盖率腿 run 52671016569 @a84e530（code-lines 有精确 covered/total；all-lines 与 functions 未单独重测，沿用 v0.14.0 实测口径 53.0%/82.9%）",
     "code-lines": {
       "covered": 29291,
