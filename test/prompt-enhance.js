@@ -906,7 +906,8 @@ try {
     assert.ok(startTagFor('enhanceHint') && /class="sr-only"/.test(startTagFor('enhanceHint')), '#enhanceHint 必须存在且 sr-only');
     assert.ok(/⌘ 或 Ctrl 加 I/.test(htmlClean) && /只改写输入框文字，不发送/.test(htmlClean), '#enhanceHint 必须说明快捷键与「只改写不发送」');
     const barBlock = between(htmlClean, 'id="enhanceBar"', 'id="composerMoreMenu"', 'enhanceBar');
-    assert.ok(barBlock.includes('id="enhanceBtn"') && barBlock.includes('id="appModeChip"') && barBlock.includes('id="enhanceMeta"'), '#enhanceBar 必须包含增强按钮 + 应用模式 chip + 模型·权限文案');
+    assert.ok(barBlock.includes('id="enhanceBtn"') && barBlock.includes('id="appModeChip"'), '#enhanceBar 必须包含增强按钮 + 应用模式 chip');
+    assert.ok(!barBlock.includes('id="enhanceMeta"'), 'v0.15.0（I-01）：#enhanceBar 不得再出现 #enhanceMeta（模型·权限唯一入口 = 会话设置 chip，去重）');
     assert.ok(barBlock.includes('id="appModePop"'), '应用模式说明 popover 必须挂在 #enhanceBar 内');
     assert.ok(/id="appModeChip"[^>]*aria-haspopup="dialog"/.test(htmlClean), '#appModeChip 必须 aria-haspopup="dialog"');
     assert.ok(/应用模式未开启/.test(barBlock), '#appModeChip 初始文案必须为「应用模式未开启」');
@@ -916,7 +917,7 @@ try {
     for (const k of ['联网搜索', '深度思考', '阅读链接']) assert.ok(popBlock.includes(k), `应用模式说明必须解释「${k}」`);
     assert.ok(popBlock.includes('id="appModeGoSettings"') && /id="appModeGoSettings"[^>]*>去设置</.test(popBlock), '应用模式说明必须有「去设置」按钮');
     assert.ok(popBlock.includes('id="appModePopClose"') && /id="appModePopClose"[^>]*>关闭</.test(popBlock), '应用模式说明必须有「关闭」按钮');
-    assert.ok(/id="appModePop"[^>]*role="dialog"/.test(htmlClean) && /\bhidden\b/.test(startTagFor('appModePop')), '#appModePop 必须 role=dialog 且初始 hidden');
+    assert.ok(/id="appModePop"[^>]*role="region"/.test(htmlClean) && /\bhidden\b/.test(startTagFor('appModePop')), '#appModePop 必须 role=region 且初始 hidden（v0.15.0 I-10：非模态 popover 不应标 dialog）');
 
     // —— 窄屏：<560 隐藏文字按钮 + 收入 #composerMoreMenu；44px 触控 ——
     const m560 = mediaBlocks(560);
@@ -1039,7 +1040,7 @@ try {
     assert.ok(/renderAppModeChip\(\);/.test(destBarSrc), 'renderAppDestBar 末尾必须刷新应用模式 chip（与数据去向条同源）');
     assert.ok(/chip\.dataset\.state = v\.state;/.test(enhanceSrc) && /chip\.textContent = v\.label;/.test(enhanceSrc), '应用模式 chip 必须用纯视图 appModeChipView 的 label/state 渲染');
     assert.ok(/goSettings\.onclick = \(\) => \{ closeAppModePop\(\); openSettingsPanel\('runtime'\); \};/.test(enhanceSrc), '应用模式说明「去设置」必须打开设置 › 运行与权限（应用模式总开关所在分组）');
-    assert.ok(/set\('#enhanceMeta', \(md\.label \|\| md\.name \|\| '模型'\) \+ ' · ' \+ permissionModeLabel\(mode\)\);/.test(appSrc), '#enhanceBar 右侧模型·权限文案必须与会话设置 chip 同源（renderSessionSettings）');
+    assert.ok(!/set\('#enhanceMeta'/.test(appSrc), 'v0.15.0（I-01）：renderSessionSettings 不得再写 #enhanceMeta（去重后模型·权限唯一入口 = #chipModel/#chipPerm）');
     assert.ok(/on\('#enhanceApplyBtn', enhanceApply\)/.test(enhanceSrc) && /on\('#enhanceRetryBtn', enhanceRetry\)/.test(enhanceSrc) && /on\('#enhanceUndoBtn', enhanceUndo\)/.test(enhanceSrc) && /on\('#enhanceCloseBtn', enhanceClose\)/.test(enhanceSrc), '面板 4 个按钮必须接线到 enhanceApply/Retry/Undo/Close');
     assert.ok(/if \(input\) input\.addEventListener\('input', enhanceOnUserEdit\)/.test(enhanceSrc), '输入事件必须接入 enhanceOnUserEdit（空态 disabled/dirty/撤销清理随输入刷新）');
     // 快捷键：仅 WebUI 捕获 + preventDefault + 焦点守卫 + 浮层守卫

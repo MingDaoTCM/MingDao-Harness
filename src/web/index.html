@@ -275,6 +275,7 @@ select:hover,button:hover{border-color:var(--border)}
 button.primary{background:var(--ctl-primary-bg);color:var(--ctl-primary-fg);border:1px solid transparent;font-weight:600}
 button.primary:hover{opacity:.9}
 button.danger{background:var(--err);color:var(--on-danger);border:1px solid transparent}
+#sendBtn:disabled{opacity:.45;cursor:not-allowed}
 button:disabled{opacity:.45;cursor:not-allowed}
 main{flex:1;overflow-y:auto;padding:0 0 var(--sp-3);min-width:0;position:relative}
 #chat{max-width:860px;margin:0 auto;padding:var(--sp-3) 18px 0;display:flex;flex-direction:column;gap:20px}
@@ -1568,8 +1569,8 @@ a.hdr-more-item:visited{color:var(--fg-1)}
     <button id="composerMoreBtn" type="button" title="更多输入选项（会话设置 / 带上文 / 打开设置）" aria-label="更多输入选项" aria-haspopup="menu" aria-expanded="false" aria-controls="composerMoreMenu">⋯</button>
     <button id="sendBtn" class="primary">发送</button>
   </div>
-  <!-- v0.14.0 §6.2：输入框下方的轻量动作条（与 #composer 同宽；高 28px 桌面 / <560 隐藏文字按钮并收入「更多」）。
-       左侧「✨ 增强提示词」（只改写输入，不发送）；右侧：应用模式固定状态 chip + 模型·权限文案。 -->
+  <!-- v0.14.0 §6.2 / v0.15.0（I-01）：输入框下方的轻量动作条（与 #composer 同宽；高 28px 桌面 / <560 隐藏文字按钮并收入「更多」）。
+       左侧「✨ 增强提示词」（只改写输入，不发送）；右侧：应用模式固定状态 chip（模型·权限唯一入口 = 输入区会话设置 chip，去重）。 -->
   <div id="enhanceBar" class="enhance-bar">
     <button id="enhanceBtn" class="enhance-btn" type="button" aria-label="增强提示词（只改写输入，不发送）" aria-describedby="enhanceHint" title="增强提示词（只改写输入，不发送）· ⌘/Ctrl+I">
       <span id="enhanceBtnLabel">✨ 增强提示词</span><span class="enhance-kbd" aria-hidden="true">⌘/Ctrl+I</span>
@@ -1577,10 +1578,9 @@ a.hdr-more-item:visited{color:var(--fg-1)}
     <span id="enhanceHint" class="sr-only">按 ⌘ 或 Ctrl 加 I 触发；只改写输入框文字，不发送，不写入会话。</span>
     <span class="enhance-right">
       <button id="appModeChip" class="enhance-chip" type="button" data-state="off" data-tone="muted" aria-haspopup="dialog" aria-expanded="false" aria-controls="appModePop">应用模式未开启</button>
-      <span id="enhanceMeta" class="enhance-meta">模型 · 权限</span>
     </span>
     <!-- 应用模式说明 popover（点击 chip 展开；复用统一 overlay 管理器，非模态；Esc 关闭还焦点）。 -->
-    <div id="appModePop" role="dialog" aria-label="应用模式说明" hidden>
+    <div id="appModePop" role="region" aria-label="应用模式说明" hidden>
       <div class="amp-title" id="appModePopTitle">应用模式</div>
       <p class="amp-desc" id="appModePopDesc"></p>
       <ul class="amp-list">

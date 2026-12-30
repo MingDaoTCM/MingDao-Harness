@@ -1172,12 +1172,17 @@ $('#fileInput').addEventListener('change', async e=>{
     if(attachments.length>=MAX_ATTACHMENTS){ uiAlert('最多 '+MAX_ATTACHMENTS+' 个附件'); break; }
     if(f.type.startsWith('image/')){
       if(f.size>MAX_IMAGE_BYTES){ uiAlert(f.name+' 超过 5MB'); continue; }
+      // v0.15.0（I-03）：选中即插「处理中」占位，大图 base64 转换期间有可见反馈；转换完成替换为正式 chip。
+      const item={type:'image',name:f.name,dataUrl:'',pending:true};
+      attachments.push(item); renderAttachments();
       const dataUrl=await new Promise(r=>{ const fr=new FileReader(); fr.onload=()=>r(fr.result); fr.readAsDataURL(f); });
-      attachments.push({type:'image',name:f.name,dataUrl});
+      item.dataUrl=dataUrl; item.pending=false; renderAttachments();
     }else if(f.type.startsWith('text/')||/\.(txt|md|json|js|py|log|csv|html|css)$/i.test(f.name)){
       if(f.size>MAX_TEXT_BYTES){ uiAlert(f.name+' 超过 200KB'); continue; }
+      const item={type:'text',name:f.name,content:'',pending:true};
+      attachments.push(item); renderAttachments();
       const content=await new Promise(r=>{ const fr=new FileReader(); fr.onload=()=>r(fr.result); fr.readAsText(f); });
-      attachments.push({type:'text',name:f.name,content});
+      item.content=content; item.pending=false; renderAttachments();
     }else{
       uiAlert(f.name+'：暂只支持图片与文本文件');
     }
@@ -1192,9 +1197,9 @@ function renderAttachments(){
   for(let i=0;i<attachments.length;i++){
     const a=attachments[i];
     const chip=document.createElement('span'); chip.className='atchip';
-    chip.textContent=(a.type==='image'?'🖼 ':'📄 ')+a.name+' ✕';
-    chip.title='点击移除';
-    chip.onclick=()=>{ attachments.splice(i,1); renderAttachments(); };
+    chip.textContent=(a.type==='image'?'🖼 ':'📄 ')+a.name+(a.pending?' · 处理中…':' ✕');
+    chip.title=a.pending?'正在读取文件…':'点击移除';
+    if(!a.pending) chip.onclick=()=>{ attachments.splice(i,1); renderAttachments(); };
     list.appendChild(chip);
   }
 }
@@ -1314,7 +1319,7 @@ async function steerInput(){
     steerSeq+=1;
     const en=enqueueSteer(steering,text,'s'+steerSeq,Date.now());
     steering=en.steer;
-    if(en.ok) renderSteer();
+    if(en.ok){ renderSteer(); toast('已注入当前轮'); }
     input.value=''; input.style.height='44px';
     // v2 M2：原 #hintText 文案已删除——可见反馈由插话 chip（#steerStrip，renderSteer 渲染）承担。
   }catch(err){
@@ -3044,8 +3049,6 @@ function renderSessionSettings() {
   set('#ssEffective', sessionEffectiveLine({ model: md.name, modelLabel: md.label, permission: mode, sourceLabel: permissionSourceLabel(source), preset: presetLabel }));
   set('#chipModel', md.label || md.name || '模型');
   set('#chipPerm', permissionModeLabel(mode));
-  // v0.14.0 §6.2：#enhanceBar 右侧「模型 · 权限」文案与输入区会话设置 chip 同源（不新增状态）。
-  set('#enhanceMeta', (md.label || md.name || '模型') + ' · ' + permissionModeLabel(mode));
   const field = $('#ssReasoningField');
   const reas = $('#reasoningSel');
   if (field && reas) field.hidden = reas.hidden;
@@ -3521,10 +3524,12 @@ $('#sbClose').onclick=()=>{ setRunPanel(false); };
 // —— 任务面板（多会话并行） ——
 function setBtn(){
   // §138：停止点击后立刻有可见反馈（「停止中…」+ 禁用防连点），回合真正收尾后由 finally 复位。
-  if(stopping){ sendBtn.textContent='⏹ 停止中…'; sendBtn.className='danger'; sendBtn.disabled=true; return; }
-  sendBtn.disabled=false;
+  if(stopping){ sendBtn.textContent='■ 停止中…'; sendBtn.className='danger'; sendBtn.disabled=true; return; }
+  // v0.15.0（I-02/I-04）：停止符号统一 ■；空输入且无附件时禁用发送（生成中除外——此时是「停止」）。
+  const empty = !input.value.trim() && !attachments.length;
   sendBtn.textContent = generating ? '■ 停止' : '发送';
   sendBtn.className = generating ? 'danger' : 'primary';
+  sendBtn.disabled = generating ? false : empty;
 }
 const lastBgStatus = new Map(); // 后台任务状态跟踪（完成/失败转换 → 聊天横幅反馈）
 async function updateTasksPanel(){
@@ -4542,7 +4547,7 @@ input.addEventListener('keydown',e=>{
   if((e.metaKey||e.ctrlKey)&&generating){ steerInput(); return; }
   send();
 });
-input.addEventListener('input',()=>{ input.style.height='44px'; input.style.height=Math.min(input.scrollHeight,200)+'px'; });
+input.addEventListener('input',()=>{ input.style.height='44px'; input.style.height=Math.min(input.scrollHeight,200)+'px'; setBtn(); });
 $('#newChat').onclick=async()=>{
   // v0.13.2 H-07：生成中新建必须先确认「停止并切换」；取消则原视图不动。
   if(!(await guardSessionSwitch())) return;

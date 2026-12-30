@@ -64,8 +64,8 @@ M.mutate({
 M.mutate({
   name: '④ 前端点击没有即时反馈（「停止中…」消失，界面像卡住）',
   file: 'src/web/app.js',
-  from: "  if(stopping){ sendBtn.textContent='⏹ 停止中…'; sendBtn.className='danger'; sendBtn.disabled=true; return; }",
-  to: "  if(false){ sendBtn.textContent='⏹ 停止中…'; sendBtn.className='danger'; sendBtn.disabled=true; return; }",
+  from: "  if(stopping){ sendBtn.textContent='■ 停止中…'; sendBtn.className='danger'; sendBtn.disabled=true; return; }",
+  to: "  if(false){ sendBtn.textContent='■ 停止中…'; sendBtn.className='danger'; sendBtn.disabled=true; return; }",
   expect: ['点停止必须立刻有可见反馈'],
   run: SEC,
 });

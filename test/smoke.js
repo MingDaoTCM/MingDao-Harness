@@ -13677,7 +13677,7 @@ process.exit(0);
     const abortFetches = appSrc.match(/fetch\('\/api\/abort'/g) || [];
     assert.equal(abortFetches.length, 1, '停止请求必须**单源**：全前端只允许一处 POST /api/abort（主按钮/看门狗/任务面板共用 stopTurn()），实际 ' + abortFetches.length + ' 处');
     assert.ok(/async function stopTurn\(taskId\)\{/.test(appSrc), '停止出口 stopTurn(taskId) 必须存在（三处入口共用它）');
-    assert.ok(/if\(stopping\)\{ sendBtn\.textContent='⏹ 停止中…'/.test(appSrc), '点停止必须立刻有可见反馈（按钮进「停止中…」），不能点了什么都不发生');
+    assert.ok(/if\(stopping\)\{ sendBtn\.textContent='■ 停止中…'/.test(appSrc), '点停止必须立刻有可见反馈（按钮进「■ 停止中…」），不能点了什么都不发生');
     assert.ok(/⚠ 停止失败：/.test(appSrc), '停止失败必须有可见提示（修前 \.catch\(\(\)=>\{\}\) 静默无响应）');
     assert.ok(/function dismissAskModals\(\)\{/.test(appSrc), '必须存在 dismissAskModals()——停止要能收掉挂起的权限确认弹窗');
     // 单源守卫要点名**停止这条路上**确实调了它：全文匹配会被别处的调用（如 ask 超时后收弹窗）蒙混过关
