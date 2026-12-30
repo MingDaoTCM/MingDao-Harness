@@ -28,6 +28,8 @@ export const SECURITY_HEADERS = {
     "default-src 'self'",
     `script-src 'self' '${THEME_INLINE_SCRIPT_SHA256}'`,
     "style-src 'self' 'unsafe-inline'",
+    // v0.15.0（RR-6）：img-src 不放开 https:——外部图片统一以「链接形式」打开而非内联 <img>，
+    // 避免任意远程资源加载引入的追踪/请求面。若未来产品确需内联外链图片，再评估放开并同步此处与文档。
     "img-src 'self' data: blob:",
     "connect-src 'self'",
     "font-src 'self'",

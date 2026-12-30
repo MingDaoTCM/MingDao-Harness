@@ -142,6 +142,38 @@ const RAW_SNAPSHOT = JSON.stringify(RAW_BLOCKS);
   ok('projectHistoryForAgentWithRestore：投影副本 + restore 还原原始块（压缩重写不丢真源）');
 }
 
+{
+  // v0.15.0（RR-3）：真实 compactConversation 路径下 restore 仍还原保留段的 rawBlocks/signature。
+  // 旧脆弱点：compact 的 next 组装靠 `cleanToolPairing(messages.slice(boundary))` 保留同对象引用，
+  // restore 用 WeakMap<copy, rawContent> 按对象身份命中；一旦未来 compact 改成克隆消息（如修别的
+  // bug 引入 structuredClone），restore 会静默失效 → 压缩重写后 rawBlocks/signature 变纯文本，
+  // 破坏应用模式多轮回放。这条回归钉住「真实压缩链路 + restore」的端到端不变量。
+  const C = await import(pathToFileURL(path.join(root, 'src', 'compact.js')).href);
+  const CTX = await import(pathToFileURL(path.join(root, 'src', 'context.js')).href);
+  const early = [];
+  for (let i = 0; i < 6; i += 1) {
+    early.push({ role: 'user', content: `早期问题 ${i} ${'x'.repeat(200)}` });
+    early.push({ role: 'assistant', content: `早期回答 ${i} ${'y'.repeat(300)}` });
+  }
+  const messages = [
+    { role: 'system', content: 'SYS' },
+    ...early,
+    { role: 'user', content: '最新问题' },
+    { role: 'assistant', content: RAW_BLOCKS }, // 保留段的应用模式 assistant 数组块
+  ];
+  const h = P.projectHistoryForAgentWithRestore(messages);
+  const provider = { chat: async () => ({ text: '{"summary":"早期内容摘要"}', usage: { prompt_tokens: 10, completion_tokens: 5 } }) };
+  const out = await C.compactConversation({ messages: h.messages, budget: 500, count: CTX.approxTokens, provider, executorModel: 'stub', force: true });
+  assert.ok(out && Array.isArray(out.messages), 'compactConversation 应产出结果');
+  assert.ok(out.messages.length < messages.length, '压缩应裁剪掉早期消息（force 生效）');
+  const restored = h.restore(out.messages);
+  const tailAssistant = restored.find((/** @type {any} */ m) => m && m.role === 'assistant' && Array.isArray(m.content));
+  assert.ok(tailAssistant, '压缩后保留段必须仍含应用模式 assistant 数组块（restore 命中同对象引用）');
+  assert.equal(JSON.stringify(tailAssistant.content), JSON.stringify(RAW_BLOCKS), 'RR-3：真实 compact 路径 + restore 后 rawBlocks/signature 不丢');
+  assert.equal(tailAssistant.content[1].id, 'S1', 'restore 后 server_tool_use id 保留');
+  ok('RR-3：真实 compactConversation 压缩后 restore 仍还原保留段 rawBlocks/signature');
+}
+
 // ---------- B/C. 真实 Web 服务器 + mock OpenAI 端点 ----------
 const FAKE = (/** @type {string} */ p, /** @type {number} */ n = 20) => p + 'x'.repeat(n);
 function safeRm(target) {

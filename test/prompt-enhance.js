@@ -554,7 +554,29 @@ try {
     assert.equal(verRes.statusCode, 200, '/api/version 必须 200');
     const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
     assert.equal(verRes.json().version, pkg.version, '/api/version 版本必须与 package.json 一致');
-    ok('⑦ 路由成功：{ok,text,model} / 清洗 / 记账 prompt-enhance / 路由模型 titleModel / 不写会话记忆 / /api/version');
+    // v0.15.0（「关于」版本获取失败修复）：桌面壳经 MINGDAO_VERSION 注入版本（打包态相对路径解析不到 package.json），
+    // 端点必须优先读环境变量；未注入时回退 package.json。
+    const prevVer = process.env.MINGDAO_VERSION;
+    process.env.MINGDAO_VERSION = '9.8.7';
+    try {
+      const envRes = makeRes();
+      const envHandled = await MISC.handle(
+        { req: makeReq(), res: envRes, method: 'GET', p: '/api/version', url: new URL('http://localhost/api/version') },
+        {},
+        {
+          /** @param {any} rr @param {number} code @param {any} obj */
+          json: (rr, code, obj) => { rr.writeHead(code, { 'Content-Type': 'application/json' }); rr.end(JSON.stringify(obj)); return true; },
+          readBody: async () => ({}),
+          MAX_API_BODY: 1024,
+        }
+      );
+      assert.equal(envHandled, true, '注入 MINGDAO_VERSION 后 /api/version 仍由 misc 域处理');
+      assert.equal(envRes.json().version, '9.8.7', '注入 MINGDAO_VERSION 时 /api/version 必须返回注入版本（桌面壳打包态不依赖 package.json 相对路径）');
+    } finally {
+      if (prevVer === undefined) delete process.env.MINGDAO_VERSION;
+      else process.env.MINGDAO_VERSION = prevVer;
+    }
+    ok('⑦ 路由成功：{ok,text,model} / 清洗 / 记账 prompt-enhance / 路由模型 titleModel / 不写会话记忆 / /api/version（含 MINGDAO_VERSION 注入回退）');
   }
 
   // =========================================================================

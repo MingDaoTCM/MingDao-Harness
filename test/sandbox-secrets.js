@@ -159,6 +159,34 @@ const fakeIsDir = (/** @type {string} */ p) => p === path.resolve(fakeMdh) || p 
   ok('cwd=/ 的 safe 不产生可写根：无 --bind / /，根与工作目录均只读');
 }
 
+{
+  // ⑦ v0.15.0（RR-2）：cwd 落在 $MINGDAO_HOME 内时，只遮蔽 mdh 内敏感单文件/子目录，不得整目录 --tmpfs——
+  // 否则 bwrap 后挂载会把 cwd（其子目录）清空，`--chdir cwd` 落到空目录 → 命令必失败。
+  const mdhRoot = path.resolve(os.tmpdir(), 'mdh-sbx-mdhroot');
+  const workInMdh = path.join(mdhRoot, 'workspace');
+  const credFile = path.join(mdhRoot, 'credentials.json');
+  const configFile = path.join(mdhRoot, 'config.json');
+  const ledgerFile = path.join(mdhRoot, 'ledger-key.json');
+  const pemFile = path.join(mdhRoot, 'update-signing-key.pem');
+  const ossFile = path.join(mdhRoot, 'oss.env');
+  const signDir = path.join(mdhRoot, 'update-signing');
+  const sset = new Set([credFile, configFile, ledgerFile, pemFile, ossFile, signDir]);
+  const sExists = (/** @type {string} */ p) => sset.has(path.resolve(p));
+  const sIsDir = (/** @type {string} */ p) => path.resolve(p) === path.resolve(signDir);
+  const args = BASH.buildBwrapArgs({ mode: 'safe', cwd: workInMdh, command: 'echo inside-mingdao', home: fakeHome, mdhHome: mdhRoot, exists: sExists, isDirectory: sIsDir });
+  assert.equal(pairIndex(args, '--tmpfs', mdhRoot), -1, `cwd 落在 MINGDAO_HOME 内时不得对整目录 --tmpfs（会把 cwd 清空），实际：${JSON.stringify(args)}`);
+  for (const f of [credFile, configFile, ledgerFile, pemFile, ossFile]) {
+    assert.ok(fileMaskIndex(args, f) >= 0, `cwd 落在 MINGDAO_HOME 内时仍须遮蔽 ${path.basename(f)}（--ro-bind /dev/null）`);
+  }
+  assert.ok(pairIndex(args, '--tmpfs', signDir) >= 0, 'update-signing 目录仍须遮蔽（内有 update-signing-key.json）');
+  const chdirIdx = args.indexOf('--chdir');
+  assert.deepEqual(args.slice(chdirIdx), ['--chdir', workInMdh, '--', '/bin/bash', '-lc', 'echo inside-mingdao'], '--chdir 仍应指向 cwd（不是被 tmpfs 清空的目录）');
+  // 反证：cwd 不在 mdh 内时仍整目录 tmpfs（既有安全语义不变）。
+  const argsOut = BASH.buildBwrapArgs({ mode: 'safe', cwd: '/somewhere-else', command: 'x', home: fakeHome, mdhHome: mdhRoot, exists: (p) => sExists(p) || p === mdhRoot, isDirectory: (p) => sIsDir(p) || p === mdhRoot });
+  assert.ok(pairIndex(argsOut, '--tmpfs', mdhRoot) >= 0, 'cwd 不在 mdh 内时仍须整目录 tmpfs（防止读 credentials）');
+  ok('RR-2：cwd 落在 $MINGDAO_HOME 内 → 只遮蔽 mdh 内敏感单文件/子目录，不整目录 tmpfs；--chdir 仍指向 cwd；cwd 在 mdh 外仍整目录 tmpfs');
+}
+
 // ---------- B. 集成（Linux + bwrap）----------
 const sandboxAvailable = process.platform === 'linux' && BASH.detectSandbox() === 'bwrap';
 if (!sandboxAvailable) {

@@ -138,6 +138,10 @@ function saveWindowState(win) {
 /** 启动内置 WebUI，返回 { port, token }；配置缺失时提示后退出 */
 async function startServer() {
   let mod;
+  // v0.15.0（「关于」版本获取失败修复）：桌面壳把版本经环境变量注入内置 Web 服务——打包态 src 在
+  // resourcesPath 下，misc.js 的 `../../../../package.json` 相对解析会落到 resources/package.json（不存在），
+  // 导致 Web「关于」的 /api/version 恒返回空。这里用 app.getVersion()（与 package.json 同源）显式注入。
+  process.env.MINGDAO_VERSION = app.getVersion();
   try {
     mod = await import(pathToFileURL(path.join(srcRoot, 'web', 'server.js')).href);
   } catch (err) {

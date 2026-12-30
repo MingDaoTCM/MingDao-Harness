@@ -71,6 +71,10 @@ warn 并回退到消息数组；旧格式日志/无侧车/读失败静默回退�
 | `baseUrl` | `https://api.deepseek.com` | 应用模式端点的**唯一**配置来源（显式 `MINGDAO_APP_BASEURL` 环境变量可覆盖，供自托管网关/测试桩）；全局 `baseUrl`/`provider`/`customModels` 不参与；只允许 https，本机回环可 http，否则 fail-closed |
 | `cleanupFiles` | `true` | 对话结束（成功/失败/拒答）后是否 `DELETE` 本次上传的 Files；显式 `false` 可保留 |
 | `fileExpiresSeconds` | `3600` | 上传文件过期秒数；合法范围 3600–2592000（1 小时~30 天），非法值回落 3600 |
+| `maxTokens` | `8192` | 应用请求最大输出 token（`max_tokens`）；只接受正整数（上限 131072），缺省/0/负值/非数字回落 8192 |
+| `timeoutMs` | `600000` | 应用请求**总超时**毫秒（默认 10 分钟）；只接受正整数，非法值回落 600000 |
+| `idleTimeoutMs` | `60000` | 应用请求**流空闲超时**毫秒（默认 60 秒）；只接受正整数，非法值回落 60000 |
+| `maxTurns` | `8` | 应用模式历史片段保留轮数（Web `buildAppMessages` 只带最近 N 轮）；只接受 1–50 整数，非法值回落 8 |
 
 ```json
 "appApi": { "enabled": true, "model": "deepseek-flash", "search": true, "baseUrl": "https://api.deepseek.com" }

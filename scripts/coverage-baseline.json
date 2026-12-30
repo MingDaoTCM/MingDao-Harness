@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
-  "version": "0.13.2",
-  "commit": "1cc24bf0bb9103811d01f4539c9af76556bca3db",
-  "generatedAt": "2026-12-27T00:00:00.000Z",
+  "version": "0.14.2",
+  "commit": "d3af08a8f8856b004214679824db0ae3f61fd2fa",
+  "generatedAt": "2026-12-30T12:24:00.000Z",
   "node": "v24.20.0",
   "platform": "darwin arm64",
-  "srcFiles": 108,
-  "note": "v0.14.0 元数据刷新（审计 L-04 / M-15）：version/schemaVersion/srcFiles/generatedAt 更新为 v0.13.2 实测，并新增 measured（v0.13.2 真实值：code-lines 27558/36491=75.5%、all-lines 52.6%、functions 82.4%、srcFiles 108；来源 v0.13.2 发布说明 §10 的 CI ubuntu20 覆盖率腿）。**floor 未抬升**：metrics 仍是 v0.12.0 实测地板（code-lines 74.8% / all-lines 52.5% / functions 81.8%，见 floor），本轮只更新元数据与说明，避免功能开发期把门禁抬到会误伤新代码。后续要抬地板须显式跑 `npm run coverage:baseline` 并在 note 写明原因与实测环境。",
+  "srcFiles": 110,
+  "note": "v0.15.0 元数据刷新（审计 R-07 / L-04）：version/commit/generatedAt/srcFiles 更新为 v0.14.2 实测；measured 更新为 v0.14.2 的真实 code-lines（29291/38504=76.1%，来源 v0.14.2 发布说明 §3 CI ubuntu20 覆盖率腿 run 52671016569 @a84e530）。floor 未抬升（仍 v0.12.0 地板 74.8%/52.5%/81.8%）；后续要抬地板须显式跑 npm run coverage:baseline 并写明原因。",
   "command": "NODE_V8_COVERAGE=<tmp> node test/run-all.mjs && node scripts/coverage-report.mjs",
   "floor": {
     "generatedAt": "2026-12-12T14:59:11.858Z",
@@ -15,21 +15,21 @@
     "version": "0.12.0"
   },
   "measured": {
-    "generatedAt": "2026-12-27T00:00:00.000Z",
-    "srcFiles": 108,
-    "source": "RELEASE-NOTES-0.13.2.md §10 / CI ubuntu20 覆盖率腿（code-lines 有精确 covered/total；all-lines 与 functions 仅有发布说明记录的百分比）",
+    "generatedAt": "2026-12-30T12:24:00.000Z",
+    "srcFiles": 110,
+    "source": "RELEASE-NOTES-0.14.2.md §3 / CI ubuntu20 覆盖率腿 run 52671016569 @a84e530（code-lines 有精确 covered/total；all-lines 与 functions 未单独重测，沿用 v0.14.0 实测口径 53.0%/82.9%）",
     "code-lines": {
-      "covered": 27558,
-      "total": 36491,
-      "pct": 75.5
+      "covered": 29291,
+      "total": 38504,
+      "pct": 76.1
     },
     "all-lines": {
-      "pct": 52.6
+      "pct": 53.0
     },
     "functions": {
-      "pct": 82.4
+      "pct": 82.9
     },
-    "version": "0.13.2"
+    "version": "0.14.2"
   },
   "metrics": {
     "code-lines": {

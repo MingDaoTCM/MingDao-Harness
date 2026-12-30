@@ -107,6 +107,10 @@ default** — no request is sent to the app endpoint unless enabled. When absent
 | `baseUrl` | `https://api.deepseek.com` | The **only** source for the app-mode endpoint (explicit `MINGDAO_APP_BASEURL` overrides it for self-hosted gateways/test stubs). Global `baseUrl`/`provider`/`customModels` are not used; https only (loopback may use http), otherwise fail-closed |
 | `cleanupFiles` | `true` | Whether to `DELETE` the Files uploaded in this turn after the turn ends (success/failure/refusal); explicit `false` keeps them |
 | `fileExpiresSeconds` | `3600` | Upload expiry in seconds; valid range 3600–2592000 (1 hour–30 days), invalid values fall back to 3600 |
+| `maxTokens` | `8192` | App-request max output tokens (`max_tokens`); positive integer only (capped at 131072); missing/0/negative/non-numeric falls back to 8192 |
+| `timeoutMs` | `600000` | App-request **total timeout** in ms (default 10 minutes); positive integer only, invalid falls back to 600000 |
+| `idleTimeoutMs` | `60000` | App-request **stream idle timeout** in ms (default 60 seconds); positive integer only, invalid falls back to 60000 |
+| `maxTurns` | `8` | Number of recent history turns kept for app mode (Web `buildAppMessages`); integer 1–50 only, invalid falls back to 8 |
 
 ```json
 "appApi": { "enabled": true, "model": "deepseek-flash", "search": true, "baseUrl": "https://api.deepseek.com" }

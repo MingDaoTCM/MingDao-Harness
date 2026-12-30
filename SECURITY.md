@@ -11,8 +11,8 @@ Security fixes are provided for the **latest minor release only**.
 
 | Version | Supported |
 | --- | --- |
-| **0.12.x** (current: **0.12.5**) | Yes |
-| 0.11.x and older | No |
+| **0.14.x** (current: **0.14.2**) | Yes |
+| 0.13.x and older | No |
 
 Upgrade with `npm i -g mingdao-harness@latest` (npm installs), or `mingdao update` / `mingdao rollback`
 for git installs. Fixes are not backported to older minors.
@@ -127,7 +127,9 @@ price them in.
    [`docs/CODE-SIGNING.md`](docs/CODE-SIGNING.md), which describes the steps to sign). Update-package
    **source-signature verification is implemented** (`desktop/update-verify.js`: ed25519 over the
    installer bytes, public key pinned in the source; a present-but-invalid signature is always rejected),
-   but the release pipeline does not sign builds yet. Because builds are unsigned, the **packaged-build
+   and update-package source signatures (`.sig`) are published with every release/feed since v0.6.45.
+   What remains is **operating-system code signing / notarization** (Windows Authenticode / macOS
+   notarization). Because OS-level signing is still not done, the **packaged-build
    default is `reject`** (fail closed) for any update lacking a valid source signature; only
    `MINGDAO_ALLOW_UNSIGNED_UPDATE=1` opts into `warn-and-install`, and unpackaged/dev builds do not
    require a signature unless `MINGDAO_REQUIRE_UPDATE_SIGNATURE=1` is set. See the policy table at the

@@ -30,7 +30,7 @@ const ENHANCE_LIMITER = createEnhanceLimiter();
  */
 export async function handle({ req, res, method, p, url }, deps, shared) {
   const { json, readBody, MAX_API_BODY } = shared;
-  const { tasks, refs, MAX_CONCURRENT, handleChat, pruneTasks } = deps;
+  const { tasks, refs, MAX_CONCURRENT, handleChat, pruneTasks, srvlog } = deps;
 
   if (method === 'POST' && p === '/api/chat') {
     // 质检 S2：inflight 计数绑定请求生命周期（进入 ++ / 结束 --）。
@@ -245,14 +245,18 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
     return true;
   }
 
-  // —— 版本（v0.14.0 §6.3）：Web 帮助菜单「关于」显示用；不造 /api/update，仅只读版本号 ——
-  // 从包根 package.json 读取（与 npm 包版本同源）；读不到时返回空串（前端显示 v— 不造数）。
+  // —— 版本（v0.14.0 §6.3 / v0.15.0 修复）：Web 帮助菜单「关于」显示用；不造 /api/update，仅只读版本号 ——
+  // 优先读进程注入的 MINGDAO_VERSION（桌面壳由 main.js 用 app.getVersion() 注入——打包态 src 在
+  // resourcesPath 下，`../../../../package.json` 会解析到 resources/package.json（不存在），v0.14.x 因此
+  // 在桌面壳里「关于」恒空；CLI/Web/npm 则无该环境变量，回退读包根 package.json）；两者都取不到返回空串。
   if (method === 'GET' && p === '/api/version') {
-    let version = '';
-    try {
-      const pkg = JSON.parse(fs.readFileSync(new URL('../../../../package.json', import.meta.url), 'utf8'));
-      version = String(pkg?.version || '');
-    } catch {}
+    let version = String(process.env.MINGDAO_VERSION || '');
+    if (!version) {
+      try {
+        const pkg = JSON.parse(fs.readFileSync(new URL('../../../../package.json', import.meta.url), 'utf8'));
+        version = String(pkg?.version || '');
+      } catch {}
+    }
     json(res, 200, { ok: true, version });
     return true;
   }
@@ -330,7 +334,10 @@ export async function handle({ req, res, method, p, url }, deps, shared) {
         // 计费透明：辅助调用照常入账（reason = prompt-enhance），入账失败不影响已拿到的结果。
         try {
           await recordAuxUsageAsync(model, result.usage, ENHANCE_USAGE_REASON, { requestStartAt: result.requestStartAt });
-        } catch {}
+        } catch (err) {
+          // v0.15.0（RR-5）：入账失败（磁盘满/锁超时）不影响返回，但留痕（与 app-mode 记账失败同口径）。
+          try { srvlog?.(`chat 增强提示词记账失败（warn，不影响返回） ${String((/** @type {any} */ (err))?.message || err)}`); } catch {}
+        }
         return json(res, 200, { ok: true, text: result.text, model });
       }
       const code = result.code || 'upstream';

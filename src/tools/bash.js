@@ -93,11 +93,18 @@ export const SANDBOX_MASK_DIRS = ['.ssh', '.gnupg', '.aws', '.kube', '.docker', 
 /** 沙箱内要遮蔽的家目录单文件（相对 `$HOME`）。 */
 export const SANDBOX_MASK_FILES = ['.netrc', '.git-credentials', '.npmrc', '.pypirc'];
 
+// v0.15.0（RR-2）：`$MINGDAO_HOME` 内的敏感单文件/子目录（cwd 落在 mdh 内时用它，避免整目录 tmpfs 清空 cwd）。
+// 否则「工作空间设进 ~/.mingdao」这种少见但合法的组合，safe/readonly 下 --chdir 会落到被 tmpfs 清空的目录 → 命令必失败。
+/** `$MINGDAO_HOME` 内要遮蔽的单文件（相对 mdh）。 */
+export const SANDBOX_MASK_MDH_FILES = ['credentials.json', 'config.json', 'ledger-key.json', 'update-signing-key.pem', 'oss.env'];
+/** `$MINGDAO_HOME` 内要遮蔽的目录（相对 mdh；含 update-signing/，里面有 update-signing-key.json）。 */
+export const SANDBOX_MASK_MDH_DIRS = ['update-signing'];
+
 /**
  * 计算沙箱要遮蔽的宿主敏感路径（只返回**存在**的绝对路径）。
  * `$MINGDAO_HOME`（`mingdaoHome()`，含环境变量覆盖）整个遮蔽；家目录凭证目录/文件按名单遮蔽。
  * 纯函数（存在性可注入）；不读内容、不改文件。
- * @param {{ home?: string, mdhHome?: string, exists?: (p: string) => boolean }} [opts]
+ * @param {{ home?: string, mdhHome?: string, exists?: (p: string) => boolean, mdhFilesOnly?: boolean }} [opts]
  * @returns {string[]}
  */
 export function sandboxMaskPaths(opts = {}) {
@@ -106,7 +113,16 @@ export function sandboxMaskPaths(opts = {}) {
   const exists = opts.exists || ((/** @type {string} */ p) => fs.existsSync(p));
   /** @type {string[]} */
   const candidates = [];
-  if (mdh) candidates.push(mdh);
+  if (mdh) {
+    // v0.15.0（RR-2）：cwd 落在 $MINGDAO_HOME 内时，改为只遮蔽 mdh 内敏感单文件/子目录——
+    // 整目录 `--tmpfs <mdh>` 会把 cwd（其子目录）一起清空，命令 `--chdir cwd` 落空必失败。
+    if (opts.mdhFilesOnly) {
+      for (const f of SANDBOX_MASK_MDH_FILES) candidates.push(path.join(mdh, f));
+      for (const d of SANDBOX_MASK_MDH_DIRS) candidates.push(path.join(mdh, d));
+    } else {
+      candidates.push(mdh);
+    }
+  }
   if (home) {
     for (const d of SANDBOX_MASK_DIRS) candidates.push(path.join(home, d));
     for (const f of SANDBOX_MASK_FILES) candidates.push(path.join(home, f));
@@ -154,7 +170,11 @@ export function buildBwrapArgs(opts) {
     args.push('--ro-bind', cwd, cwd);
   }
   // ★ 遮蔽必须排在 cwd bind 之后：bwrap 后挂载优先，借此压住 `--bind $HOME $HOME` 等更早的挂载。
-  for (const p of sandboxMaskPaths({ home: opts?.home, mdhHome: opts?.mdhHome, exists: opts?.exists })) {
+  // v0.15.0（RR-2）：cwd 落在 $MINGDAO_HOME 内时改用单文件/子目录遮蔽（避免整目录 tmpfs 清空 cwd）。
+  const mdh = opts?.mdhHome || mingdaoHome();
+  const cwdAbs = path.resolve(cwd);
+  const cwdInsideMdh = mdh ? (cwdAbs === mdh || cwdAbs.startsWith(mdh + path.sep)) : false;
+  for (const p of sandboxMaskPaths({ home: opts?.home, mdhHome: opts?.mdhHome, exists: opts?.exists, mdhFilesOnly: cwdInsideMdh })) {
     if (isDirectory(p)) args.push('--tmpfs', p);
     else args.push('--ro-bind', '/dev/null', p);
   }
