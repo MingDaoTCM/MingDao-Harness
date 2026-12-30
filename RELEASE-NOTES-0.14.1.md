@@ -1,6 +1,6 @@
 # MingDao Harness v0.14.1 发布说明
 
-> 状态：**已发布**（tag `v0.14.1`）
+> 状态：**未发布**（tag `v0.14.1` 存在但无任何产物；内容由 v0.14.2 首发，见 `RELEASE-NOTES-0.14.2.md`）
 > 主题：**用户反馈两项修复：macOS 桌面版「立即重启安装」空转 + 帮助 5 项界面找不到**
 > 性质：**patch（紧急修复）**——无新配置/协议/数据结构，不改 packs；仅缺陷修复 + 测试/文档同步
 > 依据：用户 2026-12-30 反馈 + 本机 `~/.mingdao/logs/desktop.log` 证据
@@ -51,4 +51,4 @@
 
 ## 状态记录
 - 2026-12-30T02:20:44.224Z | 状态：已发布 | commit：8d35b0681a803ccddaa49a5007c7486244b7767e | runner：local/darwin/node24 | by：agent-60 | note：v0.14.1 版本 bump 提交；tag v0.14.1 随此树打
-
+- 2026-12-30T11:40:00.000Z | 状态：未发布 | commit：cdea08b4c912d73f4bc7e12265931724f213c645 | runner：github-actions/desktop-tag-run-52662038880 | by：agent-60 | note：Desktop tag run mutate(3) 红（test-only batch135 ⑰⑱ 锚点写死 README 的 v0.14.0 → 变异点未找到）→ publish skipped；无任何产物（无 Release/npm/feed/官网/镜像/公告）；bb5e1a4 修 batch135 锚点（版本无关化）；tag 保留不移动，内容由 v0.14.2 首发（先例 v0.6.36→v0.6.37）

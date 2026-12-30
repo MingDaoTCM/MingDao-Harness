@@ -52,7 +52,7 @@
 | 不变量 | 机器检查（现状） | 状态 |
 | --- | --- | --- |
 | tag ↔ `package.json` ↔ `desktop/package.json` ↔ `install.sh` 的 `MINGDAO_DEFAULT_VERSION` 一致 | `desktop.yml` tag==version + `scripts/sync-versions.mjs`；`test/install-sh-supply-chain.js` / `test/live-contract-logic.js` 断言 install.sh 常量不落后；`scripts/verify-release.mjs` 校验四平台 tag/main | 已机器化（install.sh 常量需每次 bump 手动同步，测试兜底） |
-| README 安装 URL 绑定**当前 tag**（不得指向可变的 `main`；当前钉 `v0.14.1`） | `test/release-governance.js`（无 `main` 安装 URL、三平台 URL 钉 `v0.14.1`）；发布前由发版人把 README 的 tag 与待发版本对齐 | 已做（v0.14.0 起；v0.14.1 已同步）；后续版本 bump 时同步更新并把断言改为当前 tag |
+| README 安装 URL 绑定**当前 tag**（不得指向可变的 `main`；当前钉 `v0.14.2`） | `test/release-governance.js`（无 `main` 安装 URL、三平台 URL 钉 `v0.14.2`）；发布前由发版人把 README 的 tag 与待发版本对齐 | 已做（v0.14.0 起；v0.14.2 已同步）；后续版本 bump 时同步更新并把断言改为当前 tag |
 | 发布产物摘要清单 `SHA256SUMS`（三平台安装包 + install.sh + 源码归档） | `node scripts/gen-sha256sums.mjs <version> --dir <downloads>`；`sha256sum -c SHA256SUMS` | 已做（v0.14.0）；**install.sh 自身引导校验仍待做** |
 | 更新包来源签名 `.sig` | `scripts/publish-update-sigs.mjs` + `desktop/update-verify.js`（ed25519，钉公钥）；feed 与 `.sig` 顺序见清单 | 已机器化（发布链路）；OS 代码签名/公证仍待做 |
 | npm 包内容 = tag 树 | `node scripts/verify-npm-tarball.mjs <version>`（全文件 sha256） | 已机器化 |

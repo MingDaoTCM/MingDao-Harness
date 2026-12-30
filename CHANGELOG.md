@@ -11,7 +11,21 @@
 > tarball 与 tag 树的 sha256，已写入 RELEASE-CHECKLIST），并在下一个版本重新发布修正后的包。
 > 桌面版 / GitHub Release / feed / 镜像的 0.9.0 **没有**此问题。**已在 v0.9.1 修正 npm 包。**
 
-## v0.14.1（2026-12-30）— 用户反馈两项修复（patch/紧急修复）：macOS 桌面版「立即重启安装」空转 + 帮助 5 项界面找不到
+## v0.14.2（2026-12-30）— v0.14.1 内容首发（tag v0.14.1 未发布）+ batch135 锚点版本无关化 + tar 8.2.3
+
+> **patch（紧急修复）**。v0.14.2 = v0.14.1 的全部修复内容（macOS 桌面版「立即重启安装」空转 + 帮助 5 项界面找不到 + app-cost-breakdown 高峰时段 flaky）**+** `bb5e1a4`（`test/mutate/batch135` ⑰⑱ 锚点版本无关化，test-only）**+** `a84e530`（`tar` override 8.2.1 → 8.2.3，修 GHSA-h4px-73qx-fmc4，low，dev/build 链）。
+>
+> **v0.14.1 未发布说明**：tag `v0.14.1` 曾指 commit `cdea08b` 并已推三平台，但 Desktop tag run（`52662038880`）中四台 build 与 `test` 均通过、`mutate (3)` 因 **test-only 变异锚点**（`batch135` ⑰⑱ 写死了 README 的 `v0.14.0`，bump 到 0.14.1 后「变异点未找到」）失败 → `publish` skipped。**无任何产物发布**（无 GitHub Release、无 npm 0.14.1、无 feed/签名、无官网下载区、无镜像、无论坛公告）。按 `docs/RELEASE-POLICY.md`「禁止移动已发布 tag；有问题发修正版本」+ 本仓先例 **v0.6.36 → v0.6.37**：保留 `v0.14.1` tag 不移动、视为未发布，**以 v0.14.2 首发**。
+>
+> **升级注意（macOS）**：v0.13.2 / v0.14.0 的 macOS 版自身带着第 1 项的缺陷，**无法应用内升到 v0.14.2**——请手动下载 **v0.14.2** 的 dmg 覆盖安装一次（数据/配置保留）；装到 v0.14.2 之后自动更新恢复正常。Windows / Linux 不受影响。
+>
+> - **macOS 更新「立即重启安装」不重启不安装**（v0.13.2 引入的回归；Linux/Windows 正常）：`MacUpdater` 只在 `!autoInstallOnAppQuit` 时于 `quitAndInstall()` 触发 Squirrel 拉包，而 v0.14.0 确认时按 `confirmed` 把它置回 `true` → 空转。修：`update-verify.js` 新增 `autoInstallOnAppQuitForConfirm(state, platform)`（macOS 恒 false、Win/Linux 沿用状态机）；`main.js` 确认分支改用。M-05(a) 安全语义不变（入口/验签/拒绝/取消仍 false；确认前不拉包）。
+> - **帮助 5 项（官网/检查更新/文档/问题反馈/关于）界面找不到**：桌面壳恢复顶栏 `?` 帮助入口（不再隐藏；与原生「帮助」菜单并存，5 项同序）；桌面壳内帮助菜单/顶栏 `⤓` 的「检查更新」改走主进程真实检查（preload `checkForUpdates` → IPC `mdh:check-updates`，受信发送方校验）；`autoHideMenuBar` / `setMenuBarVisibility` 仅 Windows/Linux（macOS 系统菜单栏永不隐藏）。
+> - 回归：`test/desktop-update-guard.js` 新增 ⑬（含真实 `MacUpdater` 行为级夹具：重现旧 bug + 修复后拉包/安装次数）；`prompt-enhance`、`desktop-menu-help` 新契约；`desktop-origin-ipc`/`desktop-file-actions` preload 白名单 3→4 键；变异 `batch138`（13 条）、`batch139`（17 条），重锚 `batch125 ⑦`/`batch133 ⑲⑳`/`batch134 ㉔`；`batch135 ⑰⑱` 锚点版本无关化（v0.14.1 事故根因，test-only）。
+> - **依赖**：`tar` override 8.2.1 → **8.2.3**（GHSA-h4px-73qx-fmc4，low，Windows symlink；仅 dev/build 链；desktop 全量/`--omit=dev` audit 均 0）。
+> - 门禁：run-all **126/126**、变异 **1652 条 / 127 批**（4/4 片全中）、视觉 108/108；CI/发布实测见 `RELEASE-NOTES-0.14.2.md`。测试时段 flaky 修复（test-only）：`app-cost-breakdown` 高峰时段按 OFFPEAK 期望断言 token 价必红 → 该段 `Date.now` 临时钉 OFFPEAK，不改产品计价口径。
+
+## v0.14.1（2026-12-30）— 用户反馈两项修复（patch/紧急修复）：macOS 桌面版「立即重启安装」空转 + 帮助 5 项界面找不到（**未发布；由 v0.14.2 首发**）
 
 > **patch（紧急修复）**。无新配置/协议/数据结构、不改 packs；只修缺陷 + 同步测试/文档。详见 `RELEASE-NOTES-0.14.1.md`。
 >
