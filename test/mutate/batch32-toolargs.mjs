@@ -78,31 +78,31 @@ M.mutate({
 // —— B. 单源被破坏（agent.js 又抄回内联实现） ——
 M.mutate({
   name: '⑦ agent.js 又抄回 `JSON.parse(arguments) + 容错 + 三段文案`（行为相同，单源被破坏）',
-  file: 'src/agent.js',
-  from: `          const parsedArgs = parseToolArgs(tc.function?.arguments);
-          if (!parsedArgs.ok) {`,
-  to: `          let parsedArgs;
-          try {
-            parsedArgs = { ok: true, args: JSON.parse(tc.function?.arguments || '{}') };
-            if (!parsedArgs.args || typeof parsedArgs.args !== 'object' || Array.isArray(parsedArgs.args)) parsedArgs.args = {};
-          } catch {
-            parsedArgs = {
-              ok: false,
-              deniedReason: '参数解析失败（输出超限被截断？建议分块）',
-              auditReason: '参数解析失败',
-              message: '工具参数 JSON 解析失败（大概率是输出超过模型单次上限被截断）。请把内容拆分成多个较小文件或多次调用逐步写入：单个 write 的参数总长控制在 6000 字符以内；先写核心骨架，再逐文件补充。',
-            };
-          }
-          if (!parsedArgs.ok) {`,
+  file: 'src/agent-loop.js',
+  from: `    const parsedArgs = parseToolArgs(tc.function?.arguments);
+    if (!parsedArgs.ok) {`,
+  to: `    let parsedArgs;
+    try {
+      parsedArgs = { ok: true, args: JSON.parse(tc.function?.arguments || '{}') };
+      if (!parsedArgs.args || typeof parsedArgs.args !== 'object' || Array.isArray(parsedArgs.args)) parsedArgs.args = {};
+    } catch {
+      parsedArgs = {
+        ok: false,
+        deniedReason: '参数解析失败（输出超限被截断？建议分块）',
+        auditReason: '参数解析失败',
+        message: '工具参数 JSON 解析失败（大概率是输出超过模型单次上限被截断）。请把内容拆分成多个较小文件或多次调用逐步写入：单个 write 的参数总长控制在 6000 字符以内；先写核心骨架，再逐文件补充。',
+      };
+    }
+    if (!parsedArgs.ok) {`,
   expect: ['不得再内联工具参数解析判据'],
   run: SEC,
 });
 
 M.mutate({
   name: '⑧ agent.js 又抄回"非对象归一化"（行为不变，但判据出现第二份）',
-  file: 'src/agent.js',
-  from: '          args = parsedArgs.args;',
-  to: '          args = parsedArgs.args;\n          if (!args || typeof args !== \'object\' || Array.isArray(args)) args = {}; /* 变异：抄回归一化 */',
+  file: 'src/agent-loop.js',
+  from: '    args = parsedArgs.args;',
+  to: '    args = parsedArgs.args;\n    if (!args || typeof args !== \'object\' || Array.isArray(args)) args = {}; /* 变异：抄回归一化 */',
   expect: ['非对象归一化'],
   run: SEC,
 });

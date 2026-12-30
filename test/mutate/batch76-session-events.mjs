@@ -165,7 +165,7 @@ M.mutate({
 // ⑪ turn.start 不写：agent 的回合边界事件缺失
 M.mutate({
   name: '⑪ turn.start 不写（agent 回合边界缺失）',
-  file: 'src/agent.js',
+  file: 'src/agent-loop.js',
   from: "    emitEvent('turn.start', { model: modelName, session: sessionRef?.name ?? null, messages: Array.isArray(messages) ? messages.length : 0 });",
   to: '    // 变异：不写 turn.start',
   expect: ['agent 事件边界必须写入 turn.start'],

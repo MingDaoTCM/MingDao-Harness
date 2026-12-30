@@ -35,9 +35,9 @@ const CONTRACTS = () => M.suite('test/api-contracts.js');
 // —— A：无进展看门狗 ——
 M.mutate({
   name: '① 看门狗整个去掉（回到"挂到天亮"）',
-  file: 'src/agent.js',
-  from: '      noProgressTimer = setTimeout(fireNoProgress, left);',
-  to: '      noProgressTimer = setTimeout(() => {}, left);',
+  file: 'src/agent-loop.js',
+  from: '    const timer = setTimeout(fireNoProgress, left);',
+  to: '    const timer = setTimeout(() => {}, left);',
   expect: ['看门狗没生效'],
   run: SEC,
 });
@@ -71,16 +71,16 @@ M.mutate({
 
 M.mutate({
   name: '⑤ 重复/失败的工具结果也算进展（"工具在跑、什么都没做成"又抓不住了）',
-  file: 'src/agent.js',
-  from: '          if (toolOk && repeatedBefore === 0) markProgress(`工具 ${prep.name} 返回`);',
-  to: '          if (true) markProgress(`工具 ${prep.name} 返回`);',
+  file: 'src/agent-loop.js',
+  from: '    if (toolOk && repeatedBefore === 0) markProgress(`工具 ${prep.name} 返回`);',
+  to: '    if (true) markProgress(`工具 ${prep.name} 返回`);',
   expect: ['重复/失败的工具调用不算进展', '重复失败的工具循环必须被看门狗收口'],
   run: SEC,
 });
 
 M.mutate({
   name: '⑥ 子代理不再继承父回合的截止时刻（24 个并行子代理各自跑满，父回合看起来就是挂死）',
-  file: 'src/agent.js',
+  file: 'src/agent-tasks.js',
   from: '        ...(currentTurnProgress\n          ? { turnProgressDeadlineAt: currentTurnProgress.lastProgressAt + currentTurnProgress.noProgressMs }\n          : {}),',
   to: '        ...({}),',
   expect: ['spawnTask 必须把父回合的截止时刻传给子代理'],
@@ -117,9 +117,9 @@ M.mutate({
 
 M.mutate({
   name: '⑩ 发送前的规模预告不再打印（本地 prefill 又只能靠猜）',
-  file: 'src/agent.js',
-  from: '          if (turnProgress.llmCalls === 0 || f.warn) io.print(style(f.text, f.warn ? C.yellow : C.dim));',
-  to: '          if (false) io.print(style(f.text, f.warn ? C.yellow : C.dim));',
+  file: 'src/agent-loop.js',
+  from: '    if (turnProgress.llmCalls === 0 || f.warn) io.print(style(f.text, f.warn ? C.yellow : C.dim));',
+  to: '    if (false) io.print(style(f.text, f.warn ? C.yellow : C.dim));',
   expect: ['发送前必须打出一条上下文规模预告'],
   run: SEC,
 });

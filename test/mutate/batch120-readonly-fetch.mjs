@@ -48,7 +48,7 @@ M.mutate({
 // ② schema 收紧被删：只读子代理重新收到 fetch（以及写工具），"不提供"这一层失守。
 M.mutate({
   name: '② 只读子代理不再收紧 schema（fetch/写工具重新发给模型）',
-  file: AGENT,
+  file: 'src/agent-tasks.js',
   from: PRESET_BLOCK,
   to: '        // 变异：只读子代理不再收紧 schema（fetch/写工具重新发给模型）',
   expect: ['只读子代理的工具 Schema 不得含 fetch'],
@@ -108,9 +108,9 @@ M.mutate({
 // ⑧ task(readOnly:true) 的自动放行被误删：父 permission.check 返回 false 时只读子代理派不出去。
 M.mutate({
   name: '⑧ task(readOnly:true) 的自动放行被误删（既有语义回归）',
-  file: AGENT,
-  from: "          } else if (name === 'task' && args.readOnly === true) {",
-  to: '          } else if (false) { // 变异：只读子代理不再自动放行',
+  file: 'src/agent-loop.js',
+  from: "    } else if (name === 'task' && args.readOnly === true) {",
+  to: '    } else if (false) { // 变异：只读子代理不再自动放行',
   expect: ['task(readOnly:true) 必须仍自动放行'],
   run: SUITE,
 });

@@ -101,7 +101,7 @@ M.mutate({
 // —— 以下四条改的是 agent.js：单源被破坏（"抽出去了又抄一份回来"）——
 M.mutate({
   name: '⑪ agent.js 又抄回只读档过滤（READONLY_TIER_SET.has(...) 内联版）',
-  file: 'src/agent.js',
+  file: 'src/agent-loop.js',
   from: `  const toolsFor = (/** @type {boolean} */ readOnlyPhase, /** @type {Set<string>} */ usedNames) =>
     visibleToolsFor(buildToolSchemas(usedNames, mcpSchemas()), {
       readOnlyPhase,
@@ -127,7 +127,7 @@ M.mutate({
 
 M.mutate({
   name: '⑪b agent.js 又抄回只读档过滤（**换一种写法**：只读档集合写成字面量、快照改叫 strippedSet）',
-  file: 'src/agent.js',
+  file: 'src/agent-loop.js',
   from: `  const toolsFor = (/** @type {boolean} */ readOnlyPhase, /** @type {Set<string>} */ usedNames) =>
     visibleToolsFor(buildToolSchemas(usedNames, mcpSchemas()), {
       readOnlyPhase,
@@ -152,18 +152,18 @@ M.mutate({
 
 M.mutate({
   name: '⑫ agent.js 又抄回结果序列化（typeof result === \'string\' ? result : JSON.stringify(result)）',
-  file: 'src/agent.js',
-  from: '          const text = serializeToolResult(result); // 紧凑 JSON（评估 B3）：嵌套结果省 10-20% 回填 token，且下轮按 prompt 重复计费',
-  to: "          const text = typeof result === 'string' ? result : JSON.stringify(result); // 紧凑 JSON（评估 B3）：嵌套结果省 10-20% 回填 token，且下轮按 prompt 重复计费",
+  file: 'src/agent-loop.js',
+  from: '    const text = serializeToolResult(result); // 紧凑 JSON（评估 B3）：嵌套结果省 10-20% 回填 token，且下轮按 prompt 重复计费',
+  to: "    const text = typeof result === 'string' ? result : JSON.stringify(result); // 紧凑 JSON（评估 B3）：嵌套结果省 10-20% 回填 token，且下轮按 prompt 重复计费",
   expect: ['不得再内联工具结果回填的判据'],
   run: SEC,
 });
 
 M.mutate({
   name: '⑬ agent.js 又抄回回填正文（复用前缀 + 约束拒绝 + clampText 三件套内联版）',
-  file: 'src/agent.js',
-  from: '            content: toolResultMessage(text, { cached: prep.cached, cap: toolResultCap, post: pv }),',
-  to: "            content: (prep.cached ? '（与同回合相同调用结果一致，已复用）\\n' : '') + clampText(pv?.rejected ? `【领域约束】${pv.reason}` : text, toolResultCap),",
+  file: 'src/agent-loop.js',
+  from: '        content: toolResultMessage(text, { cached: prep.cached, cap: toolResultCap, post: pv }),',
+  to: "        content: (prep.cached ? '（与同回合相同调用结果一致，已复用）\\n' : '') + clampText(pv?.rejected ? `【领域约束】${pv.reason}` : text, toolResultCap),",
   expect: ['不得再内联工具结果回填的判据'],
   run: SEC,
 });

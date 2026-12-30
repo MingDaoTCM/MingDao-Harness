@@ -146,7 +146,7 @@ M.mutate({
 // ⑨ emitEvent 不给 appendEvent 传作用域
 M.mutate({
   name: '⑨ emitEvent 不传作用域（子代理事件无 scope，落成 main）',
-  file: 'src/agent.js',
+  file: 'src/agent-loop.js',
   from: '      const r = appendEvent(file, { type, data, ...subagentEventFields(cfg) });',
   to: '      const r = appendEvent(file, { type, data }); // 变异：不写作用域',
   expect: ['端到端：子代理必须在共享侧车写出至少 1 条带 scope 的 compact'],
@@ -156,7 +156,7 @@ M.mutate({
 // ⑩ spawnTask 不传 eventScope
 M.mutate({
   name: '⑩ spawnTask 不传 eventScope（子代理事件落成 main）',
-  file: 'src/agent.js',
+  file: 'src/agent-tasks.js',
   from: '        ...(description ? { subagentLabel: description } : {}), eventScope: EVENT_SCOPE_SUBAGENT, eventAgentId: nextSubagentEventId(),',
   to: '        ...(description ? { subagentLabel: description } : {}), eventAgentId: nextSubagentEventId(), // 变异：不标子代理作用域',
   expect: ['端到端：子代理必须在共享侧车写出至少 1 条带 scope 的 compact'],
@@ -166,7 +166,7 @@ M.mutate({
 // ⑪ spawnTask 不传 eventAgentId
 M.mutate({
   name: '⑪ spawnTask 不传 eventAgentId（子代理事件无法按 agentId 归组）',
-  file: 'src/agent.js',
+  file: 'src/agent-tasks.js',
   from: '        ...(description ? { subagentLabel: description } : {}), eventScope: EVENT_SCOPE_SUBAGENT, eventAgentId: nextSubagentEventId(),',
   to: "        ...(description ? { subagentLabel: description } : {}), eventScope: EVENT_SCOPE_SUBAGENT, eventAgentId: '', // 变异：不传 agentId",
   expect: ['端到端：每条子代理事件都必须带 scope:subagent 与 sub-* 的 agentId'],

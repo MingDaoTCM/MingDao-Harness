@@ -66,8 +66,8 @@ M.mutate({
 M.mutate({
   name: '⑦ 工具执行路径退回同步 writeAudit（agent.js）',
   file: 'src/agent.js',
-  from: '            await writeAuditAsync({',
-  to: '            writeAudit({',
+  from: '      await writeAuditAsync({',
+  to: '      writeAudit({',
   expect: ['agent.js 不得再调用同步 writeAudit('],
   run: RUN,
 });

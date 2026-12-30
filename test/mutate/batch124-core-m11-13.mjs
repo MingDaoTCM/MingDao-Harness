@@ -64,8 +64,8 @@ M.mutate({
 M.mutate({
   name: '⑤ M-11 prefill 预估的 promptTokens 退回不含 toolsTokens',
   file: 'src/agent.js',
-  from: ['          const f = prefillForecast({', '            promptTokens,'].join('\n'),
-  to: ['          const f = prefillForecast({', '            promptTokens: promptTokens - toolsTokens,'].join('\n'),
+  from: ['        prefillForecast,', '        promptTokens,'].join('\n'),
+  to: ['        prefillForecast,', '        promptTokens: promptTokens - toolsTokens,'].join('\n'),
   expect: ['prefill 预告的 promptTokens 必须含 toolsTokens'],
   run: ABO,
 });
@@ -187,7 +187,7 @@ M.mutate({
 // ⑰ turn.end 又按 r.stalled/r.aborted/r.capHit 标志位猜（审计原 bug：截断出口被记成 done）。
 M.mutate({
   name: '⑰ M-13 turn.end 又按标志位猜 status（截断出口被记成 done）',
-  file: 'src/agent.js',
+  file: 'src/agent-loop.js',
   from: "      status: String(r?.status || 'done'),",
   to: "      status: r?.stalled ? 'stalled' : r?.aborted ? 'aborted' : r?.capHit ? 'capped' : 'done', // 变异：按标志猜",
   expect: ['turn.end status 应为 capped'],

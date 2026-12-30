@@ -158,52 +158,52 @@ M.mutate({
 // —— 问题 3：子代理进展算父回合进展 ——
 M.mutate({
   name: '⑫ 子代理进展不再回调父回合（"在干活的子代理"又被算成整轮无进展）',
-  file: 'src/agent.js',
-  from: "      if (typeof cfg?.onSubagentProgress === 'function' && (isToolStep || now - lastSubNotifyAt >= 1000)) {",
-  to: '      if (false) {',
+  file: 'src/agent-loop.js',
+  from: "    if (typeof cfg?.onSubagentProgress === 'function' && (isToolStep || now - lastSubNotifyAt >= 1000)) {",
+  to: '    if (false) {',
   expect: ['父回合不得把', '子代理必须真的跑了 9 轮'],
   run: SEC,
 });
 
 M.mutate({
   name: '⑬ 继承的截止时刻退回 spawn 时刻的绝对快照（误杀正在干活的子代理——真机原 bug）',
-  file: 'src/agent.js',
-  from: '      const d = Math.max(snap, live);',
-  to: '      const d = snap;',
+  file: 'src/agent-loop.js',
+  from: '    const d = Math.max(snap, live);',
+  to: '    const d = snap;',
   expect: ['快照与活值中更晚的那个', '继承的截止时刻必须随父回合进展前移'],
   run: SEC,
 });
 
 M.mutate({
   name: '⑭ 继承的截止时刻不再生效（父回合整轮无进展时子代理树挂死）',
-  file: 'src/agent.js',
-  from: '      const useInherited = inh != null && inh < ownDeadline;',
-  to: '      const useInherited = false;',
+  file: 'src/agent-loop.js',
+  from: '    const useInherited = inh != null && inh < ownDeadline;',
+  to: '    const useInherited = false;',
   expect: ['父回合整轮无进展时子代理必须收口'],
   run: SEC,
 });
 
 M.mutate({
   name: '⑮ 收口原因不再区分（用"自己零进展"的文案冒充父回合收口——真机就谎报过"连续 1 分钟"）',
-  file: 'src/agent.js',
-  from: '          ? inheritedStopNotice({ waitedMs: waited, toolCalls: turnProgress.toolCalls, modelRounds: turnProgress.modelRounds })',
-  to: '          ? noProgressNotice({ waitedMs: waited, toolCalls: turnProgress.toolCalls, modelRounds: turnProgress.modelRounds })',
+  file: 'src/agent-loop.js',
+  from: '        ? inheritedStopNotice({ waitedMs: waited, toolCalls: turnProgress.toolCalls, modelRounds: turnProgress.modelRounds })',
+  to: '        ? noProgressNotice({ waitedMs: waited, toolCalls: turnProgress.toolCalls, modelRounds: turnProgress.modelRounds })',
   expect: ['必须把原因如实回传', '不得用"自己零进展"的文案冒充父回合收口'],
   run: SEC,
 });
 
 M.mutate({
   name: '⑯ 等子代理时"让子代理先响"的宽限被写成 0（父回合抢先掐断，子代理的结论回不来）',
-  file: 'src/agent.js',
-  from: '      const grace = turnProgress.subagent && turnProgress.pendingTool ? SUBAGENT_WAIT_GRACE_MS : 0;',
-  to: '      const grace = 0;',
+  file: 'src/agent-loop.js',
+  from: '    const grace = turnProgress.subagent && turnProgress.pendingTool ? SUBAGENT_WAIT_GRACE_MS : 0;',
+  to: '    const grace = 0;',
   expect: ['父回合等子代理时必须留一点宽限'],
   run: SEC,
 });
 
 M.mutate({
   name: '⑰ task 工具结果不再回传子代理自己的进度（轮次/工具调用）',
-  file: 'src/agent.js',
+  file: 'src/agent-tasks.js',
   from: '      ? `已跑 ${Number(subTp.modelRounds) || 0} 轮 / ${Number(subTp.toolCalls) || 0} 次工具调用` +',
   to: '      ? `` +',
   expect: ['task 工具结果必须带上子代理自己的进度'],
@@ -212,7 +212,7 @@ M.mutate({
 
 M.mutate({
   name: '⑱ task 工具结果不再区分两种收口原因（子代理卡住 vs 父回合整轮无进展）',
-  file: 'src/agent.js',
+  file: 'src/agent-tasks.js',
   from: "        (subTp.stallCause === 'inherited' ? '（因父回合整轮无进展而收口）' : subTp.stalled ? '（子代理自身无进展而收口）' : '')",
   to: "        ''",
   expect: ['task 工具结果必须区分两种收口原因'],

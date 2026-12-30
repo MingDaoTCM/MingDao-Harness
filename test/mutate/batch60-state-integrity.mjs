@@ -18,12 +18,12 @@ const SUITE = () => M.suite('test/state-integrity.js');
 // ① M-10：工具进展不再复位 → 「空-有进展-空-空」被累计成 3 次非连续空轮，误判中止
 M.mutate({
   name: '① M-10 工具进展不复位 emptyRounds（非连续空轮被累计中止）',
-  file: 'src/agent.js',
+  file: 'src/agent-loop.js',
   from: [
-    '          // v0.6.28（M-10）：有进展的工具轮复位空轮计数（失败/重复调用不算进展，与看门狗同判据）。',
-    '          if (toolOk && repeatedBefore === 0) emptyRounds = 0;',
+    '    // v0.6.28（M-10）：有进展的工具轮复位空轮计数（失败/重复调用不算进展，与看门狗同判据）。',
+    '    if (toolOk && repeatedBefore === 0) resetEmptyRounds();',
   ].join('\n'),
-  to: '          // 变异：有进展的工具轮不再复位 emptyRounds',
+  to: '    // 变异：有进展的工具轮不再复位 emptyRounds',
   expect: ['空-有进展-空-空'],
   run: SUITE,
 });

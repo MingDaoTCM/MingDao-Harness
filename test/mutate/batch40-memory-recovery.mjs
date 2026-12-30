@@ -93,7 +93,7 @@ M.mutate({
 
 M.mutate({
   name: '⑧ 创建 agent 时不做 n_ctx clamp（明知装不下还发请求）',
-  file: 'src/agent.js',
+  file: 'src/agent-loop.js',
   from: `  const budgetClamp = clampContextBudgetToEngine({
     contextBudget: safeB,
     configuredBudget: Number(cfg?.contextBudget) > 0 ? Number(cfg.contextBudget) : null,

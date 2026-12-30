@@ -80,12 +80,12 @@ M.mutate({
 // ⑤ P1：io.renderTool 不再单独 try → 渲染抛错中断收尾（审计/账本/tool 回填全丢）。
 M.mutate({
   name: '⑤ finishTool 的 io.renderTool 单独 try 被删（渲染抛错中断收尾）',
-  file: AGENT,
+  file: 'src/agent-loop.js',
   from: [
-    '          try { io.renderTool(prep.name, prep.args, result, ms); }',
-    '          catch (/** @type {any} */ renderErr) { warnRenderToolFailure(io, prep, renderErr); }',
+    '    try { io.renderTool(prep.name, prep.args, result, ms); }',
+    '    catch (/** @type {any} */ renderErr) { warnRenderToolFailure(io, prep, renderErr); }',
   ].join('\n'),
-  to: '          io.renderTool(prep.name, prep.args, result, ms); // 变异：渲染不再单独 try',
+  to: '    io.renderTool(prep.name, prep.args, result, ms); // 变异：渲染不再单独 try',
   expect: ['io.renderTool 必须单独包 try'],
   run: TURN_SUITE,
 });

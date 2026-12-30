@@ -53,7 +53,7 @@ M.mutate({
 
 M.mutate({
   name: '④ 学习值不生效（下一回合仍按配置预算起手）',
-  file: 'src/agent.js',
+  file: 'src/agent-loop.js',
   from: `  const learnedApplied = Boolean(learnedBudget > 0 && learnedBudget < configuredBudget);`,
   to: `  const learnedApplied = false; /* 变异：不采用端点学习值 */`,
   expect: ['取学习值'],
@@ -62,7 +62,7 @@ M.mutate({
 
 M.mutate({
   name: '⑤ 子代理不继承父回合压缩后的预算/输出上限',
-  file: 'src/agent.js',
+  file: 'src/agent-tasks.js',
   from: `        contextBudget: Math.min(currentTurnBudget ?? budget, 64000),
         maxOutputTokens: currentTurnMaxOutput ?? maxOutput,`,
   to: `        contextBudget: Math.min(budget, 64000),
