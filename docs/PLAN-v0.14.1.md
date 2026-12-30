@@ -16,6 +16,7 @@
 - `desktop/update-verify.js`、`desktop/main.js`、`desktop/preload.cjs`、`src/web/app.js`、`src/web/index.html`
 - 测试：`test/desktop-update-guard.js`、`test/desktop-menu-help.js`、`test/prompt-enhance.js`、`test/desktop-origin-ipc.js`、`test/desktop-file-actions.js`；变异 `batch138`/`batch139` 新增，`batch125`/`batch133`/`batch134` 重锚
 - **不改**：`packs/**`、配置 schema、协议字段、命令/参数、数据结构
+- 顺带 test-only：`test/app-cost-breakdown.js` ⑧ 冻结 `Date.now` 到 OFFPEAK，修高峰时段（北京时间 9–12/14–18 点）token 价 2× 导致的时段 flaky（不改产品计价）
 
 ## 3. 升级注意
 

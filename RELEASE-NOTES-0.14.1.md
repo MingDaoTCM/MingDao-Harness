@@ -39,6 +39,7 @@
 - typecheck 0 / typecheck:strict 0 / doc-lint ✓ / preflight ✓ / smoke ✓ / run-all **126/126** / 视觉门禁 **108/108**
 - 变异 **1622 → 1652 条 / 127 批**（新增 `batch138` 13 条、`batch139` 17 条；`batch125`/`batch133`/`batch134` 重锚；`mutate:shard` 4/4 片全中）
 - run-all 套件数不变（**126**）：回归断言并入既有 `desktop-update-guard` / `desktop-menu-help` / `prompt-enhance` / `desktop-origin-ipc` / `desktop-file-actions`，未新增套件文件。
+- **测试时段 flaky 修复（test-only）**：`test/app-cost-breakdown.js` ⑧ 用 `handleApp`（其 `requestStartAt=Date.now()`）却按 OFFPEAK（空闲时段）算 token 期望；北京时间工作日 09:00–12:00 / 14:00–18:00 是高峰（2× 价）→ 白天跑必红、夜里跑绿（v0.13.0 起的潜在问题，CI 在高峰时段也会撞上）。修：该段把 `Date.now` 临时钉到 OFFPEAK 时间戳（`withFrozenNow`），不改变产品计价口径；本机高峰时段（09:30 北京时间）复跑通过。
 
 ## 4. 未做 / 未验证（如实）
 

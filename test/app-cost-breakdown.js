@@ -46,6 +46,20 @@ const eq = (/** @type {any} */ a, /** @type {any} */ b, /** @type {string} */ ms
 const approx = (/** @type {number} */ a, /** @type {number} */ b, /** @type {string} */ msg) => {
   assert.ok(Math.abs(a - b) < 1e-9, `${msg}（${a} ≠ ${b}）`);
 };
+// v0.14.1（时段 flaky 修复）：CLI handleApp 以 Date.now() 作 requestStartAt（峰谷计价锚点），而本套件按
+// OFFPEAK（周六空闲）算 token 期望；北京时间工作日 09:00–12:00 / 14:00–18:00 是高峰（2× 价），
+// 于是同样的代码白天跑就红、夜里跑就绿（v0.13.0 起的潜在时段依赖，CI 在高峰时段也会撞上）。
+// 需要断言 token 期望的 CLI 段把时钟临时钉到 T（OFFPEAK），跑完恢复——消除时段 flaky，不改产品口径。
+/** @param {number} ts @param {() => Promise<any>} fn */
+const withFrozenNow = async (ts, fn) => {
+  const realNow = Date.now;
+  Date.now = () => ts;
+  try {
+    return await fn();
+  } finally {
+    Date.now = realNow;
+  }
+};
 
 // 2026-07-04 是周六 → 北京时间全天空闲时段（峰谷口径确定）；requestStartAt 与 breakdown date 同锚点。
 const OFFPEAK = new Date('2026-07-04T04:00:00Z');
@@ -238,7 +252,7 @@ const TOKEN_COST = P.estimateCost(MODEL, 1200, 100, { hit: 200, miss: 1000 }, OF
 
   // CLI 带富解析文件（PDF）：页数拿不到 → entry.costBreakdown.complete=false，token 价照旧。
   resetStats();
-  const r = await handleApp('app', ['读这个 PDF', '--file', 'doc.pdf'], {
+  const r = await withFrozenNow(T, () => handleApp('app', ['读这个 PDF', '--file', 'doc.pdf'], {
     cfg: CFG,
     resolveProviderConfig: () => PC_OK,
     readFile: () => new Uint8Array([1, 2, 3]),
@@ -247,7 +261,7 @@ const TOKEN_COST = P.estimateCost(MODEL, 1200, 100, { hit: 200, miss: 1000 }, OF
     checkCostGuard: () => null,
     streamAppChat: async () => ({ ok: true, text: '摘要', thinking: '', title: '', searches: [], citations: [], fetches: [], usage: USAGE, stopReason: 'end_turn' }),
     out: { write() {}, print() {} },
-  });
+  }));
   eq(r, true, '带富解析文件的 app 调用应成功');
   let e = lastStats();
   eq([e.costBreakdown.filePages, e.costBreakdown.complete, e.costBreakdown.missing.includes('filePages')], [null, false, true], 'CLI 富解析文件：filePages=null → complete:false');
@@ -256,7 +270,7 @@ const TOKEN_COST = P.estimateCost(MODEL, 1200, 100, { hit: 200, miss: 1000 }, OF
 
   // 只带 user_data（md/txt）→ 不按页计费 → filePages=0 已知。
   resetStats();
-  await handleApp('app', ['读这个 md', '--file', 'notes.md'], {
+  await withFrozenNow(T, () => handleApp('app', ['读这个 md', '--file', 'notes.md'], {
     cfg: CFG,
     resolveProviderConfig: () => PC_OK,
     readFile: () => new Uint8Array([1, 2, 3]),
@@ -265,7 +279,7 @@ const TOKEN_COST = P.estimateCost(MODEL, 1200, 100, { hit: 200, miss: 1000 }, OF
     checkCostGuard: () => null,
     streamAppChat: async () => ({ ok: true, text: '摘要', thinking: '', title: '', searches: [], citations: [], fetches: [], usage: USAGE, stopReason: 'end_turn' }),
     out: { write() {}, print() {} },
-  });
+  }));
   e = lastStats();
   eq([e.costBreakdown.filePages, e.costBreakdown.complete, e.costComplete], [0, true, true], 'user_data 文件不按页计费 → filePages=0、complete:true');
   ok('⑧ 文件按页：富解析页数未知 → filePages:null/complete:false；user_data → 0；已知 2000 页 = ¥3');
