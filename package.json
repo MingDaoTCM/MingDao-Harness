@@ -64,6 +64,7 @@
   "scripts": {
     "start": "node src/cli.js",
     "test": "node test/run-all.mjs",
+    "test:e2e:playwright": "playwright test --config test/e2e-playwright/playwright.config.js",
     "typecheck": "tsc -p tsconfig.full.json",
     "prepublishOnly": "node test/smoke.js && node test/e2e-local.js && node test/e2e-schedule.js",
     "desktop": "npm --prefix desktop start",
@@ -87,6 +88,7 @@
     "release:sha256sums": "node scripts/gen-sha256sums.mjs"
   },
   "devDependencies": {
+    "@playwright/test": "1.66.1",
     "@types/node": "^26.2.0",
     "typescript": "^7.0.2"
   }

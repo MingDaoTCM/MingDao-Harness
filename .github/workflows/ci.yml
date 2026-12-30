@@ -1200,3 +1200,34 @@ jobs:
         # 拉已废弃的 `tsc` 存根（退出 1、无 error 行），门禁会以「0 条错误」假绿。
         # 直接跑 npm ci 装好的本地编译器，路径固定、无 registry 访问。
         run: node ./node_modules/typescript/bin/tsc -p tsconfig.full.json
+
+  # R-04：Playwright 真浏览器 e2e（Chromium headless，4 条旅程）。单独一条 Linux 腿（非 macOS）：
+  # ① 浏览器下载/运行需 `--with-deps` 装系统图形依赖，塞进 90 分钟的矩阵腿会放大抖动；
+  # ② 被验的 4 条 WebUI 旅程（发送/权限/应用模式/设置/增强提示词）与平台无关，Linux 单腿即可覆盖；
+  # ③ 套件自己起临时 MINGDAO_HOME + mock OpenAI/Anthropic 端点 + WebUI 服务，零外部网络。
+  # 失败沿用注解包装，把断言原文暴露到 GitHub 页面（与其它端到端步骤同一口径）。
+  playwright-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 20
+      - name: 安装依赖（含 @playwright/test）
+        run: npm ci --no-audit --no-fund
+      - name: 安装 Chromium 与系统依赖
+        run: npx playwright install --with-deps chromium
+      - name: Playwright 真浏览器 e2e（4 条旅程）
+        shell: bash
+        run: |
+          set +e
+          npm run test:e2e:playwright > /tmp/pw.out 2>&1
+          code=$?
+          cat /tmp/pw.out
+          if [ $code -ne 0 ]; then
+            msg=$(grep -A6 -m1 -E 'Error:|✘|failed|Timed out|AssertionError' /tmp/pw.out | tr '\n' ' ' | tr -s ' ' | cut -c1-700)
+            [ -n "$msg" ] || msg=$(tail -c 500 /tmp/pw.out | tr '\n' ' ')
+            echo "::error title=playwright e2e 失败::$msg"
+          fi
+          exit $code
