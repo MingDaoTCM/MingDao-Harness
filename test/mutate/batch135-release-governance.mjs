@@ -280,11 +280,11 @@ M.mutate({
 
 // ㉕ srcFiles 元数据回退到 103：L-04 的旧元数据回归
 M.mutate({
-  name: '㉕ coverage：baseline.srcFiles 108 → 103（L-04 元数据回退）',
+  name: '㉕ coverage：baseline.srcFiles 112 → 103（L-04 元数据回退）',
   file: 'scripts/coverage-baseline.json',
-  from: '  "srcFiles": 108,\n  "note": "v0.14.0 元数据刷新',
-  to: '  "srcFiles": 103,\n  "note": "v0.14.0 元数据刷新',
-  expect: ['基线 srcFiles 必须更新为 v0.13.2 实测的 108'],
+  from: '  "srcFiles": 112,\n  "note": "v0.15.0 元数据刷新',
+  to: '  "srcFiles": 103,\n  "note": "v0.15.0 元数据刷新',
+  expect: ['基线 srcFiles 必须更新为 v0.14.2+v0.15.0 M-08 实测的 112'],
   run: GOV,
 });
 

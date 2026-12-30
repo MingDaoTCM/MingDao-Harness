@@ -130,9 +130,9 @@ M.mutate({
 M.mutate({
   name: '⑪ SECURITY.md 当前支持版本退回 0.6.x（M-10 回归）',
   file: 'SECURITY.md',
-  from: '| **0.12.x** (current: **0.12.5**) | Yes |',
+  from: '| **0.14.x** (current: **0.14.2**) | Yes |',
   to: '| **0.6.x** (current: **0.6.30**) | Yes |',
-  expect: ['SECURITY.md 的当前支持版本必须写 0.12.x'],
+  expect: ['SECURITY.md 的当前支持版本必须写 0.14.x'],
   run: RELEASE_SCRIPTS,
 });
 
