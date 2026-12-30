@@ -50,4 +50,5 @@
 - M-08 结构拆分等仍按 `docs/PLAN-v0.14.0.md` 推后至 v0.15.0。
 
 ## 状态记录
+- 2026-12-30T02:20:44.224Z | 状态：已发布 | commit：8d35b0681a803ccddaa49a5007c7486244b7767e | runner：local/darwin/node24 | by：agent-60 | note：v0.14.1 版本 bump 提交；tag v0.14.1 随此树打
 
