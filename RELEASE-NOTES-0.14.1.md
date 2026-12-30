@@ -1,6 +1,6 @@
 # MingDao Harness v0.14.1 发布说明
 
-> 状态：**待发布**（tag `v0.14.1`）
+> 状态：**已发布**（tag `v0.14.1`）
 > 主题：**用户反馈两项修复：macOS 桌面版「立即重启安装」空转 + 帮助 5 项界面找不到**
 > 性质：**patch（紧急修复）**——无新配置/协议/数据结构，不改 packs；仅缺陷修复 + 测试/文档同步
 > 依据：用户 2026-12-30 反馈 + 本机 `~/.mingdao/logs/desktop.log` 证据
@@ -34,9 +34,11 @@
   - `autoHideMenuBar` / `win.setMenuBarVisibility(false)` 改为**仅 Windows/Linux**（`process.platform !== 'darwin'`）：macOS 系统全局菜单栏（appMenu + 帮助）永不隐藏；Windows/Linux 仍默认隐藏、Alt 唤出「帮助」。
 - **回归测试**：`test/prompt-enhance.js`、`test/desktop-menu-help.js` 更新旧契约（原「桌面壳必须隐藏帮助按钮」→ 新「桌面壳也显示」），新增 5 项与原生 `HELP_MENU_ITEMS` 一致性、`mdh:check-updates` 受信校验与触发、菜单栏平台条件断言；`test/desktop-origin-ipc.js` / `test/desktop-file-actions.js` 的 preload 白名单 3→4 键；变异批 `batch139` 覆盖帮助可见性/桌面检查更新 IPC/菜单栏平台条件；`batch133 ⑲⑳`、`batch134 ㉔` 重锚。
 
-## 3. 门禁（本机）
+## 3. 门禁（本机 + CI 实测）
 
 - typecheck 0 / typecheck:strict 0 / doc-lint ✓ / preflight ✓ / smoke ✓ / run-all **126/126** / 视觉门禁 **108/108**
+- **CI 实测**（run `52656776596` @ `1bf9f3b`，attempt 1）：六腿全绿 **33m37s**（ubuntu20 33m29 / ubuntu24 26m04 / windows 23m06 / ubuntu18 20m36 / ubuntu22 20m14 / **macOS 14m33**）；dependency-audit ✓；`visual` 4 组合 / 20 屏 / **108/108** ✓（attempt 1，1m11s）；Windows shard3 **32 批全过**；新批 `batch138` 13/13（ubuntu22）、`batch139` 17/17（macOS/ubuntu18）；Linux 三腿 38 套件步 ✓；**coverage 76.1%**（29294/38504 code-lines；基线 74.8%，**+1.3pp**）· all-lines 53% · functions 82.9%。
+- **本机全量变异**：**1652 条 / 127 批，4/4 片全中**（shard0 31 批、shard1 32、shard2 32、shard3 32；零逃逸 / 零跳过）。
 - 变异 **1622 → 1652 条 / 127 批**（新增 `batch138` 13 条、`batch139` 17 条；`batch125`/`batch133`/`batch134` 重锚；`mutate:shard` 4/4 片全中）
 - run-all 套件数不变（**126**）：回归断言并入既有 `desktop-update-guard` / `desktop-menu-help` / `prompt-enhance` / `desktop-origin-ipc` / `desktop-file-actions`，未新增套件文件。
 - **测试时段 flaky 修复（test-only）**：`test/app-cost-breakdown.js` ⑧ 用 `handleApp`（其 `requestStartAt=Date.now()`）却按 OFFPEAK（空闲时段）算 token 期望；北京时间工作日 09:00–12:00 / 14:00–18:00 是高峰（2× 价）→ 白天跑必红、夜里跑绿（v0.13.0 起的潜在问题，CI 在高峰时段也会撞上）。修：该段把 `Date.now` 临时钉到 OFFPEAK 时间戳（`withFrozenNow`），不改变产品计价口径；本机高峰时段（09:30 北京时间）复跑通过。

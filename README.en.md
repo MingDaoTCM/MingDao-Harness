@@ -19,7 +19,7 @@ does not cover (this file is written so a reviewer can decide that, not to make 
 than it is).
 
 - Node.js **>= 18.17** (`package.json` `engines`), no build step, no npm runtime dependencies.
-- Current release: **0.14.0** · License: **MIT**.
+- Current release: **0.14.1** · License: **MIT**.
 - Repo: <https://github.com/MingDaoTCM/MingDao-Harness> · Package: `mingdao-harness` on npm.
 
 ## Quickstart (3 steps)
@@ -32,10 +32,10 @@ npm i -g mingdao-harness
 ```
 
 Linux / macOS one-line installer — **pinned to the release tag**, not `main` (Gitee / GitCode /
-GitHub mirrors are listed in the Chinese [`README.md`](README.md); GitHub example for v0.14.0):
+GitHub mirrors are listed in the Chinese [`README.md`](README.md); GitHub example for v0.14.1):
 
 ```bash
-curl -fsSL -o /tmp/mingdao-install.sh https://raw.githubusercontent.com/MingDaoTCM/MingDao-Harness/v0.14.0/install.sh && bash /tmp/mingdao-install.sh github
+curl -fsSL -o /tmp/mingdao-install.sh https://raw.githubusercontent.com/MingDaoTCM/MingDao-Harness/v0.14.1/install.sh && bash /tmp/mingdao-install.sh github
 ```
 
 Upgrade afterwards with `mingdao update` (git installs) or `npm update -g mingdao-harness` (npm installs).
