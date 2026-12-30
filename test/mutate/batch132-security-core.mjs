@@ -105,12 +105,16 @@ M.mutate({
     args.push('--ro-bind', cwd, cwd);
   }
   // ★ 遮蔽必须排在 cwd bind 之后：bwrap 后挂载优先，借此压住 \`--bind $HOME $HOME\` 等更早的挂载。
-  for (const p of sandboxMaskPaths({ home: opts?.home, mdhHome: opts?.mdhHome, exists: opts?.exists })) {
+  // v0.15.0（RR-2）：cwd 落在 $MINGDAO_HOME 内时改用单文件/子目录遮蔽（避免整目录 tmpfs 清空 cwd）。
+  const mdh = opts?.mdhHome || mingdaoHome();
+  const cwdAbs = path.resolve(cwd);
+  const cwdInsideMdh = mdh ? (cwdAbs === mdh || cwdAbs.startsWith(mdh + path.sep)) : false;
+  for (const p of sandboxMaskPaths({ home: opts?.home, mdhHome: opts?.mdhHome, exists: opts?.exists, mdhFilesOnly: cwdInsideMdh })) {
     if (isDirectory(p)) args.push('--tmpfs', p);
     else args.push('--ro-bind', '/dev/null', p);
   }`,
   to: `  // 变异：遮蔽排在 cwd bind 之前——\`--bind $HOME $HOME\` 会把遮蔽盖回去
-  for (const p of sandboxMaskPaths({ home: opts?.home, mdhHome: opts?.mdhHome, exists: opts?.exists })) {
+  for (const p of sandboxMaskPaths({ home: opts?.home, mdhHome: opts?.mdhHome, exists: opts?.exists, mdhFilesOnly: false })) {
     if (isDirectory(p)) args.push('--tmpfs', p);
     else args.push('--ro-bind', '/dev/null', p);
   }
@@ -149,8 +153,8 @@ M.mutate({
 M.mutate({
   name: '⑩ sandboxMaskPaths 不遮蔽 $MINGDAO_HOME',
   file: BASH,
-  from: '  if (mdh) candidates.push(mdh);',
-  to: '  // 变异：不遮蔽 $MINGDAO_HOME',
+  from: '      candidates.push(mdh);',
+  to: '      // 变异：不遮蔽 $MINGDAO_HOME',
   expect: ['遮蔽名单应含 MINGDAO_HOME'],
   run: SANDBOX,
 });
