@@ -1,6 +1,6 @@
 # MingDao Harness v0.14.2 发布说明
 
-> 状态：**已发布**（tag `v0.14.2`）
+> 状态：**已验证**（tag `v0.14.2`）
 > 主题：**用户反馈两项修复（v0.14.1 内容首发）：macOS 桌面版「立即重启安装」空转 + 帮助 5 项界面找不到**
 > 性质：**patch（紧急修复）**——无新配置/协议/数据结构，不改 packs；仅缺陷修复 + 测试/文档同步
 > 依据：用户 2026-12-30 反馈 + 本机 `~/.mingdao/logs/desktop.log` 证据
@@ -59,3 +59,4 @@
 ## 状态记录
 - 2026-12-30T11:40:00.000Z | 状态：未发布 | commit：cdea08b4c912d73f4bc7e12265931724f213c645 | runner：github-actions/desktop-tag-run-52662038880 | by：agent-60 | note：v0.14.1 tag 未发布（Desktop mutate(3) test-only 锚点失败 → publish skipped，无任何产物）；bb5e1a4 修 batch135 锚点；tag 保留不移动，内容由 v0.14.2 首发（先例 v0.6.36→v0.6.37）
 - 2026-12-30T04:24:24.596Z | 状态：已发布 | commit：3726620fd3b54f48e0f8ef5401c9e2787647b701 | runner：local/darwin/node24 | by：agent-60 | note：v0.14.2 版本 bump 提交（v0.14.1 未发布，内容由 v0.14.2 首发）；tag v0.14.2 随此树打
+- 2026-12-30T05:32:32.908Z | 状态：已验证 | commit：5f0c861b521bf3cf69ce1ce3a5aff5eb59806718 | runner：local/darwin/node24 | by：verify-release | note：verify-release：四平台/feed/npm 一致性校验通过
