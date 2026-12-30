@@ -191,21 +191,25 @@ M.mutate({
 // ─────────────────────────────────────────────────────────────────────────────
 
 // ⑰ README Gitee 安装命令回退 main：引导脚本变回可变分支
+// v0.14.1（tag 树实测）：锚点不写死版本号（此前写 raw/v0.14.0 → bump 后 README 变 v0.14.1，
+// 变异点找不到 → shard 失败）。只替换 `.../raw/` 前缀为 `.../raw/main/`，bump 后仍能命中；
+// 回退结果含 `raw/main`，由 release-governance 的「不得出现 raw/main」断言捕获。
 M.mutate({
-  name: '⑰ README：Gitee 安装命令从 raw/v0.14.0 回退到 raw/main（M-14 回归）',
+  name: '⑰ README：Gitee 安装命令从 raw/<tag> 回退到 raw/main（M-14 回归）',
   file: 'README.md',
-  from: 'curl -fsSL -o /tmp/mingdao-install.sh https://gitee.com/MingDaoTCM/MingDao-harness/raw/v0.14.0/install.sh && bash /tmp/mingdao-install.sh gitee',
-  to: 'curl -fsSL -o /tmp/mingdao-install.sh https://gitee.com/MingDaoTCM/MingDao-harness/raw/main/install.sh && bash /tmp/mingdao-install.sh gitee',
-  expect: ['README 不得再引导 raw/main/install.sh'],
+  from: 'https://gitee.com/MingDaoTCM/MingDao-harness/raw/',
+  to: 'https://gitee.com/MingDaoTCM/MingDao-harness/raw/main/',
+  expect: ['README 不得再出现 raw/main'],
   run: GOV,
 });
 
 // ⑱ README 去掉「tag 固定版本」说明：用户不知道装的是钉定版本 / 升级走 mingdao update
+// v0.14.1：锚点只取到冒号前，不写死版本号（bump 后仍命中）。
 M.mutate({
   name: '⑱ README：删除「tag 固定版本」说明（安装处不再提示钉 tag 与升级方式）',
   file: 'README.md',
-  from: '> **tag 固定版本**：上面 URL / 克隆命令里的 `v0.14.0` 是发布 tag',
-  to: '> **版本说明**：上面 URL / 克隆命令里的 `v0.14.0` 是发布 tag',
+  from: '> **tag 固定版本**：上面 URL / 克隆命令里的',
+  to: '> **版本说明**：上面 URL / 克隆命令里的',
   expect: ['README 必须注明「tag 固定版本」'],
   run: GOV,
 });
