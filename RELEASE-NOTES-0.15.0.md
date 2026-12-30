@@ -1,6 +1,6 @@
 # MingDao Harness v0.15.0 发布说明
 
-> 状态：**已发布**（tag `v0.15.0`）
+> 状态：**已验证**（tag `v0.15.0`）
 > 主题：**v0.14.2 审计修复（R-01..R-09 / RR-2..RR-6）+ 输入框 UI 去重 + M-08 结构拆分（agent.js）+ Playwright e2e + live 契约扩展 + 修复「关于」版本获取失败**
 > 性质：**minor**（含结构拆分、真浏览器 e2e、live 契约扩展、输入框 UI 变化）
 > 依据：`MingDao-Harness-v0.14.2-代码审计报告.md`、`MingDao-Harness-v0.14.2-输入框UI优化示意.html`；分诊 `docs/PLAN-v0.15.0.md`
@@ -82,4 +82,5 @@
 
 ## 状态记录
 - 2026-12-30T16:21:50.834Z | 状态：已发布 | commit：41b1f7988e91445d872817eb5bba83790d81dcc7 | runner：local/darwin/node24 | by：agent-60 | note：v0.15.0 版本 bump 提交；tag v0.15.0 随此树打
+- 2026-12-30T18:02:27.598Z | 状态：已验证 | commit：e1ddbf1e9803843976840faa942cadfd50afbbfa | runner：local/darwin/node24 | by：verify-release | note：verify-release：四平台/feed/npm 一致性校验通过
 
