@@ -1,0 +1,34 @@
+{
+  "title": "中医十问采集协议（参考）",
+  "fields": [
+    "zhushu",
+    "zhenduan",
+    "hanre",
+    "han",
+    "toushen",
+    "erbian",
+    "yinshi",
+    "xiongfu",
+    "kouke",
+    "jiubing"
+  ],
+  "fieldLabels": {
+    "zhushu": "主诉",
+    "zhenduan": "问诊经过",
+    "hanre": "寒热",
+    "han": "汗",
+    "toushen": "头身",
+    "erbian": "二便",
+    "yinshi": "饮食",
+    "xiongfu": "胸腹",
+    "kouke": "口渴",
+    "jiubing": "旧病"
+  },
+  "rules": [
+    "缺项必须继续追问，不得编造（completeness 约束会拒绝缺项结果）",
+    "只归纳患者自述事实，不输出诊断结论与疗效承诺（output-forbid 约束）",
+    "读取任一患者记录必须带 patientId（tool-arg-require 约束）",
+    "患者记录只写入包私有 storage（<home>/packs/tcm-intake/data），不写任意路径"
+  ],
+  "boundary": "本 Pack 为领域参考实现，不构成医疗建议；受控 API 强制不等于进程沙箱（pack.mjs 仍与宿主同进程）。"
+}

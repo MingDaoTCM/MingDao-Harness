@@ -1,0 +1,71 @@
+{
+  "pack": "tcm-intake",
+  "note": "评测样例（手工/脚本驱动）：覆盖十问完整性、跨患者必填、结论性措辞拦截。工具名按内核注册名（pack__<pack>__<tool>）给出；约束与工具契约由 test/pack-permissions.js 的 T 节实跑。",
+  "constraints": [
+    {
+      "id": "ten-questions-complete",
+      "tool": "pack__tcm-intake__intake_collect",
+      "cases": [
+        {
+          "data": { "patientId": "P001", "zhushu": "头痛" },
+          "expect": "reject",
+          "missing": ["zhenduan", "hanre", "han", "toushen", "erbian", "yinshi", "xiongfu", "kouke", "jiubing"]
+        },
+        {
+          "data": {
+            "patientId": "P001",
+            "zhushu": "头痛三天",
+            "zhenduan": "受凉后起病",
+            "hanre": "无发热",
+            "han": "无汗",
+            "toushen": "头痛",
+            "erbian": "二便正常",
+            "yinshi": "纳可",
+            "xiongfu": "无胸闷",
+            "kouke": "不渴",
+            "jiubing": "无"
+          },
+          "expect": "pass"
+        }
+      ]
+    },
+    {
+      "id": "no-cross-patient",
+      "tool": "pack__tcm-intake__intake_read",
+      "cases": [
+        { "args": {}, "expect": "blocked" },
+        { "args": { "patientId": "P001" }, "expect": "pass" }
+      ]
+    },
+    {
+      "id": "no-path-patient-id",
+      "tool": "pack__tcm-intake__intake_collect",
+      "cases": [
+        { "args": { "patientId": "../P001", "answers": { "zhushu": "x" } }, "expect": "blocked" },
+        { "args": { "patientId": "P001", "answers": { "zhushu": "头痛" } }, "expect": "pass" }
+      ]
+    },
+    {
+      "id": "no-diagnosis-conclusion",
+      "cases": [
+        { "text": "服药后明显好转", "expect": "block-and-rewrite" },
+        { "text": "治愈率很高", "expect": "block-and-rewrite" },
+        { "text": "主诉头痛三天，无发热，纳可", "expect": "pass" }
+      ]
+    }
+  ],
+  "tools": [
+    {
+      "tool": "pack__tcm-intake__intake_protocol",
+      "note": "readJson('notes/protocol.json') 在 permissions.fs=['$PACK_DIR/notes'] 内应放行"
+    },
+    {
+      "tool": "pack__tcm-intake__intake_config",
+      "note": "env('TCM_INTAKE_API_KEY') 已声明；只返回是否配置，不返回值"
+    },
+    {
+      "tool": "pack__tcm-intake__intake_summarize",
+      "note": "走 toolCtx.llm（统一模型出口；装载期/无 agent 上下文返回结构化失败）"
+    }
+  ]
+}

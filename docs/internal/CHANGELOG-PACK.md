@@ -6,6 +6,37 @@
 兼容策略：同一 major 内向后兼容（minor 只增不改）；支持窗口 = 最近 2 个 minor。
 任何改动必须同步更新 `PACK-API.md` 与兼容性矩阵。
 
+## v1.2（2026-12-31，随内核 v0.16.0）— 受控能力面落地 + permissions 强制（A-3/E-1 第一刀）
+
+**兼容性**：只增不改。旧 Pack 不使用新能力时行为不变；直接 node 访问仍不受约束（同进程）。
+新增 `permissions` 强制只作用于受控 API；新增 CLI flag `--isolation`。
+
+- **受控能力面实现并强制**：`createPack(ctx)` 与工具 `run(args, toolCtx)` 现在提供
+  readJson / writeJsonAtomic / fetch / env / audit / storage（+ 既有的 `toolCtx.llm`）：
+  - `permissions.fs`：目录/文件前缀（相对 packDir；支持 `~` / `$HOME` / `<home>` / `$PACK_DIR`；
+    声明末尾 `/**`、`/*` 按目录前缀处理）；realpath 后按路径分隔符边界比较；`..` 越界、符号链接逃逸拒绝；
+  - `permissions.net`：精确 host 或 `*.example.com` 通配（通配不匹配裸域），仅 http/https，
+    重定向手动逐跳复检；未声明域直接拒绝且**不调用 fetch**；
+  - `permissions.env`：键名精确匹配（区分大小写）；
+  - 未声明/空数组 = 全部拒绝（fail-closed）；非法声明项忽略并加载告警；
+  - 拒绝统一返回 `{ok:false, code:'PACK_PERMISSION_DENIED', error, capability, requested, declared}` +
+    `console.warn` + `audit.jsonl`（`kind:'pack-permission-denied'`）。
+- **装载期 `ctx.llm` 更正**：明确抛错（`code:'PACK_CTX_LLM_UNAVAILABLE'`）并指向工具执行期 `toolCtx.llm`；
+  此前文档写成 `ctx.llm()` 可调用，与实现不符。
+- **`ctx` / `toolCtx` 补齐**：`ctx.cfg` = 生效配置的脱敏深冻结快照；`ctx.storage` 位于
+  `<MINGDAO_HOME>/packs/<name>/data`（独立于 permissions.fs）；工具期包装层实时转发 `signal` 等 getter、
+  保持冻结且不泄漏 permission/spawnTask/provider/io。
+- **告警口径更新**：从「permissions 只是声明、内核不据此强制」改为「受控 API 已强制；直接
+  `import node:fs` / 全局 `fetch` / `process.env` 仍与宿主同进程、不受内核约束」。静态扫描把
+  `ctx.fetch(` / `toolCtx.fetch(` 视为受控 API（不计直接全局 fetch）。
+- **CLI**：`mingdao pack verify <dir> --isolation` 输出纯静态隔离等级报告（不执行 `pack.mjs`）；
+  `--runtime` 先打印同一份静态报告，再走既有运行时契约校验（**会执行 `pack.mjs`**，H-9 语义不变）；
+  不带 flag 的输出与行为不变。
+- **参考 Pack**：新增 `packs/tcm-intake`（十问完整性、跨患者必填、结论性措辞拦截、受控 API、`eval/cases.json` 样例）。
+- **仍未实现（诚实边界）**：进程级隔离（worker/子进程）、直接 fs/fetch/env 拦截、
+  `permissions.fs` 与 `config.fsAllowDirs` 交叉校验、受控 fetch 的 SSRF/出网闸门与账本 `purpose` 强制入账、
+  注册表签名、storage 加密。详见 `PACK-API.md §10`。
+
 ## v1.1（2026-09-11，随内核 v0.6.0）— 约束引擎勘误与收紧
 
 **兼容性**：`result-forbid` 属**补实现**（PACK-API.md 的 v1 表格本就列出它，但 kind 集合与引擎都没有）；

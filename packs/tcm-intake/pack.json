@@ -1,0 +1,32 @@
+{
+  "apiVersion": 1,
+  "name": "tcm-intake",
+  "displayName": "中医十问采集（参考 Pack）",
+  "version": "0.1.0",
+  "engines": {
+    "mingdao": ">=0.15.0 <0.17"
+  },
+  "description": "中医十问采集参考实现：十问完整性约束、跨患者必填、结论性措辞拦截；持久化/环境变量/审计/模型调用全部走受控 API（permissions 已强制）。领域示例，不构成诊疗建议。",
+  "author": "MingDao",
+  "license": "MIT",
+  "permissions": {
+    "fs": [
+      "$PACK_DIR/notes"
+    ],
+    "net": [],
+    "env": [
+      "TCM_INTAKE_API_KEY"
+    ]
+  },
+  "budget": {
+    "dailyYuan": 5,
+    "action": "block"
+  },
+  "contributes": {
+    "tools": true,
+    "promptSections": [
+      "prompts/tcm-intake.md"
+    ],
+    "constraints": true
+  }
+}

@@ -4,7 +4,7 @@
 // 且不经 pack trust 信任门。现在默认静态、要执行须显式 --runtime）。
 import fs from 'node:fs';
 import path from 'node:path';
-import { listPacks, loadPack, loadPackStatic, validateManifest, coreVersionOf, SUPPORTED_PACK_API, CONSTRAINT_KINDS, packedDirsForHelp, packTrustState, trustPack, untrustPack } from '../packs.js';
+import { listPacks, loadPack, loadPackStatic, validateManifest, buildPackIsolationReport, coreVersionOf, SUPPORTED_PACK_API, CONSTRAINT_KINDS, packedDirsForHelp, packTrustState, trustPack, untrustPack } from '../packs.js';
 import { loadConfig } from '../config.js';
 import { sanitizeKeepingSgr } from '../ui.js';
 
@@ -16,7 +16,8 @@ const safeLog = (/** @type {any} */ ...args) => console.log(...args.map((/** @ty
 const HELP = `用法：
   mingdao pack list                 已发现的 Pack（名/版本/来源/兼容状态）
   mingdao pack verify <目录>        静态校验 manifest + 文件齐全（**不执行 pack.mjs**，下游 CI 门禁用这个）
-  mingdao pack verify <目录> --runtime  额外 import pack.mjs 验证运行时契约（会执行 Pack 代码，慎用）
+  mingdao pack verify <目录> --isolation  纯静态「隔离等级报告」（permissions/受控能力面/未隔离边界，**不执行 pack.mjs**）
+  mingdao pack verify <目录> --runtime    先打印静态隔离等级报告，再 import pack.mjs 验证运行时契约（**会执行 Pack 代码**，慎用）
   mingdao pack new <名字>           生成最小可用 Pack 脚手架
   mingdao pack info <名字>          单个 Pack 的贡献面明细
   mingdao pack trust <项目目录>     信任该项目的 .mingdao/packs（未信任则**不挂载**）
@@ -26,7 +27,56 @@ const HELP = `用法：
 不受 permission 模式约束。clone 来的仓库必须先 trust 才会加载（内容一变即自动失效）。
 
 说明：Pack API v${SUPPORTED_PACK_API.join('/')}（契约见 docs/PACK-API.md）。
-约束 kind：${[...CONSTRAINT_KINDS].join(' / ')}`;
+约束 kind：${[...CONSTRAINT_KINDS].join(' / ')}
+边界：--isolation 是纯静态隔离报告（不执行 Pack 代码）；--runtime 会**执行 pack.mjs**做运行时契约校验。
+受控 API（ctx/toolCtx 的 readJson / writeJsonAtomic / fetch / env / audit / storage）按 manifest.permissions
+强制（fail-closed）；但 pack.mjs 与宿主同进程，直接 import node:fs / 全局 fetch / process.env 不被内核约束。`;
+
+/**
+ * 把静态隔离等级报告渲染成 CLI 行（`--runtime` 与 `--isolation` 共用；报告本身不执行 Pack 代码）。
+ * 导出以便测试直测，避免起子进程。
+ * @param {any} report buildPackIsolationReport() 的返回值
+ * @returns {string[]}
+ */
+export function formatPackIsolationReport(/** @type {any} */ report) {
+  /** @type {string[]} */
+  const lines = [];
+  const list = (/** @type {any} */ arr) => (Array.isArray(arr) && arr.length ? arr.join(', ') : '（未声明 → 一律拒绝）');
+  const decl = report.permissions.declared;
+  const compiled = report.permissions.compiled;
+  const scan = report.staticScan;
+  lines.push(`[隔离等级报告·静态] ${report.name} v${report.version}（apiVersion ${report.apiVersion}，内核窗口 ${report.engines}）`);
+  lines.push('  隔离等级：controlled-api-enforced —— 受控 API 已按 permissions 强制（fail-closed）；进程级隔离未做（pack.mjs 与宿主同进程）');
+  lines.push('  声明权限（permissions）：');
+  lines.push(`    permissions.fs  ：${list(decl.fs)}`);
+  if (compiled.fs.length) lines.push(`      归一化前缀：${compiled.fs.map((/** @type {any} */ p) => p.path).join(' , ')}`);
+  lines.push(`    permissions.net ：${list(decl.net)}`);
+  if (compiled.net.length) lines.push(`      归一化域名：${compiled.net.map((/** @type {any} */ r) => r.wildcard ? '*.' + r.host : r.host).join(' , ')}`);
+  lines.push(`    permissions.env ：${list(decl.env)}`);
+  for (const inv of report.permissions.invalid || []) {
+    lines.push(`    ⚠ 声明项不可用（已忽略，按未声明拒绝）：permissions.${inv.capability} ${JSON.stringify(inv.value)} —— ${inv.reason}`);
+  }
+  lines.push('  受控能力面（已强制）：');
+  for (const c of report.isolation.controlledCapabilities) lines.push(`    ${c.name} → ${c.boundary}`);
+  lines.push('  未隔离的直接访问（同进程，内核不拦截）：');
+  lines.push(`    ${report.isolation.directAccess.detail}`);
+  if (!scan.scanned) {
+    lines.push('    静态扫描：未发现 pack.mjs（声明式 Pack，无代码）');
+  } else {
+    lines.push(
+      scan.used.length
+        ? `    静态扫描（启发式文本，非行为证明）：直接使用 ${scan.used.join(' / ')}`
+        : '    静态扫描（启发式文本，非行为证明）：未发现直接使用 fs / net / env 的迹象'
+    );
+    if (scan.undeclared.length) {
+      lines.push(`    ⚠ 源码用到了未声明能力：${scan.undeclared.join(' / ')} —— 受控 API 调用会被拒绝；但直接 node:fs / 全局 fetch / process.env 仍可绕过（未隔离）`);
+    } else if (scan.used.length) {
+      lines.push('    静态扫描：用到的能力均已声明（仅说明受控 API 可用；直接访问仍不受约束）');
+    }
+  }
+  lines.push('  说明：本报告只基于 manifest + 源码静态信息，**未执行 pack.mjs**；受控 API 强制 ≠ 进程沙箱。');
+  return lines;
+}
 
 /**
  * @param {any} cmd @param {any} args
@@ -143,7 +193,8 @@ export async function handlePack(cmd, args) {
     }
     // v0.6.3（H-9）：默认**静态**收口——`verify` 是给 CI 审第三方 Pack 用的，不能顺手执行它的代码。
     const runtime = args.includes('--runtime');
-    if (!runtime) {
+    const isolation = args.includes('--isolation');
+    if (!runtime && !isolation) {
       const st2 = loadPackStatic(abs);
       if (!st2.ok) {
         safeLog(`[失败] ${manifest.name} 静态校验未通过：`);
@@ -154,6 +205,20 @@ export async function handlePack(cmd, args) {
       safeLog(`[通过·静态] ${manifest.name} v${manifest.version}（apiVersion ${manifest.apiVersion}，内核窗口 ${manifest.engines?.mingdao}）`);
       safeLog('  已校验：manifest 字段 / 兼容窗口 / 声明文件齐全 / pack.mjs 存在性。**未执行 Pack 代码。**');
       safeLog('  约束与提示词段的合法性由代码在装载时产出，静态阶段无法校验；需要时请加 --runtime（会执行代码）。');
+      return true;
+    }
+    // v0.16.0（A-3/E-1 第一刀）：隔离等级报告。报告本身**只读 manifest + 源码字节**，
+    // 绝不 import pack.mjs（与 loadPackStatic 同口径）——`--runtime` 之后才走既有的运行时契约校验。
+    const report = buildPackIsolationReport(abs);
+    if (!report.ok) {
+      safeLog(`[失败] ${manifest.name} 隔离等级报告前置静态校验未通过：`);
+      (report.errors || []).forEach((/** @type {any} */ e, /** @type {number} */ i) => safeLog(`  ${i + 1}. ${e}`));
+      process.exitCode = 1;
+      return true;
+    }
+    for (const line of formatPackIsolationReport(report)) safeLog(line);
+    if (isolation && !runtime) {
+      safeLog('  （--isolation：纯静态模式，未 import、未执行 pack.mjs）');
       return true;
     }
     safeLog('  ⚠ --runtime：即将 import pack.mjs——它会在**本进程内以完整 Node 权限执行**。');
