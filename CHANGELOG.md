@@ -22,6 +22,7 @@
 > - **路线图阶段 1 第一刀**：Pack 受控能力面（`readJson`/`writeJsonAtomic`/`fetch`/`env`/`audit`/`storage`）按 `manifest.permissions` 强制（fs realpath 前缀边界 / net 精确与 `*.` 通配 / env 键白名单，fail-closed，拒绝告警+审计）；`pack verify --isolation`（纯静态）/`--runtime`（先报告再执行）；`examples/packs/tcm-intake` opt-in 参考 Pack（5 工具/5 约束/9 评测样例）；受控 API 强制 ≠ 进程沙箱（同进程直接 `node:fs`/`fetch`/`process.env` 仍未拦截，遗留）。`team` 工具：2–5 角色并行 fan-out/fan-in（部分失败/截断显式标注）——最小可用，无 DAG/跨轮记忆。
 > - **结构**：按实测下调 `createAgent 1586→1562`、`runTurnInner 1347→1333`、`runWebServer 986→985`、`handleChat 673→670`、`runRepl 687→683`（抽 `makeTurnPerf`/`createKernelCtxFactory`/`costBoxLines`）。
 > - 门禁：run-all **133/133**、smoke exit 0、视觉 **108/108**、变异 **1670 → 1857 条 / 129 → 136 批**（+7 批 187 条；重锚 batch24/71/113/143）、真机 live 图片链路通过；CI 见 `RELEASE-NOTES-0.16.0.md`。
+> - **CI 实测**（run 52961555640 @d7eff21 attempt 1）：六腿全绿 35m12s（含 macOS 26m59 / playwright-e2e 41s 4 passed）、audit ✓、visual 108/108、coverage code-lines **77.2%**（31413/40689，+2.4pp）；本机全量变异 **4/4 片全中**（136 批 1857 条）。
 > - **发布方式偏离（RELEASE-POLICY §2，按 §7 记录）**：v0.16.0（minor）未走 RC soak 直接发布正式版（同 v0.14.0/v0.15.0；RC 工具链仍未落，S-5 继续列 v0.17.0 前置）。
 
 ## v0.15.0（2026-12-30）— v0.14.2 审计修复（R-01..R-09 / RR-2..RR-6）+ 输入框 UI 去重 + M-08 结构拆分（agent.js）+ Playwright e2e + live 契约扩展 + 修复「关于」版本

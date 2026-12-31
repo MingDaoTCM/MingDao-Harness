@@ -5,6 +5,8 @@
 > 本文记录这两轮的改动、验证方式与**未做的边界**（不把「钉了 tag」说成「安装器已验摘要/签名」）。
 >
 > **v0.15.0（2026-12-30 minor）同步**：README / README.en 的 tag pin、`install.sh` 的 `MINGDAO_DEFAULT_VERSION`、`test/release-governance.js` 的 README pin 断言同步到 `v0.15.0`（v0.14.2 已发布；机制与 `v0.14.0` 相同，本次不改 SHA256SUMS / 安装链逻辑）。
+>
+> **v0.16.0（2026-12-31 minor）同步**：README / README.en 的 tag pin、`install.sh` 的 `MINGDAO_DEFAULT_VERSION`、`test/release-governance.js` 的 README pin 断言同步到 `v0.16.0`（v0.15.0 已发布；机制与 `v0.14.0` 相同，本次不改 SHA256SUMS / 安装链逻辑）。
 
 ## 0. v0.14.0 更新摘要（审计 M-14）
 

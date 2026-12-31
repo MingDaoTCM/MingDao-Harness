@@ -77,9 +77,9 @@
 ## 3. 门禁（本机 + CI 实测）
 
 - 本机：`typecheck` **0** / `typecheck:strict` **0/0** / `doc-lint` ✓ / `preflight` ✓ / `smoke` **exit 0**（193 条 ✓）/ `run-all` **133/133** / 视觉门禁 **108/108**（4 组合 × 5 屏）/ `dependency-audit` **exit 0**（根 + desktop audit 0）。
-- 变异：**1670 → 1857 条 / 129 → 136 批**；新增 `batch142`（26）、`batch143`（28）、`batch144`（24）、`batch145`（30）、`batch146`（30）、`batch147`（13）、`batch148`（36）；重锚 `batch24 ⑦`、`batch71 ⑧`、`batch113 ⑪⑫`、`batch143 ㉘`（另 `batch142`/`batch147`/`batch148` 为新批）。**全量 `mutate:shard` 4/4 片结果**：（待回填）。
+- 变异：**1670 → 1857 条 / 129 → 136 批**；新增 `batch142`（26）、`batch143`（28）、`batch144`（24）、`batch145`（30）、`batch146`（30）、`batch147`（13）、`batch148`（36）；重锚 `batch24 ⑦`、`batch71 ⑧`、`batch113 ⑪⑫`、`batch143 ㉘`（另 `batch142`/`batch147`/`batch148` 为新批）。**本机全量 `mutate:shard` 4/4 片全中（136 批 1857 条，0 逃逸）**（HEAD `d7eff21`；`/tmp/mutate-v016-final3.log`）。
 - 真机 live：图片 Files 上传→引用→识别→DELETE 4 请求实测通过 + 无 beta 头对照报错（`docs/LIVE-ACCEPTANCE-0.16.0.md`）。
-- CI：**待回填**（run id / 六腿 / audit / visual / playwright / coverage）。
+- **CI 实测**（run `52961555640` @ `d7eff21`，attempt 1，12:06:16→12:41:29Z）：六腿全绿 **35m12s**——ubuntu18 34m51 / windows 28m34 / macOS 26m59 / ubuntu20 22m00 / ubuntu22 21m55 / ubuntu24 16m59；`playwright-e2e` **41s**（Chrome for Testing + Headless Shell 真下载，4 spec 7.4s 全过）；Dependency Audit ✓（21s）；Visual Gate ✓（108/108，2m00s）；coverage（ubuntu20 腿，src 118 文件）：**code-lines 77.2%**（31413/40689，基线 74.8%，**+2.4pp**）· **all-lines 53.8%**（31413/58399）· **functions 83.3%**（2764/3317）；Windows shard3 **34/34 批**（含 batch132 18/18）。
 - 新增套件 7 个已接入 `test/run-all.mjs` 与 `.github/workflows/ci.yml`（45 套件 Linux 步）：`audit-016-core`、`abort-tools`、`process-guards`、`layering-guard`、`cache-attribution`、`pack-permissions`、`team-orchestration`。
 
 ---
