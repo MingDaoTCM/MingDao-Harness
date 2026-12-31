@@ -1,85 +1,109 @@
-# v0.16.0 待办（用户 2026-12-31 点名，**未开始 / 本轮不动代码**）
+# v0.16.0 计划：审计止血 + 垂域 Pack 平台起步 + DeepSeek 应用能力补全
 
-> 来源：用户反馈（2026-12-31）。明确要求「这两点先记住，下个版本一并考虑，暂时不做更新迭代」。
-> 状态：**待排期**（本轮仅记录只读排查结论与验收口径；不改 `src/**`、不 bump 版本、不发版）。
-> 基线：v0.15.0（已发布/已验证；main `3477e3f`，tag `v0.15.0` → `e1ddbf1`）。
-
----
-
-## 一、缓存命中率分口径展示 + 子代理共享前缀（对齐 DSH 统计口径）
-
-### 1.1 已核实的事实（只读排查）
-
-- 本机 `~/.mingdao/cache-stats.jsonl`（240 条）按 UI 口径 `hit/(hit+miss)` 合计 **80.3%**（与用户看到的「80% 左右」吻合）。
-- 按 `byTool` 是否含 `task` 归因（DeepSeek 主回合，能区分 `byTool` 的 15 条）：
-  - 带 `task` 子代理的回合 8 个：**79.9%**；单回合 prompt 总量 8.8M–14.2M（含子代理并入）。
-  - 不带 `task` 的回合 7 个：**93.7%**（多步回合 94.1%）；prompt 总量 0.25M–1.66M。
-- `src/agent-tasks.js:101` 起：每个子代理使用**全新的 system prompt**（「你是主智能体 MingDao 派出的子代理…」）+ 全新 messages，与主代理前缀完全不同 → 子代理首个请求 0% 命中。
-- `src/agent-tasks.js:118-127`：子代理的 `prompt_tokens / prompt_cache_hit_tokens / prompt_cache_miss_tokens` **并入父回合 usage**（v0.4.6 为「子代理完全不计费」所加）。
-- 对照 DSH（安装包 `app.asar` 内源码）：
-  - `dsh-token-meter` / `dsh-client-ui-chat`：`缓存命中 % = cacheRead / (uncachedInput + cacheRead + cacheWrite)`，StatsPills 按**整个会话日志**汇总，TurnUsagePanel 按本轮汇总。
-  - `dsh-subagent/src/child-agent.ts`：子代理是**独立 child session**（带 `parentSession` 元数据）；`SUBAGENT_DELEGATION_CONTEXT` 是 **runtime-context contribution** 而非 system-prompt section（「deployment's system prompt stays uniform across parents and children」）→ 子代理与父共享同一 system prompt + 工具集，首请求可命中父已缓存前缀；子代理用量记在子代理会话，不并入父会话统计。
-  - `dsh-agent-loop` 等包 README 的「KV Cache effect」：历史 append-only、运行期提醒追加在已有消息之后、system 分段更新不重写历史、工具 schema 集合/顺序稳定、仅压缩重写历史。
-- 主代理自身残余未命中（94% vs 99.5% 的差距来源）：回合首个请求、回合间空闲超过上下文缓存存活期、自动压缩（80% 触发）重写历史、`trimMessages` 超预算时「轻量语义回收」改写早期消息、`routing` 在 `deepseek-v4-pro`/`deepseek-v4-flash` 间切换（缓存按模型隔离）。`schemaTier` 默认关、工具集会话内恒定、system 无日期/模型等易变字段这些已有优化保持。
-
-> 边界：`cache-stats.jsonl` 只有回合级汇总，无法逐请求拆出主代理/子代理各自 token（上面 93.7% vs 79.9% 是按 `byTool` 归因，非逐请求拆分）；DSH 的 99.5% 为用户现场观察值，未在本机复算；「DSH 父会话统计不含子代理会话」由源码/文档结构推断，未运行实测。
-
-### 1.2 待做（下个版本）
-
-1. **子代理共享前缀**：子代理不复用「替换式」全新 system prompt；改为与主代理相同的 system prompt + 工具集，把「子代理职责说明」作为 runtime-context / user 消息追加（等价 DSH 的 `SUBAGENT_DELEGATION_CONTEXT` 做法），使 `task` 首请求能命中主代理已缓存的 system+tools 前缀；`readOnly` 子代理尽量保持工具集与父一致或用附加上下文而非裁剪前缀。
-2. **命中率分口径展示**：WebUI 费用徽标/仪表盘与 `mingdao /cost` 分开显示「主代理命中率」与「含子代理总命中率」（或子代理单列）；子代理用量仍并入总账（计费/护栏需要），但**汇总命中率**区分主会话与含子代理口径，与 DSH 的会话级口径对齐。
-3. **可选**：增加「本轮/最近一次请求命中率」展示（对应 DSH「本轮用量」）；减少 `trimMessages` 早期消息改写（优先一次性压缩）；routing 尽量会话级粘滞避免中途换模型。
-4. 验证：改后以本机 `cache-stats.jsonl` 新数据 + 单测/变异（`test/cache-stability.js`、`test/cache-stats*`）确认主代理命中率不降、含子代理口径明显上升；若同步改 Web 应用模式，注意 `/api/version` 等无关路径不受影响。
+> 输入：`MingDao-Harness-v0.15.0-审计与竞品分析报告.md`、`MingDao-Harness-v0.15.0-竞品矩阵与路线图.html`、
+> 用户 2026-12-31 点名的两项待办（缓存分口径/子代理共享前缀、图片识别 + DeepSeek 应用全家桶）。
+> 基线：v0.15.0（main `3477e3f`，tag `v0.15.0` → `e1ddbf1`）。本文件在开发过程中持续更新；
+> 发布时以 `RELEASE-NOTES-0.16.0.md` 为准。
+>
+> **主题**：先按路线图「阶段 0 · 止血与地基」把审计高/中项收口（这些本该在 v0.15.x 落地，v0.15.0 已先发），
+> 同时迈出路线图「阶段 1 · v0.16.0 垂域 Pack 平台 MVP」的第一刀（Pack 受约束能力面），并把用户点名的
+> DeepSeek 对齐两项（缓存命中率分口径 + 子代理共享前缀；图片识别 hasFiles 修复 + 应用全家桶核对）做掉。
+>
+> 原则：保持既有架构/接口/行为连续——默认路径字节级不变；新增行为用显式字段/开关表达；旧数据（cache-stats 等）向后兼容；
+> 每项配回归测试 + 变异守卫；全部门禁通过后按 v0.15.0 同一发布链发 v0.16.0。
 
 ---
 
-## 二、图片识别（实测 v0.15.0 仍无法识别）+ 桌面版 DeepSeek API「应用全家桶」全面性核查
+## 0. 范围总览（按优先级）
 
-### 2.1 已定位线索（只读）
+### P0 审计高优先（路线图阶段 0 必做）
 
-**普通 Agent 模式（非应用模式）**
-- `src/web/attachments.js:25`：图片仅在 `visionSupported` 为真时放行，否则返回「当前模型不支持图片输入…」错误。
-- `src/models.js:45`：`supportsVision: true` **只在 vision 家族**（名称含 `flash…vision`，如 `deepseek-v4-flash-vision-exp`）；默认 `deepseek-flash` / `deepseek-v4-flash` / `deepseek-v4-pro` 均不支持。
-- `src/web/server.js:958`：`buildUserContent(userMessage, body.attachments, visionSupported || body.appMode === true)` → 普通模式下用默认模型发图会被门禁直接拒绝；桌面版默认模型即 `deepseek-flash`（用户 `config.json` 实测 `model: deepseek-flash`，且 `routing` 开：`planner: deepseek-v4-pro` / `executor: deepseek-v4-flash`）。
-- 待确认：用户 DeepSeek 账号的模型列表里是否有可用 vision 模型；桌面模型下拉是否把它展示出来并给出一键切换指引。
-
-**应用模式（DeepSeek API 应用全家桶）图片走 Files API（v0.14.0+）**
-- **强嫌疑根因（代码级，已确认缺失）**：`src/web/app-mode-run.js:333` 调用 `streamAppChat({...})` 时**没有传 `hasFiles`**；而 `src/deepseek-app.js:646/657` 只有 `hasFiles === true` 才加请求头 `anthropic-beta: files-api-2025-04-14`（`docs/DEEPSEEK-APP-API.md` 明确「引用文件的请求要带 anthropic-beta 头」）。对照 CLI：`src/commands/app.js:830` 有 `hasFiles: attachments.length > 0`。→ Web/桌面应用模式上传了图片、发了 `document(file_id)` 块，但 `/anthropic/v1/messages` 请求缺 beta 头，极可能就是「模型看不到图片」的原因（上传本身走了 `/anthropic/v1/files` 且上传请求自带 beta 头）。
-- 其它待真机实测确认（上游行为，不能仅凭代码断言）：
-  - DeepSeek 应用接口是否接受图片经 `rich_layout_recognition` 上传后用 `document` 块引用（DS-16 假设：Files 引用只接受 `document`，图片也是）；
-  - 上传→引用→识别→DELETE 的完整真机链路（v0.14.0/v0.15.0 发布说明均标注「真实 Files 未线上验证」）；
-  - `appApi.fileExpiresSeconds` / `cleanupFiles` 在真机的行为。
-
-### 2.2 桌面版（= WebUI，桌面壳内置同一份 `src/web/server.js`）应用全家桶覆盖核查
-
-| 能力 | CLI | 桌面/Web | 依据 / 缺口 |
+| 编号 | 等级 | 问题 | v0.16.0 处置 |
 | --- | --- | --- | --- |
-| 联网搜索 | ✓ `--search` | ✓ | `src/web/app.js:1464-1467` 应用模式开启时 `payload.search=true`；`app-mode-run.js:342` `search: body.search` |
-| 深度思考 | ✓ `--think` | ✓（需「思考模式」下拉非 `off`） | `src/web/app.js:1466` `think=(reasoningSel!=='off')`；`app-mode-run.js:341` `thinking: body.think === true` |
-| 阅读链接 | ✓ 默认开 | ✓ | `app-mode-run.js:344` `readUrl: appCfg.readUrl !== false`（默认 true） |
-| 文件输入 — 图片（Files） | ✓ `--file` | ✓ 代码已实现，**待修 beta 头** | `src/web/app-files.js`、`app-mode-run.js:213+` |
-| 文件输入 — 非图片文档（PDF/Word/PPT） | ✓ `--file` → `rich_layout_recognition` | ✗ | Web 附件仅收图片+文本：`src/web/index.html:1515`（accept）、`src/web/app.js:1170-1188`；`purposeForFile` 仅 CLI 用 |
-| 安全校验 | ✓ | ✓ | `app-mode-run.js:345` `safetyLevel: appCfg.safetyLevel` |
-| 会话标题 | —（矩阵口径） | ✓ | `app-mode-run.js:346` `title: appCfg.title !== false` |
-| latest_reminder | ✓ | ✓ | `app-mode-run.js:276-287`（`body.platform` App/Web）；桌面壳 `platform='App'` |
-| 语音识别 ASR | ✓ `--asr` | ✗ | `src/web/capability-matrix.js:100-106` 自认 WebUI 缺口；Web 无入口/请求 |
-| 语音合成 TTS | ✓ `--tts` | ✗ | `src/web/capability-matrix.js:108-114` 自认 WebUI 缺口；Web 无入口/请求 |
-| 拒答处理 | ✓ | ✓ | `app-mode-run.js` 拒答不发 assistant 正文（M-04） |
+| O-0 | 高 | worker 把 stalled/blocked 记为 done，链式编排「假成功」 | `tasks/worker.js` 结局映射 + `schedule.js` 依赖判定 `!stalled` + 通知口径 + 测试 |
+| T-0 | 高 | AbortSignal 未贯穿工具层，停止/看门狗对在途 bash/MCP/task 无效 | 工具 ctx 暴露实时 signal；bash 进程组 kill、MCP `notifications/cancelled`、fetch/fs 检查 abort；测试「停止后 1s 内在途 bash 被杀」 |
+| S-1 | 高 | 桌面 `js-yaml@4.3.2` 高危公告，依赖审计门禁当前为红 | `desktop/package.json` overrides → 4.3.3，刷新 lock，`dependency-audit` 回绿 |
 
-- 矩阵漂移：`src/web/capability-matrix.js:67`「文件输入（Files）」仍标 `webui: false`（v0.14.0 起 Web 已支持图片 Files，矩阵过时）；`100/108` 的 ASR/TTS `webui: false` 是真实缺口。
+### P1 审计中/低优先（可落地的止血与地基）
 
-### 2.3 待做（下个版本）
+| 编号 | 等级 | 问题 | v0.16.0 处置 |
+| --- | --- | --- | --- |
+| S-2/X-2 | 中 | 长驻进程无全局 `unhandledRejection` 护栏 | 新增 `src/process-guards.js`；Web 服务 / 桌面主进程 / 调度守护安装「记录+计数+限频告警+不退出」护栏；子进程实测 |
+| SE-1 | 中 | schedule/worker 子进程透传完整 `process.env`（含 API Key） | spawn 改用现有 `buildChildEnv` 白名单；测试断言子进程 env 不含 `DEEPSEEK_API_KEY` |
+| X-3 | 中 | hooks 未知 decision 被当放行 | 非 `approve`（含 `deny`/拼写错误/无 decision）一律 block，保持空输出放行；测试 |
+| O-4 | 中 | daemon 崩溃恢复写回不持锁、不复查 paused | 恢复路径改「锁内重读再写」，不覆盖恢复期间 pause/remove；测试 |
+| S-6 | 低 | `SECURITY.md` 支持版本漂移、doc-lint 无断言 | 更新 SECURITY 到 `0.16.x`；`doc-lint` 加「SECURITY 支持版本含当前 minor」断言 |
+| A-2 | 中 | 内核 import Web 层模块（分层倒置） | `shouldContinueAfterModel` → `src/agent-policy.js`；`MAX_FILE_READ_BYTES` → `src/constants.js`；`appContentToText` → `src/content-projection.js`；web 侧原路径保留 re-export（接口连续）；结构守卫「`src/` 非 web 模块不得 import `./web/*`」 |
+| S-7 | 低 | bwrap `cwdInsideMdh` 用字符串前缀而非 realpath | realpath 后比较；测试 |
+| X-4 | 低 | 技能描述进 system 无围栏 | 技能清单改用 `fencedBlock`（与记忆同口径） |
+| X-5 | 低 | 压缩摘要定位靠子串匹配 | 结构化/带标记定位 + 旧格式兼容；测试 |
+| A-3/E-1 | 中 | Pack `permissions` 只声明不强制、Pack 与宿主同进程 | **第一刀**：为 Pack 的**受控能力面**（`ctx.readJson` / `writeJsonAtomic` / `fetch` / `env` / `audit` / `storage`）建立宿主代理并按 `manifest.permissions` **强制**（fs 白名单目录、net 域名白名单、env 键白名单，fail-closed）；`pack verify --runtime` 输出隔离等级报告；文档如实区分「受控 API 已强制 / 直接 node:fs、fetch、process.env 仍与宿主同进程（进程级隔离留 v0.16.x–v0.17）」；测试 + 变异 |
 
-1. **修 Web/桌面应用模式图片**：`src/web/app-mode-run.js` 调 `streamAppChat` 时传 `hasFiles: uploadedFileIds.length > 0`（或等价条件）；补 `test/web-app-files.js` 断言请求头含 `anthropic-beta: files-api-2025-04-14`；真机 live 实测：上传 → `document` 引用 → 模型识别 → DELETE（并记录到 `docs/LIVE-ACCEPTANCE-*.md`）。
-2. **普通模式图片体验**：明确默认模型是否应切 vision，或在门禁报错里给出可点击/一键切换指引；核对官方模型列表中的 vision 模型名与 `models.js` vision 家族匹配是否覆盖。
-3. **应用全家桶补全（桌面/Web）**：
-   - ASR/TTS：在 WebUI/桌面提供入口（或由产品明确声明 CLI-only 并同步矩阵/文档）；
-   - 非图片文档（PDF/Word/PPT）Files 输入：Web 附件放开并通过 `rich_layout_recognition` 上传引用；
-   - 同步 `capability-matrix.js`（文件输入改为部分/已支持，ASR/TTS 按实现结果填）。
-4. 验收：上述能力在 `npm run typecheck` + 相关套件 + 真机 live 实测通过；发布说明如实写「未验证边界」。
+### P2 用户 2026-12-31 点名（必须进 v0.16.0）
+
+| 编号 | 用户诉求 | v0.16.0 处置 |
+| --- | --- | --- |
+| U-CACHE | 子代理共享前缀 + 命中率分口径展示，对齐 DSH 统计口径 | ① 子代理复用主代理 system prompt（`SUBAGENT_DELEGATION` 作为追加 user/runtime-context 消息，不再替换 system）；工具集与父保持一致（非只读子代理）；② 子代理 usage 继续并入总账（计费/护栏不变），但 `cache-stats` 记录子代理分量；汇总/仪表盘/`/cost` 分「主代理命中率」「含子代理总命中率」；③ 旧记录向后兼容 |
+| U-IMG | v0.15.0 实测仍无法识别图片；核查桌面版 DeepSeek API 应用全家桶是否全面实现 | ① `app-mode-run.js` 调 `streamAppChat` 补传 `hasFiles`（修复缺 `anthropic-beta: files-api-2025-04-14` 的强嫌疑根因）+ 断言 beta 头的测试；② 普通模式图片门禁给出可操作的 vision 模型指引；③ Web/桌面应用模式支持非图片文档（PDF/Word/PPT → `rich_layout_recognition`）或明确边界；④ 同步 `capability-matrix.js`（文件输入、文档、ASR/TTS 的真实状态）；ASR/TTS 本轮若未接 Web 入口，矩阵与文档如实保留 `—` 并写明 CLI-only，列入遗留项；⑤ 真机 live 如条件允许则实跑并记录，否则在发布说明如实写「未线上验证」 |
+
+### 不在 v0.16.0（如实列为遗留项）
+
+- **路线图阶段 1 剩余**：Pack 工具进 worker/子进程（真隔离）、真实中医 Pack `tcm-intake` 评测、Pack 注册表 sha256 + ed25519 签名、3–5 角色 `team` 编排（C-1/O-2）。本轮只把「受约束能力面 + 验证报告」做成第一刀；完整 MVP 需要独立版本窗口。
+- **审计其余项**：A-1（TurnState 收敛 39 依赖）、A-4（app.js 拆分 + checkJs）、S-3（请求路径同步事件追加）、S-4（`.sig` 接入 CI + feed 探针）、S-5（RC 工具链 + release-state 闸门；v0.16.0 仍需在发布说明 §偏离记录）、O-1（审批持久化挂起）、E-2（MCP Streamable HTTP + OAuth）、T-1（Windows/macOS 沙箱）、E-3（工具渐进加载）、U-1（输入框 I-05/I-07/I-08/I-09/I-11）、U-2（设置概念收敛）、X-1（空 catch 分级）、SE-2（版本 IPC）。
+- **真机待验证**：macOS Squirrel 更新、Linux+bwrap、UOS/鸿蒙真机、Windows MCP npx spawn、Playwright 本机执行、真实 DeepSeek read_url/title/refusal 与 Files 上传→识别→DELETE（如本轮未实跑）。
 
 ---
 
-## 三、本轮范围声明
+## 1. 用户点名项（2026-12-31 只读排查结论，保留备查）
 
-- 本文件仅记录待办与排查线索，**不改 `src/**`、不改 `desktop/**`、不 bump 版本、不发版**；下个版本一并考虑。
+### 1.1 缓存分口径 + 子代理共享前缀
+
+- 本机 `~/.mingdao/cache-stats.jsonl`（240 条）按 UI 口径 `hit/(hit+miss)` 合计 **80.3%**。
+- 按 `byTool` 是否含 `task` 归因（DeepSeek 主回合 15 条）：带 `task` 回合 8 个 **79.9%**（单回合 prompt 8.8M–14.2M）；不带 `task` 回合 7 个 **93.7%**（多步 94.1%）。
+- `src/agent-tasks.js:101` 起：子代理使用全新 system prompt（「你是主智能体 MingDao 派出的子代理…」）→ 首请求 0% 命中；`:118-127` 把子代理 usage 并入父回合。
+- DSH 对照：`dsh-token-meter` / `dsh-client-ui-chat` 口径 `cacheRead/(uncached+cacheRead+cacheWrite)` 按整会话日志汇总；`dsh-subagent/src/child-agent.ts` 子代理是独立 child session，`SUBAGENT_DELEGATION_CONTEXT` 是 runtime-context 而非 system section（「system prompt stays uniform across parents and children」）；子代理用量不并入父会话。
+- 边界：`cache-stats.jsonl` 只有回合级汇总，无法逐请求拆主/子；DSH 99.5% 为用户现场观察，未复算。
+
+### 1.2 图片识别 + 应用全家桶
+
+- **强嫌疑根因**：`src/web/app-mode-run.js:333` 调 `streamAppChat` 未传 `hasFiles`；`src/deepseek-app.js:646/657` 只有 `hasFiles===true` 才加 `anthropic-beta: files-api-2025-04-14`。CLI `src/commands/app.js:830` 有 `hasFiles: attachments.length > 0`。
+- 普通 Agent 模式：`src/web/attachments.js:25` 图片仅 `visionSupported` 放行；`src/models.js:45` 只有 vision 家族 `supportsVision:true`；默认 `deepseek-flash`/`deepseek-v4-pro` 不支持 → 报「当前模型不支持图片输入…」。
+- 应用全家桶（桌面=内置同一份 WebUI）：搜索/深度思考/阅读链接/安全校验/标题/latest_reminder/拒答 ✓；图片 Files 代码已实现待修 beta 头；非图片文档（PDF/Word/PPT）仅 CLI `--file`；ASR/TTS 仅 CLI。
+- 矩阵漂移：`capability-matrix.js:67`「文件输入（Files）」仍标 `webui:false`。
+
+---
+
+## 2. 验收口径（发布前逐条核对）
+
+1. `npm run typecheck`、`npm run typecheck:strict`、`node scripts/doc-lint.mjs`、`npm run -s preflight` 全绿。
+2. `TMPDIR=$(mktemp -d) node test/smoke.js`、`TMPDIR=$(mktemp -d) node test/run-all.mjs` 全绿（含新增套件）。
+3. 视觉门禁 `node scripts/ui-visual-check.mjs --out …` 108/108（或按本轮基线更新）。
+4. `npm run -s mutate:shard`（四片）无逃逸；新批次登记进 README 变异总数。
+5. 新行为有回归断言与变异守卫；旧数据/旧接口向后兼容有断言。
+6. `node scripts/dependency-audit.mjs` 退出 0；根/desktop audit 0。
+7. 发布：CI 六腿+audit+visual+playwright 绿 → bump 0.16.0 → tag → Desktop（4 job/OSS 12/12）→ npm publish + verify-npm-tarball → 签名 → 4 feed → 官网 → 深圳镜像 → verify-release → 状态「已验证」→ 论坛公告。
+8. `RELEASE-NOTES-0.16.0.md` 如实写：已做/未做、live 未验证边界、审计条目对应关系、政策偏离（minor 未经 RC soak，同 v0.14.0/v0.15.0 记录）。
+
+---
+
+## 3. 工作流与文件归属（并行开发，避免写冲突）
+
+> 约定：`test/run-all.mjs`、`.github/workflows/ci.yml`、`test/mutate/README.md`、`docs/ARCHITECTURE.md`、`README*.md`、`package.json`、
+> `install.sh`、`docs/RELEASE-POLICY.md`、`SECURITY.md` 的版本联动由 lead 在集成阶段统一收口（SE-1/S-6 的 doc-lint 改动由 stability 工作流只改 `scripts/doc-lint.mjs`）。
+
+| 工作流 | 范围 | 主要文件 |
+| --- | --- | --- |
+| audit-core | O-0、O-4、SE-1、X-3 | `src/tasks/worker.js`、`src/schedule.js`、`src/hooks.js`、`src/cli.js`（daemon 恢复段）、`src/tasks.js`、`src/tools/index.js`（仅 env 相关如有） |
+| abort-tools | T-0、S-7、A-2 | `src/agent.js`、`src/agent-loop.js`、`src/tools/index.js`、`src/tools/bash.js`、`src/mcp.js`、`src/tools/fetch.js`、`src/tools/fs-tools.js`、`src/tools/git.js`、`src/agent-policy.js`、`src/constants.js`、`src/content-projection.js`、`src/web/viewmodel.js`、`src/web/constants.js`、`src/web/app-projection.js`、`src/session-index.js` |
+| stability | S-1、S-2/X-2、S-6、X-4、X-5 | `desktop/package.json`、`desktop/package-lock.json`、`desktop/main.js`、`src/process-guards.js`、`src/web/server.js`（仅入口护栏）、`src/cli.js`（仅 daemon 入口护栏，与 audit-core 协调）、`src/skills.js`、`src/compact.js`、`scripts/doc-lint.mjs` |
+| cache-align | U-CACHE | `src/agent-tasks.js`、`src/agent.js`（仅缓存接线，与 abort-tools 协调）、`src/cachestats.js`、`src/web/server.js`（onUsage 记账）、`src/web/app.js`（徽标/仪表盘）、`src/commands/update.js`（/cost）、`src/commands/repl.js`（/cost 如涉及） |
+| app-suite | U-IMG | `src/web/app-mode-run.js`、`src/web/app-mode.js`、`src/web/app-files.js`、`src/web/attachments.js`、`src/web/index.html`、`src/web/app.js`（附件区）、`src/web/server.js`（附件校验）、`src/web/capability-matrix.js`、`src/models.js`（如需） |
+| pack-runtime | A-3/E-1 第一刀 | `src/packs.js`、`src/pack-permissions.js`（新）、`src/commands/pack.js`、`docs/PACK-API.md`、`packs/**`、`src/index.js`（如导出面变动需同步 gen-api-table） |
+
+**集成（lead）**：合并/审查、`ARCHITECTURE.md` 模块登记、`run-all`/CI 套件登记、变异 README 总数、版本联动、全量门禁、发布链、`RELEASE-NOTES-0.16.0.md` 与最终报告。
+
+---
+
+## 4. 开发中变更记录（实现时回填）
+
+（待集成后回填每项的落点/测试/变异批号与验收结果。）
