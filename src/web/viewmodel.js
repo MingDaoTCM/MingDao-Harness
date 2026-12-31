@@ -693,16 +693,10 @@ export function steerView(steer) {
   }));
 }
 
-/**
- * 模型本次没有工具调用、本来要收尾时，是否应当**继续下一步**（而不是结束本轮）。
- * 有插话就继续；用户中止 / 无进展看门狗触发时不继续（"停下"优先于插话）。
- * @param {{steer?:Array<any>, aborted?:boolean, stalled?:boolean}} st
- * @returns {boolean}
- */
-export function shouldContinueAfterModel(st) {
-  const list = Array.isArray(st?.steer) ? st.steer : [];
-  return list.length > 0 && !st?.aborted && !st?.stalled;
-}
+// v0.16.0（A-2 分层倒置）：`shouldContinueAfterModel` 实现已迁至内核模块 `src/agent-policy.js`
+// （agent.js 不再 import web/viewmodel.js）。本模块保留**原路径 re-export**，前端与既有测试的
+// `import { shouldContinueAfterModel } from './viewmodel.js'` 逐字不变。
+export { shouldContinueAfterModel } from '../agent-policy.js';
 
 // ---------------------------------------------------------------------------
 // SSE 序号连续性（v0.6.41 §1.1 切片 B1 的客户端一半）

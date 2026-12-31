@@ -273,7 +273,10 @@ const RAW = [
     'loadSession：字符串仍走原 renderMarkdown，非字符串走 appHistoryHtml（旧纯文本路径保留）'
   );
   assert.ok(!/aiContent\(el\)\.innerHTML=renderMarkdown\(m\.content\)/.test(appSrc), 'loadSession 不得再对所有 content 直接 renderMarkdown');
-  assert.ok(/import \{ appContentToText \} from '\.\/web\/app-projection\.js'/.test(indexSrc), 'session-index 必须复用共享投影取文本');
+  // v0.16.0 A-2：session-index（内核）改为从 src/content-projection.js 取文本，不再 import web 层；
+  // content-projection.js 是唯一实现，web/app-projection.js 仅 re-export（接口连续）。
+  assert.ok(/import \{ appContentToText \} from '\.\/content-projection\.js'/.test(indexSrc), 'session-index 必须复用共享投影取文本（从内核 content-projection.js）');
+  assert.ok(!/from '\.\/web\//.test(indexSrc), 'session-index 不得静态 import web 层（A-2 分层倒置）');
   assert.ok(/appContentToText\(m\.content\)/.test(indexSrc), 'extractSessionText 必须对数组 content 调用 appContentToText');
   // 新前端模块必须进静态白名单（否则浏览器 import 404，整页 app.js 加载失败）。
   const apiSrc = fs.readFileSync(path.join(srcDir, 'web', 'routes', 'api.js'), 'utf8');

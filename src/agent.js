@@ -48,11 +48,12 @@ import { appendEvent, eventFileFor, eventLogEnabled, missingToolCallIds, setEven
 // ② 工具结果怎么回填（序列化 / 复用前缀 / 约束拒绝文案 / 按窗口截断）；
 // ③ 工具参数怎么解析（v0.6.17 第四刀：JSON + 容错 + 归一化 + 错误文案）。
 import { READONLY_TIER_SET, visibleToolsFor, usedToolNamesFromMessages, serializeToolResult, toolResultMessage, parseToolArgs } from './tools-flow.js';
-// v0.6.40：插话"有→继续、无→收尾"的判据与前端共用同一份纯函数（viewmodel 不读 DOM/全局）。
-import { shouldContinueAfterModel } from './web/viewmodel.js';
+// v0.6.40：插话"有→继续、无→收尾"的判据与前端共用同一份纯函数（v0.16.0 A-2：实现迁到内核
+// src/agent-policy.js，agent.js 不再 import web/viewmodel.js；viewmodel 仍 re-export 兼容前端）。
+import { shouldContinueAfterModel } from './agent-policy.js';
 // v0.15.0 M-08（结构拆分）：子任务派发 / 域内模型出口 / 无进展看门狗 / 工具管线 / 发送前预告
 // 已抽到模块级工厂（注入依赖、不 import electron/网络），行为与拆分前逐字一致。
-import { makeSpawnTask, makePackLlm } from './agent-tasks.js';
+import { makeSpawnTask, makePackLlm, makeSubUsage, snapshotSubUsage, subUsageDelta } from './agent-tasks.js';
 import { createWatchdog, makeToolPipeline, emitPrefillForecast, resolveRunBudget, makeKernelCtx, makeRunTurn, createEventDualWrite, makeToolVisibility } from './agent-loop.js';
 
 const MAX_STEPS = 24;
@@ -174,7 +175,7 @@ function nextSubagentEventId() {
  *   · 每条插话以 `{role:'user', content:text}` 追加在末尾——模型下一步请求就能看到；
  *   · 通过既有 io 事件通道推 `{type:'steer', text}`（Web 端渲染"↳ 已插入本轮"）。
  *
- * 纯判据（"有插话→继续"）在 web/viewmodel.js 的 shouldContinueAfterModel；这里只做副作用。
+ * 纯判据（"有插话→继续"）在 agent-policy.js 的 shouldContinueAfterModel（web/viewmodel.js 仅 re-export）；这里只做副作用。
  * drain 抛异常的边界：视为本轮没有插话（插话是旁路，绝不能让一个坏 buffer 打断回合）。
  *
  * @param {{ drain?: () => any } | undefined} steering
@@ -436,7 +437,7 @@ function makeOutputConstraintApplier({ constraints, auditConstraint, io }) {
  * 创建 Agent 循环（调用方只需传 provider/permission/io/modelName/workingDir，其余可选）
  * @param {{ provider: any, permission: any, io: any, modelName: any, workingDir: any,
  *   cfg?: any, undoStore?: any, maxSteps?: number, mcp?: any, onCompact?: any, sessionRef?: any,
- *   onUsage?: (modelName: string, usage: any) => void,
+ *   onUsage?: (modelName: string, usage: any, subUsage?: any) => void,
  *   onMessagesCommitted?: (messages: any[], info: { step: number, round: number, reason: string }) => any,
  *   constraints?: any[],
  *   steering?: { drain?: () => any } }} params
@@ -518,6 +519,8 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
   // （CLI/REPL 每次派子代理都漏计；README 主推的「多方向并行调研」场景漏计最重）。
   // runTurn 开始时指向本轮 usage，finally 清空；runTurn 之外调用 spawnTask 时为 null（安全跳过）。
   let currentUsage = /** @type {any} */ (null);
+  // v0.16.0 U-CACHE：主代理 system prompt 原文（子代理共享前缀）与子代理子账累加器（每回合一份，finally 清空）。
+  let currentSystemPrompt = '', currentSubUsage = /** @type {any} */ (null);
   // v0.6.18 §3.74：本回合的「内存降级重试」记录（runTurn 内写、runTurn 包装层读）与本回合
   // 必须进 done.note 的提示（clamp 提示 / 压缩重试提示）。声明在 runTurn 之外，包装层才能把
   // 这些提示统一追加到**每一条** return 路径上（runTurn 内部有十几个 return，逐条补会漏）。
@@ -589,6 +592,7 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
     getCurrentTurnMaxOutput: () => currentTurnMaxOutput,
     getCurrentTurnProgress: () => currentTurnProgress,
     getCurrentUsage: () => currentUsage,
+    getCurrentSystem: () => currentSystemPrompt, getCurrentSubUsage: () => currentSubUsage,
   });
 
   // v0.5.0 A4：Pack 统一模型出口 `ctx.llm()`（Pack API §5）。
@@ -635,6 +639,8 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
     });
 
   async function runTurnInner(/** @type {any} */ messages, /** @type {number} */ startBudget = budget) {
+    // v0.16.0 U-CACHE：捕获主代理 system prompt 原文（messages[0]），子代理复用同一前缀；缺失/非字符串→空串（回退旧行为）。
+    currentSystemPrompt = messages?.[0]?.role === 'system' && typeof messages?.[0]?.content === 'string' ? messages[0].content : '';
     let steps = 0;
     let finish = null;
     // v0.6.18 §3.74 / v0.6.26 §3.91：本回合实际生效的 prompt 预算 / 输出上限——内存不足时
@@ -678,6 +684,7 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
     let round = 0;
     const usage = /** @type {{ prompt_tokens: number, completion_tokens: number, prompt_cache_hit_tokens?: number, prompt_cache_miss_tokens?: number }} */ ({ prompt_tokens: 0, completion_tokens: 0 });
     currentUsage = usage; // 子代理消耗并入本回合总量（见 spawnTask）
+    const subUsage = makeSubUsage(); currentSubUsage = subUsage; // v0.16.0 U-CACHE：子代理子账（与 usage 同生命周期）
     const startedAt = Date.now();
     // v0.6.0 C1：本回合的执行账本（cfg.ledger=false 可关；写失败整体降级为 no-op）
     turnLedger = createLedger(newRunId(), { enabled: cfg.ledger !== false });
@@ -729,6 +736,7 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
       usedModel: activeModel, // 省钱 B4：本回合实际使用模型（降级后归属它）
       requestStartAt: lastRequestStartAt, // v0.4.6：峰谷计价锚点（请求发起时刻，非落账时刻）
       deliverables: [...deliverables], // v0.3.1：CLI/REPL 续跑检查点复用（此前 artifacts 恒空）
+      subagentUsage: snapshotSubUsage(subUsage), // v0.16.0 U-CACHE：子代理分量快照（总 usage 仍含子代理）
       // v0.6.7（报告一 H-4）：本回合是否出现过"模型有响应但服务端没回 usage"
       usageUnknown: outcome.usageUnknown,
       // v0.6.13（A/可观测性）：工具调用与首帧时延随 perf 一起回给调用方（WebUI 的 done 事件
@@ -924,6 +932,7 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
       // v0.4.4：每轮结束回调本轮增量 usage（长任务费用逐轮入账——此前只在 runTurn 全结束后才
       // recordUsage，长任务期间「今日费用」恒为 0 被误读为「无统计」；中断时已完成轮次费用也保留）。
       const roundUsageStart = { prompt_tokens: usage.prompt_tokens, completion_tokens: usage.completion_tokens, prompt_cache_hit_tokens: usage.prompt_cache_hit_tokens || 0, prompt_cache_miss_tokens: usage.prompt_cache_miss_tokens || 0 };
+      const roundSubStart = snapshotSubUsage(subUsage);
       while (steps < stepLimit) {
       beginStep(round + 1);
       steps += 1;
@@ -1767,7 +1776,7 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
           completion_tokens: usage.completion_tokens - roundUsageStart.completion_tokens,
           prompt_cache_hit_tokens: (usage.prompt_cache_hit_tokens || 0) - roundUsageStart.prompt_cache_hit_tokens,
           prompt_cache_miss_tokens: (usage.prompt_cache_miss_tokens || 0) - roundUsageStart.prompt_cache_miss_tokens,
-        });
+        }, subUsageDelta(subUsage, roundSubStart)); // v0.16.0 U-CACHE：第三参 = 本轮子代理增量
       } catch {}
       const art = deliverables.length ? '已交付文件：' + deliverables.join('、') + '。' : '';
       // v0.6.2（用户实测：长任务「步数受限未产出交付物」）：续跑前必须明确要求**落盘**。
@@ -1898,6 +1907,7 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
       finishTurn();
       currentAc = null;
       currentUsage = null; // 回合结束：避免 runTurn 之外调用的 spawnTask 写入陈旧累加器
+      currentSubUsage = null; currentSystemPrompt = ''; // v0.16.0 U-CACHE：子账/system 与 currentUsage 同生命周期
       // v0.6.13（A）：看门狗计时器必须随回合结束清掉（每回合一个，长驻 WebUI 里不能泄漏）；
       // 同时把"本回合 0 次工具调用"如实说出来——否则端点不返回 tool_calls 时，界面看起来
       // 一切正常（有正文、ok:true），实际一次工具都没调，"看起来在工作、其实什么都没做"。

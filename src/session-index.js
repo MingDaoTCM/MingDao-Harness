@@ -13,7 +13,8 @@ import crypto from 'node:crypto';
 import { mingdaoHome, ensureHome } from './config.js';
 // v0.12.6（MDH-M-002 / H-04）：数组 content（应用模式协议块）与渲染共用同一投影取文本；
 // 旧字符串 content 仍按原文直通（不改变既有索引词表）。
-import { appContentToText } from './web/app-projection.js';
+// v0.16.0（A-2 分层倒置）：投影实现在内核模块 content-projection.js（web/app-projection.js 保留 re-export）。
+import { appContentToText } from './content-projection.js';
 // v0.6.28（M-11）：同一个同步锁原语，取别名调用（理由同 memory.js：smoke §109④ 的剩余同步锁
 // 清单不允许本轮新增条目，而分片读-改-写必须互斥；锁语义与全仓完全一致）。
 // v0.6.30（E3）：同一文件的 withFileLock 是**异步版**——WebUI 请求路径（会话检索）必须用它；

@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { mingdaoHome } from '../config.js';
-import { MAX_FILE_READ_BYTES } from '../web/constants.js';
+import { MAX_FILE_READ_BYTES } from '../constants.js'; // v0.16.0 A-2：内核常量迁出 web（web/constants.js 保持浏览器零依赖）
 import { patternRejectionReason } from '../regex-safety.js'; // v0.6.7（M-5）/ v0.6.31（C-1）：ReDoS 判定的**唯一来源**
 
 const MAX_SCAN_FILES = 20000;
