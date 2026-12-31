@@ -97,6 +97,7 @@ M.mutate({
 M.mutate({
   name: '⑦ 敏感路径遮蔽排在 --bind cwd 之前（被可写工作目录盖回）',
   file: BASH,
+  // v0.16.0（S-7）：cwdInsideMdh 改用 realpath 后比较；from 同步当前实现（含 realOrNull/insideOrSame 块）。
   from: `  if (mode === 'safe') {
     // 工作目录可写 + /tmp 可写 + 断网
     args.push('--bind', cwd, cwd, '--unshare-net');
@@ -108,11 +109,28 @@ M.mutate({
   // v0.15.0（RR-2）：cwd 落在 $MINGDAO_HOME 内时改用单文件/子目录遮蔽（避免整目录 tmpfs 清空 cwd）。
   const mdh = opts?.mdhHome || mingdaoHome();
   const cwdAbs = path.resolve(cwd);
-  const cwdInsideMdh = mdh ? (cwdAbs === mdh || cwdAbs.startsWith(mdh + path.sep)) : false;
+  // v0.16.0 S-7：判定必须比较 **realpath**——cwd 经符号链接进入 ~/.mingdao 时字符串前缀看不到
+  // （旧实现判 false → 退回整目录 \`--tmpfs mdh\` → 把工作目录一起清空）。对**存在**路径先 realpath
+  // 再比较；任一侧 realpath 失败（路径不存在/权限不足）保守回退旧的字符串前缀判定，不扩大误判面。
+  const realOrNull = (/** @type {string} */ p) => {
+    try {
+      return fs.realpathSync(p);
+    } catch {
+      return null;
+    }
+  };
+  const cwdReal = realOrNull(cwdAbs);
+  const mdhReal = realOrNull(mdh);
+  const insideOrSame = (/** @type {string} */ a, /** @type {string} */ b) => a === b || a.startsWith(b + path.sep);
+  const cwdInsideMdh = mdh
+    ? cwdReal && mdhReal
+      ? insideOrSame(cwdReal, mdhReal)
+      : insideOrSame(cwdAbs, mdh)
+    : false;
   for (const p of sandboxMaskPaths({ home: opts?.home, mdhHome: opts?.mdhHome, exists: opts?.exists, mdhFilesOnly: cwdInsideMdh })) {
     if (isDirectory(p)) args.push('--tmpfs', p);
     else args.push('--ro-bind', '/dev/null', p);
-  }`,
+  }`
   to: `  // 变异：遮蔽排在 cwd bind 之前——\`--bind $HOME $HOME\` 会把遮蔽盖回去
   for (const p of sandboxMaskPaths({ home: opts?.home, mdhHome: opts?.mdhHome, exists: opts?.exists, mdhFilesOnly: false })) {
     if (isDirectory(p)) args.push('--tmpfs', p);
