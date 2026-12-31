@@ -8,6 +8,7 @@ import { runGit } from './git.js';
 import { runFetch } from './fetch.js';
 import { listSkills, loadSkill } from '../skills.js';
 import { unconfiguredEgressVerdict } from '../net-guard.js';
+import { runTeam } from '../team-orchestration.js';
 import { spawn } from 'node:child_process';
 
 // 只读工具集合的单一来源：permissions.js、tools-flow.js（只读档可见集）与 agent.js（只读子代理
@@ -102,6 +103,30 @@ const TASK_SCHEMA = {
     readOnly: { type: 'boolean', description: '只读调研任务（不写文件不执行命令）。多个 readOnly 子任务同一轮派发会并行执行，效率最高。' },
   },
   required: ['prompt'],
+};
+
+// v0.16.0 C-1/O-2：小团队并行编排（2–5 个角色并行 fan-out → 结果汇合）。单一清晰 schema：
+// roles: [{ name, task, readOnly? }]；不接受别名。校验与截断语义见 src/team-orchestration.js。
+const TEAM_SCHEMA = {
+  type: 'object',
+  properties: {
+    roles: {
+      type: 'array',
+      description: '团队成员角色（2–5 个）；每个角色是一个独立子代理，同一批并行执行，结果按角色汇合返回。',
+      minItems: 2,
+      maxItems: 5,
+      items: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: '角色名（1–40 字符、唯一），如「采集」「辨证」「质控」。' },
+          task: { type: 'string', description: '该角色的完整任务说明（≤4000 字符；子代理全新上下文，需自带必要背景）。' },
+          readOnly: { type: 'boolean', description: '只读角色（只调研/核对，不写文件不执行命令不出网）；省略或 false 为可写角色。' },
+        },
+        required: ['name', 'task'],
+      },
+    },
+  },
+  required: ['roles'],
 };
 
 const TODO_SCHEMA = {
@@ -249,6 +274,16 @@ const TOOLS = [
       name: 'fetch',
       description: '抓取公网 URL 文本（≤512KB，SSRF 防护拒绝内网）。',
       parameters: FETCH_SCHEMA,
+    },
+  },
+  // v0.16.0 C-1/O-2：team 追加在末尾（既有工具 read..fetch 索引 0–12 逐字不变，只增不改）；
+  // 它不在 READONLY_TIER_SET / READONLY_TOOLS 里——只读档（schemaTier=true）下不可见、也不自动放行。
+  {
+    type: 'function',
+    function: {
+      name: 'team',
+      description: '小团队并行编排：把任务分给 2–5 个角色（各为独立子代理，全新上下文），同一批并行执行后按角色汇合返回，适合多角色并行分工/独立复核（如采集+辨证+质控、正反方核对）。有副作用的角色仍需权限与领域约束，子代理内部工具调用各自过权限；不做 DAG/跨轮角色记忆。',
+      parameters: TEAM_SCHEMA,
     },
   },
 ];
@@ -493,6 +528,13 @@ async function runTask(/** @type {any} */ args, /** @type {any} */ ctx) {
   }
 }
 
+// v0.16.0 C-1/O-2：`team` 工具接线。校验/并行 fan-out/截断/失败语义全在 src/team-orchestration.js；
+// 这里只做工具层入口（ctx.spawnTask 缺失时由 runTeam 返回清晰错误）。permission.check('team', args)
+// 由 agent 外层权限引擎处理（team 非只读工具，不在 READONLY_TOOLS 自动放行集合）。
+async function runTeamTool(/** @type {any} */ args, /** @type {any} */ ctx) {
+  return runTeam({ roles: args?.roles, spawnTask: ctx.spawnTask });
+}
+
 function runTodo(/** @type {any} */ args, /** @type {any} */ ctx) {
   const list = Array.isArray(args.todos) ? args.todos : [];
   if (Array.isArray(ctx.todos)) {
@@ -673,6 +715,8 @@ export async function dispatch(/** @type {any} */ name, /** @type {any} */ args,
       return runSkill(args, toolCtx);
     case 'task':
       return runTask(args, toolCtx);
+    case 'team':
+      return runTeamTool(args, toolCtx);
     case 'todo':
       return runTodo(args, toolCtx);
     case 'undo':
