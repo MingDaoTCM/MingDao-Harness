@@ -885,6 +885,7 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
     //     没有 provider / io / 原始 permission 对象；只有这一份会经 dispatch 交到工具手上
     //     （dispatch 内还会按"内置 / 第三方"分档再收紧一次，见 src/tools/index.js 的注释）。
     const ctx = makeCtx();
+    ctx.getSignal = () => currentAc?.signal ?? null; // v0.16.0 T-0：工具 ctx 实时 signal 来源——currentAc 每 step 重建，makeToolCtx 的只读 getter 逐次读这里（SIGINT/看门狗 abort 的就是它）
     const toolCtx = makeToolCtx(ctx);
   const applyOutputConstraints = makeOutputConstraintApplier({ constraints, auditConstraint, io });
 

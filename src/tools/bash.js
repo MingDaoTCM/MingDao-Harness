@@ -173,7 +173,24 @@ export function buildBwrapArgs(opts) {
   // v0.15.0（RR-2）：cwd 落在 $MINGDAO_HOME 内时改用单文件/子目录遮蔽（避免整目录 tmpfs 清空 cwd）。
   const mdh = opts?.mdhHome || mingdaoHome();
   const cwdAbs = path.resolve(cwd);
-  const cwdInsideMdh = mdh ? (cwdAbs === mdh || cwdAbs.startsWith(mdh + path.sep)) : false;
+  // v0.16.0 S-7：判定必须比较 **realpath**——cwd 经符号链接进入 ~/.mingdao 时字符串前缀看不到
+  // （旧实现判 false → 退回整目录 `--tmpfs mdh` → 把工作目录一起清空）。对**存在**路径先 realpath
+  // 再比较；任一侧 realpath 失败（路径不存在/权限不足）保守回退旧的字符串前缀判定，不扩大误判面。
+  const realOrNull = (/** @type {string} */ p) => {
+    try {
+      return fs.realpathSync(p);
+    } catch {
+      return null;
+    }
+  };
+  const cwdReal = realOrNull(cwdAbs);
+  const mdhReal = realOrNull(mdh);
+  const insideOrSame = (/** @type {string} */ a, /** @type {string} */ b) => a === b || a.startsWith(b + path.sep);
+  const cwdInsideMdh = mdh
+    ? cwdReal && mdhReal
+      ? insideOrSame(cwdReal, mdhReal)
+      : insideOrSame(cwdAbs, mdh)
+    : false;
   for (const p of sandboxMaskPaths({ home: opts?.home, mdhHome: opts?.mdhHome, exists: opts?.exists, mdhFilesOnly: cwdInsideMdh })) {
     if (isDirectory(p)) args.push('--tmpfs', p);
     else args.push('--ro-bind', '/dev/null', p);
@@ -384,6 +401,9 @@ function tail(/** @type {any} */ s, /** @type {any} */ n) {
 export function runBash(/** @type {any} */ args, /** @type {any} */ ctx) {
   const command = String(args.command ?? '');
   if (!command.trim()) return { ok: false, error: 'command 参数为空。' };
+  // v0.16.0 T-0：停止 / 看门狗已触发时不再启动命令（返回可辨识的 aborted 结果；不改变正常路径 schema）。
+  const signal = ctx?.signal;
+  if (signal?.aborted) return { ok: false, aborted: true, error: '已中止：本回合已停止（用户停止或看门狗触发），命令未执行。' };
   const timeoutSec = Math.min(Number(args.timeout) || 120, MAX_TIMEOUT_SECONDS);
   // 配置优先：模型不能通过传 sandbox:'off' 自行降级（配置里选了 safe/readonly 就必须沙箱）
   // 审计 P3-9（v0.4.2）：cfg.sandbox=''（空串）时 ?? 不触发，mode 为空串落入 readonly 沙箱分支——
@@ -468,6 +488,9 @@ export function runBash(/** @type {any} */ args, /** @type {any} */ ctx) {
     const errCap = createOutputCapture(MAX_BYTES);
     let done = false;
     let timedOut = false;
+    let aborted = false;
+    let abortKillTimer = /** @type {any} */ (null);
+    let abortForceTimer = /** @type {any} */ (null);
     const killGroup = (/** @type {any} */ sig) => {
       try {
         process.kill(-(/** @type {any} */ (child)).pid, sig);
@@ -476,6 +499,47 @@ export function runBash(/** @type {any} */ args, /** @type {any} */ ctx) {
           child.kill(sig);
         } catch {}
       }
+    };
+    // v0.16.0 T-0：中止收尾——先 SIGTERM 进程组，150ms 后未退出再 SIGKILL（忽略 TERM 的进程也杀得掉）；
+    // 若孙进程持有管道导致 close 迟到，600ms 后兜底返回（停止后 1s 内工具必须返回，与 forceTimer 同形）。
+    // 可辨识口径：aborted:true + ok:false + note 写明已中止；正常/超时路径的字段集合与文案逐字不变。
+    /** @param {any} code */
+    const abortedResult = (code) => ({
+      ok: false,
+      aborted: true,
+      exitCode: code ?? null,
+      timedOut: false,
+      sandbox,
+      note: '命令已中止（停止/看门狗触发），已终止进程组',
+      stdout: withGuard(tail(outCap.text(), MAX_OUTPUT)),
+      stderr: tail(errCap.text(), MAX_OUTPUT),
+    });
+    const cleanupAbort = () => {
+      if (abortKillTimer) clearTimeout(abortKillTimer);
+      if (abortForceTimer) clearTimeout(abortForceTimer);
+      try {
+        signal?.removeEventListener?.('abort', onAbort);
+      } catch {}
+    };
+    const onAbort = () => {
+      if (done || aborted || timedOut) return;
+      aborted = true;
+      killGroup('SIGTERM');
+      abortKillTimer = setTimeout(() => {
+        if (!done) killGroup('SIGKILL');
+      }, 150);
+      abortForceTimer = setTimeout(() => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        clearTimeout(forceTimer);
+        cleanupAbort();
+        killGroup('SIGKILL');
+        resolve(abortedResult(null));
+      }, 600);
+      try {
+        abortForceTimer.unref?.();
+      } catch {}
     };
     const timer = setTimeout(() => {
       timedOut = true;
@@ -487,6 +551,7 @@ export function runBash(/** @type {any} */ args, /** @type {any} */ ctx) {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      cleanupAbort();
       killGroup('SIGKILL');
       resolve({
         // v0.11.0 patch（审计 Agent/工具域 P2，PoC 已复现）：超时强杀仍是 **失败**。
@@ -505,6 +570,11 @@ export function runBash(/** @type {any} */ args, /** @type {any} */ ctx) {
         stderr: tail(errCap.text(), MAX_OUTPUT),
       });
     }, timeoutSec * 1000 + 3000);
+    // 只挂一次 abort 监听；所有终止路径都会 cleanupAbort()（正常完成不得泄漏 listener）。
+    if (signal) {
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    }
 
     child.stdout?.on('data', (d) => outCap.push(d));
     child.stderr?.on('data', (d) => errCap.push(d));
@@ -513,6 +583,7 @@ export function runBash(/** @type {any} */ args, /** @type {any} */ ctx) {
       done = true;
       clearTimeout(timer);
       clearTimeout(forceTimer);
+      cleanupAbort();
       resolve({ ok: false, error: `无法启动进程：${e.message}`, sandbox });
     });
     child.on('close', (code) => {
@@ -520,6 +591,11 @@ export function runBash(/** @type {any} */ args, /** @type {any} */ ctx) {
       done = true;
       clearTimeout(timer);
       clearTimeout(forceTimer);
+      cleanupAbort();
+      if (aborted) {
+        resolve(abortedResult(code));
+        return;
+      }
       resolve({
         // v0.11.1（审计 H-7）：与 tools/index.js:396 同口径——**非零退出码即失败**，
         // 旧值只看超时（`ok: !timedOut`），于是 `exitCode: 1` 仍报成功，模型把失败命令当成功。

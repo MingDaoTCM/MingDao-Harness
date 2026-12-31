@@ -33,6 +33,9 @@ function mapError(/** @type {string} */ err) {
 export async function runFetch(/** @type {any} */ args, /** @type {any} */ _ctx) {
   const raw = String(args.url ?? '').trim();
   if (!raw) return { ok: false, error: '缺少 url 参数。' };
+  // v0.16.0 T-0：工具 ctx 的实时 signal（停止/看门狗）——预中止不发请求、在途中止立即中断。
+  const signal = _ctx?.signal;
+  if (signal?.aborted) return { ok: false, aborted: true, error: '已中止：本回合已停止（用户停止或看门狗触发），未发起抓取。' };
   let u;
   try {
     u = new URL(raw);
@@ -41,7 +44,9 @@ export async function runFetch(/** @type {any} */ args, /** @type {any} */ _ctx)
   }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return { ok: false, error: '仅支持 http/https 地址。' };
   // 单一口径：判定 + fail-closed + IP 钉扎 + 逐跳复检 + 出网闸门，全在 safeFetchText/ssrf-guard 里
-  const r = await safeFetchText(u, { timeoutMs: TIMEOUT_MS, maxBytes: MAX_BYTES });
+  const r = await safeFetchText(u, { timeoutMs: TIMEOUT_MS, maxBytes: MAX_BYTES, signal });
+  // 中止优先于错误文案（safeFetchText 已中断在途请求并标 aborted；这里统一成工具结果的可辨识形状）。
+  if (r.aborted || signal?.aborted) return { ok: false, aborted: true, error: '已中止：抓取被取消（本回合已停止）。' };
   if (r.error) return { ok: false, error: mapError(String(r.error)) };
   const text = String(r.text ?? '');
   const truncated = text.length > BODY_LIMIT;

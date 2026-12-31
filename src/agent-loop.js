@@ -356,10 +356,18 @@ export function makeToolPipeline(deps) {
         turnProgress.pendingTool = prevPending;
         return turnToolCache.get(dedupKey);
       }
+      // v0.16.0 T-0：实时中止信号（toolCtx.signal 是只读 getter，每次读取都指向当前 step 的
+      // currentAc.signal——SIGINT 与无进展看门狗 abort 的就是它）。dispatch 拿到的 toolCtx 自带
+      // 这个活 getter；MCP 不经 toolCtx，所以显式把 signal 传进 mcp.call（abort 时发
+      // notifications/cancelled 后 reject）。停止已触发时**不再启动任何工具**：并行批次里的兄弟
+      // 工具、同批后续工具都直接得到可辨识的 aborted 结果（ok:false + aborted:true）。
+      const signal = toolCtx?.signal ?? null;
       let result;
-      if (prep.isMcp) {
+      if (signal?.aborted) {
+        result = JSON.stringify({ ok: false, aborted: true, error: '已中止：本回合已停止（用户停止或看门狗触发），工具未执行。' });
+      } else if (prep.isMcp) {
         if (!mcp) throw new Error('MCP 工具未启用');
-        result = await mcp.call(prep.name, prep.args);
+        result = await mcp.call(prep.name, prep.args, { signal });
       } else {
         // 交出去的是 `toolCtx`（工具面向：白名单 + 冻结），**不是** `ctx`（内核那个）。
         // 内置工具与 Pack / config.tools 工具走同一入口，因此在这一行之后没有任何工具
@@ -372,6 +380,10 @@ export function makeToolPipeline(deps) {
     } catch (/** @type {any} */ err) {
       // 失败也可能已产生副作用（半写入/部分执行）→ 同样作废缓存
       invalidateReadCache(prep);
+      // v0.16.0 T-0：中止导致的失败必须可辨识（aborted:true），与普通工具错误分开。
+      if (err?.aborted || err?.code === 'ABORT_ERR') {
+        return JSON.stringify({ ok: false, aborted: true, error: String(err?.message || err) });
+      }
       return JSON.stringify({ ok: false, error: String(err?.message || err) });
     } finally {
       setCurrentPack(prevPack); // 还原（并行只读批次下 finally 保证不乱序）

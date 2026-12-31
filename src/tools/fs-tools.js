@@ -22,6 +22,20 @@ function resolvePath(cwd, p) {
   return path.resolve(cwd, p);
 }
 
+// —— v0.16.0 T-0：中止检查 ——
+// 工具 ctx 的 `signal` 是**实时** getter（makeToolCtx）：每次进入读取/扫描循环前重新读一次，
+// SIGINT / 无进展看门狗 abort 后立刻看到并退出（不再把整棵目录树/整个大文件扫完）。
+// 返回可辨识结果（ok:false + aborted:true）；正常完成路径的返回值与字段集合逐字不变。
+/** @param {any} ctx */
+function abortSignal(ctx) {
+  const s = ctx?.signal;
+  return s && typeof s === 'object' ? s : null;
+}
+/** @param {string} what */
+function aborted(what) {
+  return { ok: false, aborted: true, error: `已中止：${what}（本回合已停止）。` };
+}
+
 // —— 路径穿越防护（P0 安全，v0.4.1）——
 // 文件工具限定在「工作目录 + config.fsAllowDirs 白名单」内；realpath 逐级校验防软链接逃逸。
 // auto 模式下模型（或被提示注入诱导）也无法 read ~/.ssh、~/.mingdao/credentials.json 等越界文件。
@@ -328,6 +342,8 @@ export function invalidateReadCache(ctx, p) {
  */
 export function read(args, ctx) {
   try {
+    const sig = abortSignal(ctx);
+    if (sig?.aborted) return aborted('读取被取消');
     const b = boundedPath(ctx, args.path ?? '');
     if (!b.ok) return b;
     const p = b.path;
@@ -349,6 +365,7 @@ export function read(args, ctx) {
       return { ok: true, output: `[内容与上次读取一致（未变化，共 ${cached.lines} 行）——如需强制重读请传 force:true]`, totalLines: cached.lines, cached: true };
     }
     const buf = fs.readFileSync(p);
+    if (sig?.aborted) return aborted('读取被取消');
     if (isProbablyBinary(buf)) return { ok: false, error: `"${p}" 疑似二进制文件，无法按文本读取。` };
     const lines = buf.toString('utf8').split('\n');
     if (!wantsSlice && cache) {
@@ -366,7 +383,10 @@ export function read(args, ctx) {
     }
     const end = Math.min(lines.length, offset - 1 + limit);
     const out = [];
-    for (let i = offset - 1; i < end; i++) out.push(`${i + 1}\t${lines[i]}`);
+    for (let i = offset - 1; i < end; i++) {
+      if (sig?.aborted) return aborted('读取被取消');
+      out.push(`${i + 1}\t${lines[i]}`);
+    }
     const truncated = end < lines.length;
     return {
       ok: true,
@@ -387,6 +407,8 @@ const MAX_WRITE_BYTES = 2 * 1024 * 1024; // write 单次内容上限（防模型
  */
 export function write(args, ctx) {
   try {
+    const sig = abortSignal(ctx);
+    if (sig?.aborted) return aborted('写入被取消');
     const b = boundedPath(ctx, args.path ?? '');
     if (!b.ok) return b;
     const p = b.path;
@@ -402,6 +424,7 @@ export function write(args, ctx) {
       backup(ctx, p);
     }
     fs.mkdirSync(path.dirname(p), { recursive: true });
+    if (sig?.aborted) return aborted('写入被取消');
     fs.writeFileSync(p, content);
     invalidateReadCache(ctx, p);
     return { ok: true, output: `已写入 ${p}（${Buffer.byteLength(content)} 字节）。` };
@@ -429,6 +452,8 @@ function regionAround(text, lineStart, lineCount, context = 2) {
  */
 export function edit(args, ctx) {
   try {
+    const sig = abortSignal(ctx);
+    if (sig?.aborted) return aborted('编辑被取消');
     const b = boundedPath(ctx, args.path ?? '');
     if (!b.ok) return b;
     const p = b.path;
@@ -442,6 +467,7 @@ export function edit(args, ctx) {
       }
     } catch {}
     const text = fs.readFileSync(p, 'utf8');
+    if (sig?.aborted) return aborted('编辑被取消');
     const count = text.split(oldString).length - 1;
     if (count === 0) {
       return { ok: false, error: `在 ${p} 中未找到 old_string 匹配。文件可能已变化，请先 read 确认最新内容。` };
@@ -455,6 +481,7 @@ export function edit(args, ctx) {
     // 整段复制进来，而工具仍回报「已编辑成功」。replace_all 路径走 split/join 本就是字面量，
     // 这里统一为同一语义。
     const next = replaceAll ? text.split(oldString).join(newString) : text.replace(oldString, () => newString);
+    if (sig?.aborted) return aborted('编辑被取消');
     backup(ctx, p);
     fs.writeFileSync(p, next);
     invalidateReadCache(ctx, p);
@@ -478,10 +505,13 @@ export function edit(args, ctx) {
  */
 export function ls(args, ctx) {
   try {
+    const sig = abortSignal(ctx);
+    if (sig?.aborted) return aborted('列目录被取消');
     const b = boundedPath(ctx, args.path || '.');
     if (!b.ok) return b;
     const p = b.path;
     const entries = fs.readdirSync(p, { withFileTypes: true });
+    if (sig?.aborted) return aborted('列目录被取消');
     const rows = entries
       .map((e) => {
         const full = path.join(p, e.name);
@@ -536,8 +566,9 @@ function globToRegExp(pattern) {
 /**
  * @param {any} root
  * @param {(full: any) => any} visitor
+ * @param {any} [signal] v0.16.0 T-0：实时中止信号（停止/看门狗后尽快结束扫描循环）
  */
-function walkFiles(root, visitor) {
+function walkFiles(root, visitor, signal) {
   const stack = [root];
   let scanned = 0;
   // v0.11.0 patch（审计 Agent/工具域 P2，PoC 已复现）：扫描上限此前是**静默截断**——
@@ -545,7 +576,13 @@ function walkFiles(root, visitor) {
   // 于是只扫了 20000 条就报 "(无匹配)"，模型把"没扫完"当成"不存在"。
   // 现在同时回传 truncated（扫描条数用尽），由调用方把"可能不全"写进输出。
   let truncated = false;
+  let aborted = false;
   while (stack.length) {
+    // v0.16.0 T-0：每弹一个目录 / 每条目录项前检查 abort——大目录扫描不再跑到自然结束。
+    if (signal?.aborted) {
+      aborted = true;
+      break;
+    }
     const dir = stack.pop();
     let entries;
     try {
@@ -554,9 +591,13 @@ function walkFiles(root, visitor) {
       continue;
     }
     for (const e of entries) {
+      if (signal?.aborted) {
+        aborted = true;
+        return { scanned, truncated, aborted };
+      }
       if (scanned >= MAX_SCAN_FILES) {
         truncated = true;
-        return { scanned, truncated };
+        return { scanned, truncated, aborted };
       }
       scanned += 1;
       const full = path.join(dir, e.name);
@@ -564,11 +605,11 @@ function walkFiles(root, visitor) {
         if (e.name === '.git' || e.name === 'node_modules') continue;
         stack.push(full);
       } else if (e.isFile()) {
-        if (visitor(full) === false) return { scanned, truncated };
+        if (visitor(full) === false) return { scanned, truncated, aborted };
       }
     }
   }
-  return { scanned, truncated };
+  return { scanned, truncated, aborted };
 }
 
 /**
@@ -577,6 +618,8 @@ function walkFiles(root, visitor) {
  */
 export function glob(args, ctx) {
   try {
+    const sig = abortSignal(ctx);
+    if (sig?.aborted) return aborted('目录扫描被取消');
     const pattern = String(args.pattern ?? '*');
     const b = boundedPath(ctx, args.path || '.');
     if (!b.ok) return b;
@@ -588,13 +631,15 @@ export function glob(args, ctx) {
     const results = [];
     let truncated = false;
     const walk = walkFiles(root, (full) => {
+      if (sig?.aborted) return false;
       if (results.length >= MAX_GLOB_RESULTS) {
         truncated = true;
         return false;
       }
       const rel = path.relative(root, full).split(path.sep).join('/');
       if (re.test(matchRel ? rel : path.basename(full))) results.push(rel);
-    });
+    }, sig);
+    if (walk.aborted || sig?.aborted) return aborted('目录扫描被取消');
     // v0.11.0 patch（审计 P2）：扫描上限用尽时**必须说出来**——"(无匹配)"只有在真扫完时才成立，
     // 否则模型会把"没扫到"当成"不存在"（PoC：目录里其实有 zzz/hit.md，却报无匹配）。
     let output = results.join('\n');
@@ -613,6 +658,8 @@ export function glob(args, ctx) {
  */
 export function grep(args, ctx) {
   try {
+    const sig = abortSignal(ctx);
+    if (sig?.aborted) return aborted('内容搜索被取消');
     const pattern = String(args.pattern ?? '');
     if (!pattern) return { ok: false, error: '缺少 pattern 参数。' };
     // v0.6.31（核验报告 C-1 / 代码审计 H-13）：**只复用 regex-safety.patternRejectionReason**，
@@ -652,7 +699,8 @@ export function grep(args, ctx) {
     const matches = [];
     let truncated = false;
     let scannedFiles = 0;
-    walkFiles(root, (full) => {
+    const walk = walkFiles(root, (full) => {
+      if (sig?.aborted) return false;
       if (Date.now() - grepStart > GREP_BUDGET_MS) { budgetHit = true; return false; }
       if (include && !include.test(path.basename(full))) return;
       if (matches.length >= MAX_GREP_MATCHES) {
@@ -676,6 +724,7 @@ export function grep(args, ctx) {
       const rel = path.relative(root, full).split(path.sep).join('/');
       const lines = text.split('\n');
       for (let i = 0; i < lines.length; i++) {
+        if (sig?.aborted) return false; // v0.16.0 T-0：行循环里也查 abort（大文件扫到一半即停）
         const hit = testLine(lines[i]);
         if (budgetHit) return false; // 行级预算用尽：立刻停扫（不再读完本文件/后续文件）
         if (hit) {
@@ -686,7 +735,8 @@ export function grep(args, ctx) {
           }
         }
       }
-    });
+    }, sig);
+    if (walk.aborted || sig?.aborted) return aborted('内容搜索被取消');
     let output = matches.length ? matches.join('\n') : '(无匹配)';
     output += truncated
       ? `\n…[匹配超过 ${MAX_GREP_MATCHES} 条，已截断；已扫描 ${scannedFiles} 个文件]`

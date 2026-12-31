@@ -608,6 +608,27 @@ export function makeToolCtx(/** @type {any} */ kernelCtx, /** @type {any} */ opt
     const perm = permissionFacade(src.permission);
     if (perm) out.permission = perm;
   }
+  // v0.16.0 T-0：工具 ctx 暴露**实时** AbortSignal（停止 / 无进展看门狗触发后，在途 bash/MCP/fetch/fs/git
+  // 都要能很快看到并退出）。为什么必须是 getter：内核 ctx 每回合建一次，而 currentAc 是**每个 step**
+  // 新建的（agent.js）——工具 ctx 只派生一次并冻结（缓存 + Object.freeze），把 signal 值拷进字段会永远
+  // 停留在派生那一刻的旧 signal。所以这里以只读 getter 逐次调用内核 ctx 的 `getSignal()`（活来源），
+  // 测试/库使用方直接传 `signal`（AbortSignal）也支持。
+  // 为什么**不可枚举**：白名单字段清单（Object.keys）是既有不变量——test/pack-ctx-privesc.js 逐字钉住
+  // 第三方档字段集合；signal 是只读能力引用（无 setter，冻结后写入照样抛 TypeError），不是工具可改写的数据。
+  // 两档都暴露：Pack / config.tools 经 dispatch 走第三方档，同样能读到实时 signal（pack 包装须用
+  // Object.create(toolCtx)/defineProperty 转发，不能 {...toolCtx} 展开，否则会丢掉这个 accessor）。
+  Object.defineProperty(out, 'signal', {
+    enumerable: false,
+    configurable: false,
+    get() {
+      try {
+        if (typeof src.getSignal === 'function') return src.getSignal() ?? undefined;
+        return src.signal ?? undefined;
+      } catch {
+        return undefined;
+      }
+    },
+  });
   const frozen = Object.freeze(out);
   // 一份变体表挂在**内核源对象**上；内核 ctx 与各档工具 ctx 都指向它（派生与收紧都只看这张表）
   const entry = known || { source: src, variants: /** @type {Record<string, any>} */ ({}) };

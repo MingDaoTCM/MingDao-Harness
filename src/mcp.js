@@ -154,6 +154,12 @@ export class McpClient {
         const p = this.pending.get(msg.id);
         clearTimeout(p.timer);
         this.pending.delete(msg.id);
+        // v0.16.0 T-0：响应先到 → 摘掉 abort 监听，避免后续停止信号对已结算请求再触发取消。
+        if (p.signal && p.onAbort) {
+          try {
+            p.signal.removeEventListener('abort', p.onAbort);
+          } catch {}
+        }
         if (msg.error) p.reject(new Error(`MCP [${this.name}] ${msg.error.message || JSON.stringify(msg.error)}`));
         else p.resolve(msg.result);
       }
@@ -164,26 +170,73 @@ export class McpClient {
   _failAll(/** @type {any} */ reason) {
     for (const [, p] of this.pending) {
       clearTimeout(p.timer);
+      if (p.signal && p.onAbort) {
+        try {
+          p.signal.removeEventListener('abort', p.onAbort);
+        } catch {}
+      }
       p.reject(new Error(reason));
     }
     this.pending.clear();
   }
 
-  request(/** @type {any} */ method, params = {}) {
+  /**
+   * 发一个 JSON-RPC 请求。
+   * v0.16.0 T-0：`opts.signal`（工具 ctx 的实时 AbortSignal）透传——
+   *   · 预中止：直接 reject（可辨识 `aborted:true` / `code='ABORT_ERR'`），不再向子进程发请求；
+   *   · 在途中止：从 pending 摘除（之后迟到的响应被忽略）→ 尽力发 `notifications/cancelled`
+   *     （MCP 规范；写 stdin 失败不影响收尾）→ reject 同一个可辨识错误。
+   * 正常完成/超时/子进程退出路径行为与旧版逐字一致。
+   * @param {any} method @param {any} [params] @param {{ signal?: any }} [opts]
+   */
+  request(/** @type {any} */ method, params = {}, opts = {}) {
+    const signal = opts?.signal && typeof opts.signal === 'object' ? opts.signal : null;
+    /** @param {string} text */
+    const abortedError = (text) => {
+      const err = new Error(text);
+      /** @type {any} */ (err).aborted = true;
+      /** @type {any} */ (err).code = 'ABORT_ERR';
+      return err;
+    };
     if (!this.child || this.child.killed) {
       return Promise.reject(new Error(`MCP 服务器 ${this.name} 未运行`));
     }
+    if (signal?.aborted) {
+      return Promise.reject(abortedError(`MCP [${this.name}] 请求已取消：${method}`));
+    }
     const id = nextId++;
     return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        const p = this.pending.get(id);
+        if (!p) return;
+        clearTimeout(p.timer);
+        this.pending.delete(id);
+        // 尽力而为：通知子进程取消这次请求（写失败/管道已断都吞掉，不阻塞 reject）。
+        try {
+          this.notify('notifications/cancelled', { requestId: id, reason: 'client aborted (user stop / no-progress watchdog)' });
+        } catch {}
+        reject(abortedError(`MCP [${this.name}] 请求已取消：${method}`));
+      };
       const timer = setTimeout(() => {
         this.pending.delete(id);
+        if (signal) {
+          try {
+            signal.removeEventListener('abort', onAbort);
+          } catch {}
+        }
         reject(new Error(`MCP [${this.name}] 请求超时：${method}`));
       }, REQUEST_TIMEOUT_MS);
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, { resolve, reject, timer, signal, onAbort });
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
       try {
         (/** @type {any} */ (this.child)).stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
       } catch (err) {
         clearTimeout(timer);
+        if (signal) {
+          try {
+            signal.removeEventListener('abort', onAbort);
+          } catch {}
+        }
         this.pending.delete(id);
         reject(new Error(`MCP [${this.name}] 写入失败：${(/** @type {any} */ (err)).message}`));
       }
@@ -244,8 +297,8 @@ export class McpClient {
     return Boolean(t?.annotations?.readOnlyHint);
   }
 
-  async callTool(/** @type {any} */ toolName, /** @type {any} */ args) {
-    const res = await this.request('tools/call', { name: toolName, arguments: args });
+  async callTool(/** @type {any} */ toolName, /** @type {any} */ args, opts = {}) {
+    const res = await this.request('tools/call', { name: toolName, arguments: args }, opts);
     if (res?.isError) {
       const text = (res.content || []).map((/** @type {any} */ c) => c.text || '').join('\n');
       return { ok: false, error: text || 'MCP 工具返回错误' };
@@ -326,10 +379,10 @@ export async function startMcpServers(/** @type {any} */ mcpCfg, /** @type {any}
       }
       return null;
     },
-    async call(/** @type {any} */ prefixedName, /** @type {any} */ args) {
+    async call(/** @type {any} */ prefixedName, /** @type {any} */ args, opts = {}) {
       const found = this.lookup(prefixedName);
       if (!found) return { ok: false, error: `MCP 工具不可用：${prefixedName}` };
-      return found.client.callTool(found.toolName, args);
+      return found.client.callTool(found.toolName, args, opts);
     },
     isReadonly(/** @type {any} */ prefixedName) {
       const found = this.lookup(prefixedName);

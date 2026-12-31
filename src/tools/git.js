@@ -159,6 +159,10 @@ export async function runGit(/** @type {any} */ args, /** @type {any} */ ctx) {
   if (!command) {
     return { ok: false, error: `缺少 command 参数。只读子命令：${[...GIT_READONLY].join(' / ')}` };
   }
+  // v0.16.0 T-0：工具 ctx 的实时 signal——预中止不启动子进程；在途中止由 execFile 的
+  // `signal` 选项杀掉 git 子进程并 reject（Node ≥15 原生支持），结果标 aborted:true 可辨识。
+  const signal = ctx?.signal;
+  if (signal?.aborted) return { ok: false, aborted: true, error: '已中止：本回合已停止（用户停止或看门狗触发），git 查询未执行。' };
   const argv = command.split(/\s+/).filter(Boolean);
   const sub = argv[0];
   if (!GIT_READONLY.has(sub)) {
@@ -255,11 +259,16 @@ export async function runGit(/** @type {any} */ args, /** @type {any} */ ctx) {
       env,
       timeout: 15000,
       maxBuffer: 4 * 1024 * 1024,
+      ...(signal ? { signal } : {}),
     });
     const out = String(stdout || '') + String(stderr || '');
     return { ok: true, exitCode: 0, output: out.trim() || '（无输出）' };
   } catch (/** @type {any} */ err) {
     const e = /** @type {any} */ (err);
+    // v0.16.0 T-0：中止导致的失败优先于普通错误（execFile 收到 abort 时抛 AbortError）。
+    if (signal?.aborted || e?.name === 'AbortError' || e?.code === 'ABORT_ERR') {
+      return { ok: false, aborted: true, error: '已中止：git 查询被取消（本回合已停止）。' };
+    }
     return { ok: false, error: String(e.stderr || e.message || err).trim(), exitCode: e.code };
   }
 }

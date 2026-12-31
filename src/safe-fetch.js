@@ -95,19 +95,32 @@ function readBodyCapped(res, maxBytes) {
  * 下载文本，逐跳做私网/回环判定（含 DNS 复检，防域名重绑定）。
  *
  * @param {any} url 目标 URL（字符串或 URL）
- * @param {{ timeoutMs?: number, maxBytes?: number, allowPrivate?: boolean, headers?: any, maxHops?: number, lookup?: any }} [opts]
+ * @param {{ timeoutMs?: number, maxBytes?: number, allowPrivate?: boolean, headers?: any, maxHops?: number, lookup?: any, signal?: any }} [opts]
  *   allowPrivate：**仅**用于「本地用户显式输入 URL」的场景（如 CLI `mingdao skill install <url>`），
  *   表示用户自担意图、允许内网地址；WebUI / registry 等自动路径必须保持 false。
  *   **只对首跳（以及与首跳同源的重定向）生效**——跨源重定向后按公网口径重新判定，
  *   否则「允许本机 Ollama」会变成「允许内网任意主机」（v0.6.29 安全批 B1）。
  *   maxHops：重定向链上限，默认 10。
  *   lookup：测试注入缝（转发给 ssrf-guard，用于离线证明"判定用解析后地址、连接用钉住地址"）。
- * @returns {Promise<{text?: string, status?: number, contentType?: string, headers?: any, error?: string}>} 成功给 text/status/contentType，失败给 error（不抛异常，便于调用方统一处理）
+ *   signal（v0.16.0 T-0）：外部 AbortSignal（工具 ctx 的实时 signal）。停止/看门狗 abort 时与内部
+ *     超时共用同一条 abort 链路立即中断在途请求；但错误口径必须可区分——外部中止返回
+ *     `{ error:'请求已中止', aborted:true }`，**不得**被说成「下载超时」。
+ * @returns {Promise<{text?: string, status?: number, contentType?: string, headers?: any, error?: string, aborted?: boolean}>} 成功给 text/status/contentType；失败给 error（不抛异常，便于调用方统一处理）；v0.16.0 T-0：外部 signal 中止时额外带 aborted:true
  */
 export async function safeFetchText(/** @type {any} */ url, opts = {}) {
-  const { timeoutMs = 20000, maxBytes = 2 * 1024 * 1024, allowPrivate = false, headers = null, maxHops = 10, lookup: lookupImpl = null } = opts;
+  const { timeoutMs = 20000, maxBytes = 2 * 1024 * 1024, allowPrivate = false, headers = null, maxHops = 10, lookup: lookupImpl = null, signal: externalSignal = null } = opts;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  // v0.16.0 T-0：外部 signal → 同一个 ctrl.abort()（一条请求链只认这一个 controller）。
+  const onExternalAbort = () => {
+    try {
+      ctrl.abort();
+    } catch {}
+  };
+  if (externalSignal) {
+    if (externalSignal.aborted) onExternalAbort();
+    else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
   try {
     let cur;
     try {
@@ -125,6 +138,7 @@ export async function safeFetchText(/** @type {any} */ url, opts = {}) {
     let redirects = 0;
     let res = /** @type {any} */ (null);
     for (let hop = 0; hop <= maxHops; hop += 1) {
+      if (externalSignal?.aborted) return { error: '请求已中止', aborted: true };
       // 每一跳都要判定：初始地址与**每一个**重定向目标（判定 + fail-closed + IP 钉扎都在 ssrf-guard 里）。
       // allowPrivate 只在第 0 跳、或重定向后仍与首跳**同源**时生效——跨源后的目标一律按公网口径复检。
       const privateAllowed = allowPrivate && (hop === 0 || cur.origin === firstOrigin);
@@ -191,8 +205,15 @@ export async function safeFetchText(/** @type {any} */ url, opts = {}) {
     // 仍需向模型报告「HTTP 状态码 / 内容类型」，缺了这三个字段就只能编造。
     return { text, status: res.status, contentType: String(res.headers['content-type'] || ''), headers: res.headers };
   } catch (/** @type {any} */ e) {
+    // v0.16.0 T-0：外部中止优先于超时文案（两者都表现为 AbortError；口径必须可区分）。
+    if (externalSignal?.aborted) return { error: '请求已中止', aborted: true };
     return { error: e?.name === 'AbortError' ? `下载超时（${Math.round(timeoutMs / 1000)} 秒）` : String(e?.message || e) };
   } finally {
     clearTimeout(timer);
+    if (externalSignal) {
+      try {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      } catch {}
+    }
   }
 }
