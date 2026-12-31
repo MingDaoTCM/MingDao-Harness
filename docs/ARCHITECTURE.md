@@ -1,6 +1,6 @@
 # MingDao-Harness 架构设计
 
-> 版本口径：v0.15.0（M-08 从 `agent.js` 切出 `agent-loop.js`、`agent-tasks.js`，模块数 +2；v0.14.0 新增 `prompt-enhance.js`、`web/app-files.js`；v0.13.2 的 `token-budget.js`、`web/markdown-core.js` 已含）。本文档覆盖 `src/` 全部 **112** 个模块（`find src -name '*.js' | wc -l` = 112），
+> 版本口径：v0.16.0（新增 `agent-policy.js`、`constants.js`、`content-projection.js`、`pack-permissions.js`、`process-guards.js`、`team-orchestration.js`，模块数 +6；v0.15.0 M-08 新增 `agent-loop.js`、`agent-tasks.js`；v0.14.0 新增 `prompt-enhance.js`、`web/app-files.js`；v0.13.2 的 `token-budget.js`、`web/markdown-core.js` 已含）。本文档覆盖 `src/` 全部 **118** 个模块（`find src -name '*.js' | wc -l` = 118），
 > 按层给出每个模块的职责与它守住的那条不变量；判定以文件头注释与实际实现为准，不做推断性描述。
 >
 > 阅读顺序建议：§2 模块索引（查「某件事归谁管」）→ §3 数据流（看一次回合怎么走）→ §4 已知边界（看它**保证不了**什么）。
@@ -54,13 +54,14 @@ MingDao 是一个「模型循环 + 工具 + 权限」内核，纯 Node.js ≥ 18
 
 ## 2. 模块索引
 
-以下逐文件列出 `src/` 全部 112 个模块。每条格式为「职责 —— 关键不变量/边界」。
+以下逐文件列出 `src/` 全部 118 个模块。每条格式为「职责 —— 关键不变量/边界」。
 
-### 2.1 内核循环与上下文（11）
+### 2.1 内核循环与上下文（12）
 
 - `agent.js` —— Agent 核心循环：消息 → 模型（流式）→ 钩子 → 约束 → 权限 → 工具执行 → 回填 → 循环，直至模型给出纯文本；附带子代理（task 工具）、todo 状态、undo 备份仓、Ctrl+C 中断 —— 每回合结局由 `outcome` 单一来源收敛，返回值与账本 `runEnd` 必须同源。
 - `agent-loop.js`（v0.15.0，M-08 从 `agent.js` 切出）—— Agent 回合编排的依赖注入工厂：无进展看门狗、工具管线、发送前预告、预算推导、内核 ctx、回合包装层、事件双写、工具可见性——全部注入依赖、零 electron/真实网络，行为与拆分前逐字一致。
-- `agent-tasks.js`（v0.15.0，M-08 从 `agent.js` 切出）—— `spawnTask` / `packLlm`：子代理（task 工具）派发与 LLM 请求打包的依赖注入工厂，零 electron/真实网络。
+- `agent-tasks.js`（v0.15.0，M-08 从 `agent.js` 切出；v0.16.0 U-CACHE）—— `spawnTask` / `packLlm`：子代理（task 工具）派发与 LLM 请求打包的依赖注入工厂，零 electron/真实网络；v0.16.0 起子代理复用主代理同一 system prompt（职责/只读限制作为 `<subagent_delegation>` 追加进 user 消息），并把子代理用量记入独立子账（`makeSubUsage`/`snapshotSubUsage`/`subUsageDelta`，总账仍并入父回合）。
+- `agent-policy.js`（v0.16.0，A-2）—— 内核侧回合策略纯判据：`shouldContinueAfterModel`（从 `web/viewmodel.js` 迁出；`web/viewmodel.js` 保留 re-export 兼容前端）—— 内核不再 import Web 层模块（结构守卫 `test/layering-guard.js`）。
 - `messages.js` —— 文案 / 预测层（v0.7.0 §1.5 第一步，从 `agent.js` **逐字**切出，零 I/O、无状态）：TTFT 提示判定与进程级节流状态、无进展看门狗阈值与中止文案、内存降级的两级压缩（`memoryRecoveryTarget`）、端点学习值预告、prefill 外推与发送前规模预告（`prefillEstimateMs` / `prefillForecast`）、上游错误解读（`describeUpstreamError`）、回合进度行（`formatTurnProgress`）、只读档判定（`startsInReadOnlyPhase`）—— 21 个导出由 `agent.js` 用显式列名再导出（`export { … } from './messages.js'`），导入面与迁移前逐字一致；`messages.js` **不 import agent.js**（依赖方向单向、无环），唯一的模块外依赖是协议层的内存压力判据 `isMemoryPressureError`。
 - `context.js` —— token 计数与预算裁剪：恒保留首条 system，从尾部向前取到预算，被裁剪时插入说明消息；工具结果上限 20000 字符（`TOOL_RESULT_LIMIT`）—— 计数优先走 `tokenizer.js` 精确计数，只在无词表模型上回退启发式；截断按码点安全切分，不留孤立代理项。另含两个**请求前缀**纯函数（v0.10.0）：`sanitizeReasoningContent()`（reasoning 回填防护的裁剪规则，同一输入同一字节）与 `wireMessages()`（只保留 role/content/tool_calls/… 协议字段，本地时间戳 `ts` 不出门）——前缀稳定性由 `test/cache-stability.js` 钉住。
 - `token-budget.js`（v0.13.2，报告1 M-11）—— 请求实际发送的 **tools schema token 记账**（纯函数）：`toolsSchemaHash()`（sha256）与 `toolsSchemaTokens(tools, count)`（按内容哈希 + 计数器函数身份缓存：同一 schema 每个计数器只算一次）—— `agent.js` 把 toolsTokens 并入 promptTokens、trim/compact 预算、费用预检与 prefill 预估；空 tools 恒 0 且不触发计数（无 tools 行为不变）。
@@ -80,13 +81,14 @@ MingDao 是一个「模型循环 + 工具 + 权限」内核，纯 Node.js ≥ 18
 - `models.js` —— 模型与服务商预设目录：上下文窗口 1M、`maxOutputCeiling` 384K、pro/flash 的温度与输出上限、缓存命中价差（命中价 = 未命中 1/30）、峰谷价 —— 默认模型名与价格表的唯一来源，禁止在别处写模型名字面量。
 - `model-discovery.js` —— 模型动态发现：按已设 Key 的服务商拉取线上 `/models` 名单，缓存 `<home>/model-cache.json`（TTL 1 小时）—— 线上名单优先，预设只作无网络回退；未收录模型走通用默认参数、计价显示 n/a。
 - `pricing.js` —— 费用估算：缓存感知计价（命中部分按 cacheHit 价，未命中按 input 价）、峰谷判定锚定北京时间（高峰 = 周一至周五 9:00–12:00 与 14:00–18:00，其余含午间与周末为闲时半价）、避峰顺延（`deferToOffpeak`）—— 峰谷按**请求发起时刻**判定，非法时区回退必须与日界/护栏同源；价格可按 `pricing.overrides` 覆盖。
-- `cachestats.js` —— 缓存命中统计：每轮用量落 `<home>/cache-stats.jsonl`（`{at, model, prompt, completion, hit, miss, cost, saved}`），支撑命中率仪表盘与 `/cost` 分解 —— 区分 ENOENT 与读失败（`listCacheStatsStrict`），读失败不得当成 0。
+- `cachestats.js` —— 缓存命中统计：每轮用量落 `<home>/cache-stats.jsonl`（`{at, model, prompt, completion, hit, miss, cost, saved}`，v0.16.0 起有子代理用量时附 `subPrompt/subCompletion/subHit/subMiss/subCalls`），支撑命中率仪表盘与 `/cost` 分解 —— `rate` 仍是含子代理总口径；v0.16.0 分口径聚合出 `mainRate`（排除子代理）/`subRate`/`subCalls`（旧记录无 sub 字段则 mainRate===rate、subRate===null；子账夹取不超过总账）；区分 ENOENT 与读失败（`listCacheStatsStrict`），读失败不得当成 0。
 - `cost-guard.js` —— 费用护栏：按北京时间自然日累计真实费用，`warn` 线提醒、`limit` 线按 `action` 处理（`warn` / `block` / `downgrade` 到便宜模型）—— 长回合把在途费用并入今日已用，否则统计文件不变会烧穿日限。
 - `batch.js` —— Batch API 半价通道：单轮批量任务（无工具、无流式）走 OpenAI 兼容批处理协议（`/files` → `/batches` → 轮询 → 下载结果，DeepSeek 风格结果端点回退 OpenAI）—— 端点不可用（404/405）必须明确报错告知网关不支持，**绝不静默假装成功**；计费按闲时全未命中 × 0.5，结果记入 `cachestats.js`（`batch: true`）。
 
-### 2.3 工具与围栏（13）
+### 2.3 工具与围栏（14）
 
-- `tools/index.js` —— 工具注册表：模型可见的工具 Schema（OpenAI function-calling 格式）与执行分发器，含第三方 `registerTool` 与 `config.tools` 挂载 —— Schema 与 dispatch 分支必须成对增加。
+- `tools/index.js` —— 工具注册表：模型可见的工具 Schema（OpenAI function-calling 格式）与执行分发器，含第三方 `registerTool` 与 `config.tools` 挂载 —— Schema 与 dispatch 分支必须成对增加；v0.16.0 新增 `team`（小团队并行编排，`TOOLS` 末尾追加、共 14 个内置工具）并在冻结工具 ctx 上暴露不可枚举只读实时 `signal` getter（T-0；白名单 `Object.keys` 不变）。
+- `team-orchestration.js`（v0.16.0，C-1/O-2）—— 小团队并行编排纯模块：`normalizeTeamRoles`（2–5 角色校验/去重/长度上限）、`buildTeamRolePrompt`、`runTeam`（`Promise.allSettled` 并行 fan-out、按输入顺序汇合、部分失败与截断显式标注）、`formatTeamResult` —— 仅依赖注入的 `spawnTask`，零网络/零 electron；不做 DAG/角色间消息/跨轮角色记忆（遗留）。
 - `tools-flow.js` —— 工具编排两端的判据（v0.6.11，审计 P1-1 拆分第三刀，纯函数）：`visibleToolsFor()`（只读档 × 预设白名单 × 已用工具集合 × MCP 只读标注 → 本轮**发给模型哪些工具**）、`usedToolNamesFromMessages()`（v0.10.0：从 `assistant.tool_calls` 派生已用工具，跨回合/跨 agent 实例稳定，取代进程内 Set）、`serializeToolResult()` / `toolResultMessage()`（字符串原样 / 对象紧凑 JSON × 复用前缀 × 领域约束拒绝 × 按窗口截断 → 工具结果**怎么回填**）以及 `READONLY_TIER_SET`（`agent.js` 原样再导出，导入面不变）—— 打印/审计/账本/`messages.push` 等副作用仍留在 `agent.js`，判据只此一份，结构守卫见 `test/smoke.js` §136。分层/剥描述（`config.schemaTier`）默认关闭：工具 schema 位于缓存前缀最前面，任何字节变化都会让整段历史按未命中价重计。
 - `tools/fs-tools.js` —— 文件系统工具 read / write / edit / ls / glob / grep：统一返回 `{ok, output?|error?}` —— 工作空间围栏 `withinRoot()` 对悬空软链递归复检、深度超 16 层 fail-closed；写/编辑自动备份供 undo。
 - `tools/bash.js` —— bash 工具：子进程执行、超时强杀、输出截断；沙箱三档 `off` / `readonly`（全盘只读 + /tmp tmpfs）/ `safe`（只读文件系统 + `--unshare-net` 断网 + 工作目录可写）—— 仅 Linux + bubblewrap 可用，缺失时降级为 `off` 并在结果中注明，不静默假装沙箱。
@@ -127,7 +129,7 @@ MingDao 是一个「模型循环 + 工具 + 权限」内核，纯 Node.js ≥ 18
 - `sync.js` —— 云同步客户端：会话 JSONL 跨设备同步，配置在 `config.json` 的 `sync`（无秘密），凭证在 `credentials.json` 的 `sync`（600）—— 冲突规则绝不丢数据：push 前先把远端备份为 `.server-<时间戳>.jsonl`，pull 时本地不动、远端写 `.remote-<时间戳>.jsonl`；`auto` 静默推送失败不影响对话。
 - `sync-server.js` —— 云同步服务端（零依赖 `node:http/https`）：账号 + 设备 token + 会话存储，数据布局 `<DATA_DIR>/users.json`、`devices.json`、`data/<用户名>/sessions/` —— 密码用 **scrypt（随机盐）** 存储；早期 `sha256(salt:password)` 记录仍可验证，并在成功配对时于写锁内升级为 scrypt（credentialVersion 递增，不吊销既有设备）；设备 token 只存哈希；多文件写（改密 users→devices、push 会话→meta、delete→meta）走两阶段事务，第二次写失败按原字节回滚并公开降级状态；注册开关 `open` / `invite` / `closed`。
 
-### 2.7 Web 层（21）
+### 2.7 Web 层（22）
 
 - `web/server.js` —— WebUI 服务器：零依赖 `node:http` + SSE，复用 `createAgent` + `createPermission` + `createWebIO` —— 非回环绑定强制访问令牌（参数/配置/本次随机生成，`timingSafeEqual` 比对）；Host 白名单防 DNS rebinding；同一会话并发回合由进程级 `busySessions` 串行化；SSE 每帧带**按 task 从 1 起**的单调 `streamSeq` 与 `id:` 行（心跳 progress 同样带），供客户端跳号检测/断线续订；**双游标**：`streamSeq`（每 task，漏帧检测）与事件日志 seq（每会话跨轮，`lastEventSeq` / `/api/events?after=`）互不推导；帧上既有的 `seq` 是工具卡片配对号（toolStart↔tool 同号），不属于这两套游标。
 - `web/auth.js`（v0.7.0 §1.5）—— WebUI 访问控制的**纯函数层**（从 `server.js` 逐字切出）：`resolveWebToken`（参数 > 配置 > 非回环随机生成）、`extractRequestToken`（`?token=` > `X-MingDao-Token` > `Authorization: Bearer`）、`resolveAuthDecision`（放行/拒绝 + `via` 通道）、`tokenEquals`（`timingSafeEqual`，长度不等直接 false）、`isTrustedHost`（Host 白名单防 DNS rebinding）、`authStartupNotice`（启动文案）—— **不读全局、不写 `res`**；401/403 仍由 `routes/api.js` 唯一写入。
@@ -141,18 +143,19 @@ MingDao 是一个「模型循环 + 工具 + 权限」内核，纯 Node.js ≥ 18
 - `web/routes/domains/sync.js` —— 同步域：`/api/sync` `/api/sync-conflicts`，登录/登出/推拉/改密/分享与冲突处理。
 - `web/routes/domains/workspace.js` —— 工作空间域：`/api/workspaces` `/api/fs-browse`，登记/切换/重命名/删除与受限目录浏览 —— 登记闸门与浏览基目录共用同一份 `allowedRoots`。
 - `web/routes/domains/misc.js` —— 杂项域：`/api/chat` `/api/permission` `/api/abort` `/api/memory` `/api/cache-stats`，对话 SSE 流（并发上限 + 生命周期计数）、权限确认、中断、长期记忆、费用/缓存统计。
-- `web/constants.js` —— 前端与服务端共享常量：并发上限 8（`MAX_CONCURRENT`）、附件数与体积上限、单文件读取上限 —— 数值只在此定义，防客户端预检/服务端校验/工具读取三处漂移。
+- `web/constants.js` —— 浏览器与服务端共享常量：并发上限 8（`MAX_CONCURRENT`）、附件数与体积上限 —— 数值只在此定义，防客户端预检/服务端校验漂移；v0.16.0（A-2）把内核侧 `MAX_FILE_READ_BYTES` 移到 `src/constants.js`，本文件保持自包含（浏览器直载，不能 re-export）。
+- `content-projection.js`（v0.16.0，A-2）—— 应用模式协议块的纯文本/展示投影（`projectAppContent` / `appContentToText`，零依赖）；`web/app-projection.js` 保留 re-export 兼容前端与索引。
 - `web/attachments.js` —— 聊天附件构造（纯函数）：图片转 `data:` URL（仅视觉模型，单张 ≤5MB、最多 4 个），文本文件拼接进消息（≤200KB）—— 服务端按同一组常量校验。
 - `web/web-io.js` —— WebUI 的 io 适配器：把 Agent 的 io 事件翻译为 SSE 事件，权限确认/选择类交互经 `askHandler` 转发到浏览器模态框并等待 `POST /api/permission` 应答。
 - `web/app-mode.js`（v0.8.1，v0.8.2 加撤回/原始块）—— WebUI「应用模式」的**纯函数层**（联网搜索/深度思考/阅读链接）：`appFrameOf`（`streamAppChat` 的 delta → 既有 SSE 帧：thinking→reasoning、text→text、search/fetch/citation/title→appSearch/appFetch/appCitation/appTitle、**refusal→appRefusal（只带类型，不夹带被撤下的正文）**）、`buildAppMessages`（v0.8.2：user 只留字符串 content；assistant 的数组 content 是协议原始块，**逐字段深拷贝回传**——保留 id/tool_use_id/kind/signature 与未知合法字段，绝不压成字符串；丢弃 tool/system/附加字段；按**完整回合**原子裁剪最后 maxTurns 轮，裁剪后首条恒为 user）、`appModeEnabled` / `appModelOf`（默认关闭 / 默认 `deepseek-flash`，未支持应用工具的模型统一回落）。**不读 IO**：会话落盘、标题改名、SSE 收尾都仍由 `web/server.js` 的既有路径负责。
 - `web/app-mode-run.js`（v0.8.1，v0.8.2 加拒答/记账）—— WebUI「应用模式」的**服务端编排**（从 `server.js#handleChat` 切出）：发送前跑 `cost-guard`（日上限超限直接拒绝并说明）→ 解析 provider（`MINGDAO_APP_BASEURL` 可注入点）→ `streamAppChat` → `appFrameOf` 逐帧 `send()`（带既有 taskId/streamSeq）→ 成功则 `appendMessages(user+assistant)`、按服务端标题 `renameSessionFile`（仅默认时间戳名）、`cache-stats` 记 usage（失败只 warn）、发 `done` 并 `finishChat`；**拒答（`outcome:'refused'` / `stopReason:'refusal'`）是撤回终态**：发 `appRefusal`、不落盘、不发 `done.ok:true`，走唯一失败收尾；普通失败先保留已产出正文/思考再报错（`prefix=''` 沿用原文）；客户端断开 abort 上游。**Agent 路径与 `agent.js` 一行未改**；切出也是为了让 `runWebServer`/`handleChat` 的行数红线只降不升。
 - `web/app-files.js`（v0.14.0，审计 M-11）—— Web 应用模式图片附件 → Files API 上传计划的**纯函数层**：`decodeImageDataUrl`（dataURL 白名单/大小/解码，不触网）、`imageUploadFileName`、`appModeImagePlan`（名称取 attachments / persistText 占位；purpose/MIME/扩展名复用 `commands/app.js` 同一份口径；`checkDocumentsBudget` 单源兜底，图片走 rich_layout 100 MiB、不套 user_data 32 MiB）、`appDocumentBlock`（一律 document(file)，DS-16）、`appUserContent`（无图保持字符串；有图 `[text, ...document]`）。上传/删除的真实网络调用在 `app-mode-run.js`（可注入单测）。
 - `web/chat-lifecycle.js`（v0.11.0 §9 抽出）—— WebUI 回合生命周期守卫（从 `server.js#handleChat` 切出，行为不变）：`attachClientDisconnect({res, entry, taskId, log, onBusyChanged, prune, finish, failure})` 在 `tasks.set` 之后**立刻**挂 `res.on('close')`（置断连标志、按拒绝解挂起确认、abort 在跑回调），返回 `ensureLive()` 供**每个 await 边界**检查（false = 已断连且已收尾，调用方必须 return，防"预检窗口 RST 后仍跑幽灵回合"）；`createSessionClaim(busySessions, initialKey)` 管会话 claim 生命周期（请求首键占位 / 改名迁移旧键保留 / 幂等释放，**只在 `finishChat` 释放**——断连不直接放锁，防长回合仍在跑时同会话第二轮并发写同一会话文件）。**不读全局、不写 `res`**：日志/忙状态/清理/收尾全部回调注入；切出也是为了让 `runWebServer`/`handleChat` 的行数红线只降不升。
-- `web/viewmodel.js`（v0.7.0 §1.2）—— 前端的**纯计算层**：`sideNavLayout`（三档断点下的左栏形态）、`errCardParts`（错误卡文案分解）、`runStripView`（状态条六字段）、`traceRoundView`（轨迹一轮的视图模型）以及它们依赖的格式化助手。**不读 DOM、不读全局**，因此可以被 node 直测；`app.js` 只负责把结果渲染到 DOM。
+- `web/viewmodel.js`（v0.7.0 §1.2；v0.16.0 A-2）—— 前端的**纯计算层**：`sideNavLayout`（三档断点下的左栏形态）、`errCardParts`（错误卡文案分解）、`runStripView`（状态条六字段）、`traceRoundView`（轨迹一轮的视图模型）以及它们依赖的格式化助手。**不读 DOM、不读全局**，因此可以被 node 直测；`app.js` 只负责把结果渲染到 DOM。`shouldContinueAfterModel` 的实现已迁到 `src/agent-policy.js`，这里 re-export 同一对象（接口不变）。
   为什么抽出来：此前 `app.js` 3252 行、可执行覆盖 0%，只靠源码正则守卫——UI 改动的"绿"等于"文本没变"。
 - `web/preview.js`（v0.11.2，UI v2 §13.3/§13.1）—— 交付物预览与「编辑重发」的**纯计算层**：`artifactKindOf`/`extOf`/`artifactMime`（类型判定与服务端 `/api/artifact` 共用同一份扩展名表，`.svg` 归文本）、`csvPreview`（引号/逗号/换行/CRLF/BOM）、`markdownMini`（**先转义再转换**，标题/列表/粗体/行内代码/代码块/表格/链接，XSS 安全）、`previewLines`/`codeLines`（200 行截断与行号数据）、`truncateKeepFor`（UI 用户消息次序 → 会话 messages 下标 = truncate 的 keep）、`artifactRowView`/`fmtBytes`/`fmtArtifactTime`（列表行）。**不读 DOM、不读全局、不 import util.js**（util.js 依赖 document，且被 tsconfig.full 排除），因此可被 node 直测、也可被服务端 import。
 - `web/markdown-core.js`（v0.13.2 U6）—— 聊天正文（`util.js#renderMarkdown`）与交付物预览（`preview.js#markdownMini`）**共享的 Markdown 规则单一实现**：`escapeHtml` / `safeHref` / `inlineMarkdown`（code·粗体·斜体·仅 http(s) 链接）/ `tableCells` / `isTableSep` / `isTableStart` / `markdownTableHtml`。修掉两套解析器漂移：有序列表 `<ol>`（预览此前总出 `<ul>`）、表格（此前只有预览支持）、行内/链接/XSS 口径。块级输出形态仍各归调用方（聊天带高亮+复制按钮、预览逐行 span）。零 DOM、零全局，可 node 直测。
-- `web/app-projection.js`（v0.12.6，MDH-M-002 / 报告3 H-04）—— 应用模式历史协议块的**展示投影**（纯函数，零 IO）：`projectAppContent` 把存储的 Anthropic 原始块数组投影为安全展示模型（text/thinking/searches/fetches/citations/refusals/unknown），`appContentToText` 给检索索引用；**绝不 `String(array)`、不修改传入 content、纯文本会话原样直通**。
+- `web/app-projection.js`（v0.12.6，MDH-M-002 / 报告3 H-04；v0.16.0 A-2）—— 应用模式历史协议块的展示投影兼容层（实现已迁到 `src/content-projection.js`，本文件 re-export `projectAppContent` / `appContentToText`，接口不变）；绝不 `String(array)`、不修改传入 content、纯文本会话原样直通。
 - `web/capability-matrix.js`（v0.11.2，UI v2 §4.8 / M3）—— 设置 ›「能力与平台」9 行矩阵的**单一真源**：`CAPABILITY_ROWS`（能力 / CLI / WebUI / 说明 + `evidence` 源码证据）/ `CAPABILITY_COLUMNS` / `cellMark` / `rowSearchText`（设置搜索的 `data-kw`）/ `platformLimits`（平台限制文案，随平台名变化、模块内不写死平台）/ `currentPlatform`（node 取 `process.platform`，浏览器无 `process` 时按 UA 归一到同名集合）。**不读 DOM**：`app.js#renderCapabilityMatrix` 只负责渲染；`test/capability-matrix.js` 用 `readFileSync` 断言每个 CLI ✓ 的参数/接线真实存在（矩阵不得变成宣传），WebUI — 只做弱断言（前端无该入口字面量）。
 - `web/util.js` / `web/app.js` —— 前端：`util.js` 是零状态工具（选择器/转义/Markdown/格式化），`app.js` 是页面主脚本（消息渲染与轨迹、设置面板、自绘气泡与模态框）—— 地址带 `?token=` 时记入 `sessionStorage` 并从地址栏移除，此后请求统一附加 `X-MingDao-Token`。
 
@@ -165,7 +168,7 @@ MingDao 是一个「模型循环 + 工具 + 权限」内核，纯 Node.js ≥ 18
 - `commands/update.js` —— `update` / `rollback` / `batch` / `cost` / `audit` 子命令 —— 每个 handler 返回 `true` 表示已处理，`false` 表示按普通提问继续（子命令劫持防护）。
 - `commands/ledger.js` —— `mingdao ledger`：list / show / export（json|md，脱敏）/ verify（哈希链 + 封条）/ replay —— 输出必须写明它证明不了什么：哈希链只证明自写入后未被改动，不含可信时间戳，导出物字段经过截断。
 - `commands/net.js` —— `mingdao net`：report（`[--since 7d|24h|N] [--json]`）与 policy —— 用途是自证「内核没有偷偷外传」，因此输出必须同时说清边界。
-- `commands/pack.js` —— `mingdao pack`：list / trust / untrust / verify / new / info —— `pack verify` 默认**只做静态校验、不 import Pack 代码**（在 CI 上执行被审仓库代码是越权），要执行须显式 `--runtime`。
+- `commands/pack.js` —— `mingdao pack`：list / trust / untrust / verify / new / info —— `pack verify` 默认**只做静态校验、不 import Pack 代码**（在 CI 上执行被审仓库代码是越权），要执行须显式 `--runtime`（v0.16.0 起 `--runtime` 先打印静态隔离报告再执行运行时校验）；`--isolation` 是纯静态隔离等级报告（不执行 Pack）。
 - `commands/schedule.js` —— `mingdao tasks` / `mingdao schedule`：任务与定时任务的增删改查、暂停恢复、链式编排、终止与守护进程状态。
 - `commands/skill.js` —— `mingdao skill` / `web` / `sessions`：技能安装/卸载/重装/信任、启动 WebUI、会话检索 —— `--auth-token=-` 从 stdin 读，避免令牌进 argv/shell 历史。
 - `commands/sync.js` —— `mingdao sync`：login / logout / passwd / share / shares / accept / unshare / conflicts / conflict-resolve / push / pull / status。
@@ -173,20 +176,23 @@ MingDao 是一个「模型循环 + 工具 + 权限」内核，纯 Node.js ≥ 18
 - `commands/desktop.js` —— `mingdao desktop`：定位仓库、检查 `desktop/node_modules` 里的 Electron 并拉起，缺依赖给出镜像安装指引。
 - `commands/diagnose.js` —— `mingdao diagnose`：只读打包诊断信息（环境/版本/config 脱敏/日志尾/审计尾/工作空间），凭证库只注明存在不读内容 —— 单文件输出，便于贴到反馈渠道。
 
-### 2.9 运行时基础设施（19）
+### 2.9 运行时基础设施（22）
 
 - `config.js` —— 配置管理：`<mingdao-home>/config.json`（默认 `~/.mingdao/config.json`）与初始化向导，优先级「命令行 > 环境变量 > config.json > 内置预设」—— 文件**不含任何密钥字段**；损坏配置会被隔离（`quarantineCorruptConfig`）而非静默重置。
 - `credentials.js` —— 凭证管理：Key 存 `<home>/credentials.json`（600，保存时 chmod 收权），解析优先级「环境变量 > 凭证库 > config.json 显式字段（兼容旧版）」—— 绝不写入仓库、绝不写入 `config.json`；提供 `maskKey` 脱敏。
 - `atomic-write.js` —— 原子写与跨进程互斥：`atomicWriteFileSync`（tmp 名含 pid + 随机后缀，写完 rename）、`withFileLockSync`（O_EXCL lockfile + 超时 + 陈旧锁回收）、`withFileLock`（同语义异步版）—— 常驻服务请求路径必须用异步版：同步版用 `Atomics.wait` 会让整个事件循环停摆。
 - `proc.js` —— 进程身份核验：判断「pid 活着」与「pid 仍属于我启动的那个进程」；判定语义严格区分 `true`（命令行含 needle）/ `false`（明确不是自己的进程，绝不能杀）/ `null`（无从判断，由调用方 best-effort）—— 把 `null` 当 `false` 就会误杀复用 pid 的无关进程；同时提供 EPIPE 管道守卫。
-- `hooks.js` —— 生命周期钩子（PreToolUse / PostToolUse）：向子进程 stdin 写 JSON，`PreToolUse` 的 stdout `{decision:"block", reason}` 可阻止执行 —— matcher 支持精确名、逗号分隔多名、`*` 通配；PostToolUse 只记录不阻塞。
+- `hooks.js` —— 生命周期钩子（PreToolUse / PostToolUse）：向子进程 stdin 写 JSON；`PreToolUse` 非空输出必须是 JSON 对象且 `decision` 严格等于 `approve` 才放行（`block`/`deny`/未知/缺 decision/非对象一律 fail-closed 阻止；空输出放行；非法 JSON 与截断按 fail-closed 并给出可操作原因）—— matcher 支持精确名、逗号分隔多名、`*` 通配；PostToolUse 只记录不阻塞（v0.16.0 X-3）。
 - `mcp.js` —— MCP 客户端（零依赖 stdio 传输 + JSON-RPC 2.0）：配置 `config.json` 的 `mcpServers`，工具命名 `mcp__<服务器>__<工具>` 后与内置工具合并 —— 服务器以子进程运行，其网络行为不受 `net-guard.js` 约束。
 - `mcp-presets.js` —— MCP 生态预设：9 个官方常用服务器的一键接入目录 —— 每个可用预设**钉死版本**（`<pkg>@<version>`），npx 不再按 dist-tag 漂移；升级是改这里版本的**有意动作**。
 - `skill-registry.js` —— 线上技能库客户端：默认仓库 registry 的 `registry/index.json`（github/gitee/gitcode 三镜像回退），`MINGDAO_REGISTRY_URL` 可指向企业内网自建；本地缓存 TTL 1 小时 —— 逐文件 sha256 校验，索引缺哈希时 **fail-closed 拒绝安装**。
 - `skill-lib.js` —— 技能库安装器：来源四选一（内置库名 / 本地目录 / 远程 URL / git 仓库），统一装到用户级 `<home>/skills/<name>/` 并记录 `.mingdao-source.json` —— 下载路径必须走 `safeFetchText`，不得自己写第二份。
 - `skills.js` —— Skills 技能系统：三级来源覆盖优先级「用户级 `<home>/skills/` > 项目级 `<项目>/.mingdao/skills/` > 内置 `<安装包>/skills/`」，每个技能一个目录含 `SKILL.md` —— 清单（名称+描述）注入系统提示，全文按需用 `skill` 工具加载（渐进式披露）；项目级技能来源不可验证，标注提示且 `disableProjectSkills` 可整层关断。
 - `presets.js` —— Agent Preset：把「系统提示 + 工具集 + 权限 + 模型 + 参数」打包为可安装/分享的 JSON；发现顺序「项目级 > 用户级 > 内置」—— 未知字段校验报错（防拼写错误静默失效）；`model` 只是建议，WebUI 以用户当前模型为准。
-- `packs.js` —— 垂域 Pack 加载器（Pack API v1）：manifest（`pack.json`）+ contributions（`pack.mjs`）—— 坏 Pack 绝不阻塞启动（每条贡献独立 try/catch，失败只 warn 并跳过）；加载幂等；静态校验与动态 import 分离；`permissions` 只是**声明**，内核不据此强制。
+- `packs.js` —— 垂域 Pack 加载器（Pack API v1）：manifest（`pack.json`）+ contributions（`pack.mjs`）—— 坏 Pack 绝不阻塞启动（每条贡献独立 try/catch，失败只 warn 并跳过）；加载幂等；静态校验与动态 import 分离；v0.16.0（A-3/E-1 第一刀）为 Pack 注入**受控能力面**（`readJson`/`writeJsonAtomic`/`fetch`/`env`/`audit`/`storage` + `toolCtx.llm`）并按 `manifest.permissions` 强制（fail-closed、拒绝告警+审计）；`pack.mjs` 仍与宿主同进程，直接 `node:fs`/全局 `fetch`/`process.env` 未被拦截（进程级隔离留后续）；内置 `packs/` 仅 `example-hello`，参考 Pack 在 `examples/packs/`（opt-in）。`buildPackIsolationReport` 供 `pack verify --isolation/--runtime` 输出隔离等级。
+- `pack-permissions.js`（v0.16.0，A-3/E-1）—— Pack `permissions` 编译与判定（零依赖）：fs 目录/文件前缀（realpath 后按路径分隔符边界比较、`..`/符号链接逃逸/NUL 拒绝）、net 主机精确/`*.` 通配（仅 http/https）、env 键精确匹配；未声明/空声明 = 全拒绝（fail-closed）。
+- `constants.js`（v0.16.0，A-2）—— 内核/服务端共享常量（`MAX_FILE_READ_BYTES` 单源；零依赖纯 ESM），浏览器侧常量留在 `web/constants.js`。
+- `process-guards.js`（v0.16.0，S-2/X-2）—— 长驻进程 `unhandledRejection` 护栏：记录 + 计数 + 限频告警 + 不退出；同进程多入口引用计数共享一个监听器（`dispose` 只在最后一个句柄释放时摘除）；**不接管** `uncaughtException`（同步崩溃仍退出）。入口：`runWebServer` / `desktop/main.js` / `schedule-daemon`（`cli.js`）。
 - `autostart.js` —— 开机自启：Linux XDG `.desktop` / Windows 启动文件夹 `.bat` / macOS LaunchAgent plist —— 命令 `mingdao autostart on|off|status`。
 - `notify.js` —— 桌面通知（零依赖）：后台任务完成/失败时经 `notify-send` / `osascript` / PowerShell 弹出 —— `config.notify` 可关，通知失败静默忽略，绝不影响任务流程。
 - `update.js` —— 自更新：`update`（拉取并跑冒烟测试，失败自动回滚）、`update --check`、`rollback`（依据 `<home>/update-state.json`）—— 安装形态是仓库 + 全局符号链接，仓库更新即命令更新。
@@ -195,8 +201,8 @@ MingDao 是一个「模型循环 + 工具 + 权限」内核，纯 Node.js ≥ 18
 - `help.js` —— 帮助文本的唯一来源：CLI 与 REPL 各用 `variant` 声明自己多出来的那几行 —— 两个入口的差异必须是显式的，不允许各存一份正文。
 - `index.js` —— 库公共 API：导出 `@stable`（minor 内向后兼容）与 `@experimental` 两组能力，契约与示例见 DEVELOPER.md。
 
-模块计数核对：以 `find src -name '*.js' | wc -l` 实测 **112** 个为准（v0.15.0 M-08 新增 `agent-loop.js`、`agent-tasks.js`；v0.14.0 新增 `prompt-enhance.js`；v0.13.2 新增 `token-budget.js`、`web/markdown-core.js`；v0.13.0 新增 `web/permission-gate.js`、`providers/guarded-fetch.js`）；其中 §2.7 的
-`web/util.js` / `web/app.js` 一条覆盖 2 个文件、`web/viewmodel.js` / `web/preview.js` / `web/markdown-core.js` / `web/capability-matrix.js` / `web/app-projection.js` / `web/permission-gate.js` 单列，故条目覆盖 **112** 个 `src/**/*.js`（每版本以 `find` 实测为准）。
+模块计数核对：以 `find src -name '*.js' | wc -l` 实测 **118** 个为准（v0.16.0 新增 `agent-policy.js`、`constants.js`、`content-projection.js`、`pack-permissions.js`、`process-guards.js`、`team-orchestration.js`；v0.15.0 M-08 新增 `agent-loop.js`、`agent-tasks.js`；v0.14.0 新增 `prompt-enhance.js`；v0.13.2 新增 `token-budget.js`、`web/markdown-core.js`；v0.13.0 新增 `web/permission-gate.js`、`providers/guarded-fetch.js`）；其中 §2.7 的
+`web/util.js` / `web/app.js` 一条覆盖 2 个文件、`web/viewmodel.js` / `web/preview.js` / `web/markdown-core.js` / `web/capability-matrix.js` / `web/app-projection.js` / `web/permission-gate.js` 单列，故条目覆盖 **118** 个 `src/**/*.js`（每版本以 `find` 实测为准）。
 
 ## 3. 数据流：一次 `runTurn` 的关键路径
 
@@ -218,7 +224,7 @@ MingDao 是一个「模型循环 + 工具 + 权限」内核，纯 Node.js ≥ 18
 4. `context.js` 用 `tokenizer.js` 精确计数，超预算时 `compact.js` 先把被裁段落压成摘要再注入，否则执行尾部保留裁剪。
 5. `routing.js` 决定本步用 planner 还是 executor（会话粘滞）；`providers/index.js` 解析出 Provider 配置，
    `providers/openai-compatible.js` 发流式请求，SSE 增量经 `ui.js`（TUI）或 `web/web-io.js` → SSE（浏览器）渲染。
-6. 若响应带 `tool_calls`：`hooks.js` 先跑 PreToolUse（`block` 即中止）→ `constraints.js` 求值（可强制人工确认或拒绝）
+6. 若响应带 `tool_calls`：`hooks.js` 先跑 PreToolUse（非空输出仅严格 `decision:"approve"` 放行，其余 fail-closed 中止）→ `constraints.js` 求值（可强制人工确认或拒绝）
    → `permissions.js` 判定（`ask` 模式下经 io 询问用户；WebUI 走浏览器模态框）→ `tools/index.js#dispatch` 执行。
 7. 工具内部再受各自围栏约束：文件类过 `tools/fs-tools.js#withinRoot`，出网类过 `ssrf-guard.js` + `net-guard.js`
    （`tools/fetch.js` → `safe-fetch.js`），命令类过 `tools/bash.js` 沙箱档。
@@ -259,8 +265,7 @@ MingDao 是一个「模型循环 + 工具 + 权限」内核，纯 Node.js ≥ 18
 
 **权限与隔离**
 
-- Pack 的 `permissions`（`fs` / `net` / `env`）只是**声明，内核不据此强制**：`pack.mjs` 在宿主进程内运行，
-  可读写任意文件、可出网。装载第三方 Pack 等同于信任其作者；`pack verify` 默认静态校验正是为此。
+- Pack 的 `permissions`（`fs` / `net` / `env`）自 v0.16.0 起对**受控能力面**（`ctx`/`toolCtx` 的 `readJson`/`writeJsonAtomic`/`fetch`/`env`/`storage`）强制（fail-closed、拒绝告警+审计）；但 `pack.mjs` 仍与宿主**同进程**，直接 `import node:fs`、全局 `fetch`、`process.env` **不受约束**（进程级隔离未做，见 §6）。装载第三方 Pack 仍等同于信任其作者；`pack verify` 默认静态校验正是为此。
 - `constraints.js` 只能收紧不能放松，但它拦的是**已声明的**红线；没写进 manifest 的行为不会被拦。
 - `mcp-presets.js` 钉死版本只保证「装的是哪一个确切版本」，不保证该版本自身安全。
 - `skill-registry.js` 的 sha256 校验保护的是传输链路与本地文件；`skills.js` 的项目级技能来源不可验证（仅能发现安装后被改动）。
@@ -300,7 +305,9 @@ MingDao 是一个「模型循环 + 工具 + 权限」内核，纯 Node.js ≥ 18
 
 以下条目取自审计登记中明确「未闭合/未纳入本批」的清单，**不是**已发布能力。
 
-- **Pack 子进程隔离**（P2）：`pack.mjs` 目前与宿主同进程，`permissions` 声明无强制力。
+- **Pack 进程级隔离**（P2，v0.16.0 第一刀之后）：受控 API 已按 `permissions` 强制，但 `pack.mjs` 仍与宿主同进程；直接 `node:fs`/全局 `fetch`/`process.env` 未被拦截。Pack 工具进 worker/子进程 + 宿主 JSON-RPC 代理、Pack 注册表 sha256+签名仍未做。
+- **T-0 遗留**：`task`/`team` 子代理的派发本身未接当前 step 的 `signal`（停止父回合仍需等子代理收口，看门狗/进度继承仍生效）。
+- **ASR/TTS Web 入口**（C-2）：仍为 CLI-only（能力矩阵已如实标注）。
 - **`ledger --sign-key`**：账本可选签名仍未实现，封条只提升到「防误删/漏写」。
 - **出网闸门对子进程的补强**（P1-4，含 bash `curl` 与 MCP 子进程）。
 - **在线缓存命中基准**（P0-2）：`scripts/measure-cache.mjs` 已提供**手动**实测入口（真实 Key、≤6 次请求、

@@ -209,6 +209,14 @@ const SUITES = [
   ['release-governance', 'node', ['test/release-governance.js']],
   ['markdown-inline-code', 'node', ['test/markdown-inline-code.js']],
   ['session-read-perf', 'node', ['test/session-read-perf.js']],
+  // —— v0.16.0（minor：审计止血 + Pack 受约束起步 + 缓存分口径/子代理共享前缀 + 图片/文档）——
+  ['audit-016-core', 'node', ['test/audit-016-core.js']],
+  ['abort-tools', 'node', ['test/abort-tools.js']],
+  ['process-guards', 'node', ['test/process-guards.js']],
+  ['layering-guard', 'node', ['test/layering-guard.js']],
+  ['cache-attribution', 'node', ['test/cache-attribution.js']],
+  ['pack-permissions', 'node', ['test/pack-permissions.js']],
+  ['team-orchestration', 'node', ['test/team-orchestration.js']],
   // Windows 上 npm 需以 npm.cmd 调用（workbuddy 报告：spawn('npm') 无 shell 在 Windows 必 ENOENT）
   ['bench', process.platform === 'win32' ? 'npm.cmd' : 'npm', ['run', 'bench']],
 ];

@@ -31,7 +31,18 @@ node test/mutate/run.mjs batch12    # 只跑某一批
 
 ## 变异总数
 
-变异总数：1670（由 `scripts/doc-lint.mjs` 守卫：文档里的数字必须等于各 `batch*.mjs` 里真实的 `name:` 条数，漂移即 CI 红）。
+变异总数：1857（由 `scripts/doc-lint.mjs` 守卫：文档里的数字必须等于各 `batch*.mjs` 里真实的 `name:` 条数，漂移即 CI 红；136 批）。
+
+> **v0.16.0（minor：审计止血 + Pack 受约束起步 + 缓存分口径/子代理共享前缀 + 图片/文档）**：
+> 新增 7 批 **187 条**（1670 → 1857；129 → 136 批）——
+> `batch142-audit-core`（26 条：O-0 worker 结局/依赖判定、O-4 锁内重读、SE-1 子进程 env、X-3 hooks fail-closed）、
+> `batch143-abort-layering`（28 条：T-0 工具实时 signal、bash/MCP/fetch/fs/git 中止、S-7 bwrap realpath、A-2 分层守卫）、
+> `batch144-stability`（24 条：S-2 进程护栏限频/不退出、S-6 SECURITY/CHANGELOG 文档断言、X-4 技能围栏、X-5 摘要结构化标记）、
+> `batch145-cache-attribution`（30 条：子代理共享 system 前缀、子账累计、命中率分口径与夹取、/cost 与 UI 接线）、
+> `batch146-app-suite`（30 条：图片 hasFiles→anthropic-beta 头、Web 文档上传/清理、vision 指引、能力矩阵证据）、
+> `batch147-pack-runtime`（13 条：Pack 受控能力面 fs/net/env 强制、storage 私有目录、隔离报告）、
+> `batch148-team-orchestration`（36 条：team 工具 2–5 角色校验、并行 fan-out、部分失败/截断、schema/dispatch 接线）。
+> 全量 `mutate:shard` 4/4 片结果见 `RELEASE-NOTES-0.16.0.md` §门禁。
 
 > v2 M2（UI v2 主界面重排：工具行 / 消息节奏 / 流式增量 / 内联确认卡）：在既有
 > `batch45-visual` 上追加 §165 的 9 条——⑩ 工具行成功默认展开（折叠策略失效）/
@@ -315,7 +326,7 @@ node test/mutate/run.mjs --changed HEAD~1 --select-only   # 只看会跑哪些�
 | --- | --- | --- |
 | **提交前**（2 秒，只查结构） | `npm run preflight` | **0.03 秒** |
 | **日常迭代**（只跑受影响的批次） | `npm run mutate:changed` | 1–6 分钟（6–17/70 批） |
-| **发版前**（全量，必须） | `node test/mutate/run.mjs`（129 批 1670 条） | ~25 分钟 |
+| **发版前**（全量，必须） | `node test/mutate/run.mjs`（136 批 1857 条） | ~25 分钟 |
 | **发版前（推荐，并行）** | `npm run mutate:shard`（默认 4 片） | **约 8 分钟**（实测 73 批全中） |
 
 `shard.mjs` 的做法：按批次体积做 LPT 分桶 → 每片一个 **独立 `git worktree`**（HEAD）+ 独立
