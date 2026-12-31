@@ -16,7 +16,8 @@ M.mutate({
 
 M.mutate({
   name: '② 有插话也不继续（模型无工具调用就直接收尾，插话被留到下一轮）',
-  file: 'src/web/viewmodel.js',
+  // v0.16.0（A-2）：shouldContinueAfterModel 实现迁到内核 src/agent-policy.js（viewmodel 仅 re-export）。
+  file: 'src/agent-policy.js',
   from: '  return list.length > 0 && !st?.aborted && !st?.stalled;',
   to: '  return false && list.length > 0 && !st?.aborted && !st?.stalled;',
   expect: ['有插话 → 继续下一步'],

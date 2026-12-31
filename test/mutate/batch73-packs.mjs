@@ -49,8 +49,9 @@ M.mutate({
 M.mutate({
   name: '④ 删除"未声明能力"告警',
   file: 'src/packs.js',
-  from: '      if (used.length && undeclared.length) {',
-  to: '      if (false && used.length && undeclared.length) { // 变异：不再对照能力声明',
+  // v0.16.0（A-3 第一刀）：静态对照改用 scan.used（直接 node 访问）+ undeclaredCapabilities；告警口径更新。重锚行锚点。
+  from: '      if (scan.used.length && undeclared.length) {',
+  to: '      if (false && scan.used.length && undeclared.length) { // 变异：不再对照能力声明',
   expect: ['P13：源码用了未声明的能力必须告警'],
   run: RUN,
 });
