@@ -306,7 +306,7 @@ function withTimeout(/** @type {Promise<any>} */ p, /** @type {number} */ ms, /*
     /** @type {any} */
     let err = null;
     try {
-      await p;
+      await withTimeout(p, 1500, 'mcp request abort 后未在 1s 级 reject（abort 监听未生效）');
     } catch (e) {
       err = e;
     }
@@ -331,7 +331,7 @@ function withTimeout(/** @type {Promise<any>} */ p, /** @type {number} */ ms, /*
     /** @type {any} */
     let err = null;
     try {
-      await c.request('ping', {}, { signal: ac.signal });
+      await withTimeout(c.request('ping', {}, { signal: ac.signal }), 1000, 'mcp 预中止未立即 reject（仍向子进程发请求）');
     } catch (e) {
       err = e;
     }
@@ -344,7 +344,7 @@ function withTimeout(/** @type {Promise<any>} */ p, /** @type {number} */ ms, /*
     assert.equal(writes.length, 1, '正常请求已写出');
     const id2 = parsed(writes[0]).id;
     c._onData(JSON.stringify({ jsonrpc: '2.0', id: id2, result: { pong: true } }) + '\n');
-    const res = await p2;
+    const res = await withTimeout(p2, 1500, 'mcp 正常响应未 resolve');
     assert.deepEqual(res, { pong: true }, '正常响应结果不变');
     ac2.abort();
     await delay(30);
@@ -361,7 +361,7 @@ function withTimeout(/** @type {Promise<any>} */ p, /** @type {number} */ ms, /*
     /** @type {any} */
     let err = null;
     try {
-      await p;
+      await withTimeout(p, 1500, 'mcp callTool abort 后未在 1s 级 reject');
     } catch (e) {
       err = e;
     }

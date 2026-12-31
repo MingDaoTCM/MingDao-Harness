@@ -780,7 +780,10 @@ let crashMessages = /** @type {any[]} */ ([]);
       mode: 'auto',
       async check() {
         checked += 1;
-        if (checked === 1) fire(); // 第一个工具执行前收到 SIGINT
+        // v0.16.0 T-0：停止优先——runTool 在 dispatch 前检查实时 signal，SIGINT 后不会再启动工具。
+        // 这里在**第二个**工具权限检查时触发中断：第一条工具已真实执行（保留「已执行结果必须落盘」的
+        // 回归语义），第二条得到可辨识的 aborted 结果，随后被 finishTurn 补齐/配对落盘。
+        if (checked === 2) fire(); // 第二个工具执行前收到 SIGINT（第一条已执行完）
         return true;
       },
     },

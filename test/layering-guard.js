@@ -233,6 +233,7 @@ function isWebTarget(/** @type {string|null} */ abs) {
   const apiSrc = fs.readFileSync(path.join(srcDir, 'web', 'routes', 'api.js'), 'utf8');
   assert.ok(apiSrc.includes("p === '/content-projection.js'"), 'routes/api.js 的 isStaticAsset 必须放行 /content-projection.js（否则带 token 时浏览器 import 401）');
   assert.ok(apiSrc.includes("'content-projection.js'"), 'routes/api.js 的 WEB_JS_FILES 必须同源伺服 content-projection.js');
+  assert.ok(apiSrc.includes("const WEB_ROOT_JS = new Set(['content-projection.js']);"), 'routes/api.js 的 WEB_ROOT_JS 必须包含 content-projection.js（从 src/ 读取，不是 src/web/）');
   assert.ok(apiSrc.includes("WEB_ROOT_JS.has(p.slice(1))"), 'routes/api.js 必须从 src/（而非 src/web/）读取 content-projection.js');
   const webProjSrc = fs.readFileSync(path.join(srcDir, 'web', 'app-projection.js'), 'utf8');
   assert.ok(/export \{ appContentToText, projectAppContent \} from '\.\.\/content-projection\.js'/.test(webProjSrc), 'web/app-projection.js 必须以相对路径 re-export（浏览器解析到 /content-projection.js）');
