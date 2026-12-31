@@ -130,9 +130,11 @@ M.mutate({
 M.mutate({
   name: '⑪ SECURITY.md 当前支持版本退回 0.6.x（M-10 回归）',
   file: 'SECURITY.md',
-  from: '| **0.14.x** (current: **0.14.2**) | Yes |',
+  // v0.16.0（S-6）：SECURITY.md 支持版本改为 0.16.x；release-scripts 的断言改为同源纯函数
+  // checkSecuritySupportedVersion（开发窗口/漂移消息）。重锚当前行与当前断言原文。
+  from: '| **0.16.x** (current: **0.16.0**) | Yes |',
   to: '| **0.6.x** (current: **0.6.30**) | Yes |',
-  expect: ['SECURITY.md 的当前支持版本必须写 0.14.x'],
+  expect: ['SECURITY.md 的当前支持版本必须含 package.json 当前 minor'],
   run: RELEASE_SCRIPTS,
 });
 
@@ -140,7 +142,7 @@ M.mutate({
 M.mutate({
   name: '⑫ ARCHITECTURE.md 模块数退回 94（M-10 回归）',
   file: 'docs/ARCHITECTURE.md',
-  from: '本文档覆盖 `src/` 全部 **112** 个模块（`find src -name \'*.js\' | wc -l` = 112）',
+  from: '本文档覆盖 `src/` 全部 **118** 个模块（`find src -name \'*.js\' | wc -l` = 118）',
   to: '本文档覆盖 `src/` 全部 **94** 个模块（`find src -name \'*.js\' | wc -l` = 94）',
   expect: ['ARCHITECTURE.md 模块数（94）必须等于实际'],
   run: RELEASE_SCRIPTS,
