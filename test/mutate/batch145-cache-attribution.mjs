@@ -4,7 +4,7 @@
 // 「旧记录兼容夹取」「/cost 与 WebUI 分口径文案」「Web onUsage 逐轮/剩余分账」逐个改回缺陷，
 // `test/cache-attribution.js` 必须当场红，且失败输出里出现对应 `expect` 关键词。
 //
-// 覆盖（29 条）：
+// 覆盖（30 条）：
 //   · 共享前缀：不共享父 system / system 被职责文本替换 / delegation 丢失 / readOnly 文案丢失 /
 //     只读 presetTools 交集丢失 / 非只读子代理被收窄；
 //   · 子账累计：子代理 usage 不并入总账（v0.4.6 回归）/ 子账 calls 不累计；
@@ -23,9 +23,9 @@ const SUITE = () => M.suite('test/cache-attribution.js');
 const TASKS = 'src/agent-tasks.js';
 const STATS = 'src/cachestats.js';
 const AGENT = 'src/agent.js';
+const LOOP = 'src/agent-loop.js';
 const SERVER = 'src/web/server.js';
 const UPDATE = 'src/commands/update.js';
-const REPL = 'src/commands/repl.js';
 const APP = 'src/web/app.js';
 
 // ① 子代理不共享父 system：parentSystem 恒空（回退旧独立 system）→ 首请求仍无法命中主代理前缀。
@@ -255,12 +255,22 @@ M.mutate({
   run: SUITE,
 });
 
-// ㉒ agent.js perf 不输出子账（恒零 → 分口径不触发）。
+// ㉒ agent.js perf 子账 getter 恒零（→ 分口径不触发）。
 M.mutate({
-  name: '㉒ agent.js perf 子账恒零',
+  name: '㉒ agent.js perf 子账 getter 恒零',
   file: AGENT,
-  from: '      subagentUsage: snapshotSubUsage(subUsage), // v0.16.0 U-CACHE：子代理分量快照（总 usage 仍含子代理）',
-  to: '      subagentUsage: { prompt_tokens: 0, completion_tokens: 0, prompt_cache_hit_tokens: 0, prompt_cache_miss_tokens: 0, calls: 0 }, // 变异：子账恒零',
+  from: 'getSubUsage: () => snapshotSubUsage(subUsage),',
+  to: 'getSubUsage: () => ({ prompt_tokens: 0, completion_tokens: 0, prompt_cache_hit_tokens: 0, prompt_cache_miss_tokens: 0, calls: 0 }), // 变异：子账恒零',
+  expect: ['perf.subagentUsage 必须是子代理子账'],
+  run: SUITE,
+});
+
+// ㉚ agent-loop.js makeTurnPerf 不输出子账（恒零 → 分口径不触发）。
+M.mutate({
+  name: '㉚ makeTurnPerf 不输出子账',
+  file: LOOP,
+  from: '    subagentUsage: getSubUsage(), // v0.16.0 U-CACHE：子代理分量快照（总 usage 仍含子代理）',
+  to: '    subagentUsage: { prompt_tokens: 0, completion_tokens: 0, prompt_cache_hit_tokens: 0, prompt_cache_miss_tokens: 0, calls: 0 }, // 变异：不输出子账',
   expect: ['perf.subagentUsage 必须是子代理子账'],
   run: SUITE,
 });
@@ -305,13 +315,13 @@ M.mutate({
   run: SUITE,
 });
 
-// ㉗ REPL /cost 去掉「主代理命中率」文案。
+// ㉗ REPL /cost（costBoxLines）去掉「主代理命中率」文案（v0.16.0 结构收口后锚点在 cachestats.js）。
 M.mutate({
-  name: '㉗ REPL /cost 去掉主代理命中率文案',
-  file: REPL,
+  name: '㉗ REPL /cost（costBoxLines）去掉主代理命中率文案',
+  file: STATS,
   from: '主代理命中率  ',
   to: '命中率  ',
-  expect: ['REPL /cost 必须分开显示主代理与含子代理总命中率'],
+  expect: ['REPL /cost 必须显示主代理命中率'],
   run: SUITE,
 });
 

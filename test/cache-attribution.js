@@ -41,7 +41,7 @@ function useHome(/** @type {string|null} */ rawLines = null) {
   return h;
 }
 
-const { recordUsage, listCacheStats, summarizeCacheStats, costBreakdown, costMonthlyReport, formatCacheSummary } = await load('cachestats.js');
+const { recordUsage, listCacheStats, summarizeCacheStats, costBreakdown, costMonthlyReport, formatCacheSummary, costBoxLines } = await load('cachestats.js');
 const { makeSpawnTask, makeSubUsage, snapshotSubUsage, subUsageDelta } = await load('agent-tasks.js');
 const { createAgent } = await load('agent.js');
 const { createIO } = await load('ui.js');
@@ -399,7 +399,17 @@ console.log('\n④ CLI/REPL 记账与 /cost 文案');
     assert.ok(text.includes('主代理命中率'), '/cache/REPL 摘要必须显示主代理命中率');
     assert.ok(text.includes('含子代理总命中率'), '/cache/REPL 摘要必须显示含子代理总命中率');
     const replSrc = fs.readFileSync(path.join(srcDir, 'commands', 'repl.js'), 'utf8');
-    assert.ok(replSrc.includes('主代理命中率') && replSrc.includes('含子代理总口径'), 'REPL /cost 必须分开显示主代理与含子代理总命中率');
+    assert.ok(replSrc.includes('costBoxLines(bd)'), 'REPL /cost 必须使用 costBoxLines（分口径展示的单一来源）');
+    // v0.16.0 结构收口：/cost 文案抽到 cachestats#costBoxLines；行为断言分口径与无子代理旧文案。
+    const bdSub = { totalCost: 0.1, today: 0.1, totalSaved: 0.01, rate: 0.8, mainRate: 600 / 700, subRate: 200 / 300, subCalls: 2, subHit: 200, subMiss: 100, batchCost: 0, byModel: [] };
+    const linesSub = costBoxLines(bdSub);
+    assert.ok(linesSub.some((l) => l.includes('主代理命中率  86%')), 'REPL /cost 必须显示主代理命中率');
+    assert.ok(linesSub.some((l) => l.includes('含子代理总口径')), 'REPL /cost 必须标明含子代理总口径');
+    assert.ok(linesSub.some((l) => l.includes('子代理 2 次') && l.includes('子代理命中率 67%')), 'REPL /cost 必须显示子代理次数与命中率');
+    const bdNo = { ...bdSub, subCalls: 0, subRate: null, mainRate: 0.8 };
+    const linesNo = costBoxLines(bdNo);
+    assert.ok(linesNo.some((l) => l.includes('缓存命中率  80%')), 'REPL /cost 无子代理时必须保持旧文案');
+    assert.ok(!linesNo.some((l) => l.includes('主代理')), 'REPL /cost 无子代理时不得出现主代理分口径');
   });
 
   await t('④b CLI /cost（汇总与月度报告）含「主代理」分口径；无子代理时保持旧文案', async () => {
@@ -476,7 +486,10 @@ console.log('\n⑤ Web onUsage / remaining 接线');
     const agentSrc = fs.readFileSync(path.join(srcDir, 'agent.js'), 'utf8');
     assert.ok(agentSrc.includes('getCurrentSystem: () => currentSystemPrompt'), 'agent.js 必须把父 system 传给 spawnTask');
     assert.ok(agentSrc.includes('getCurrentSubUsage: () => currentSubUsage'), 'agent.js 必须把每回合子账累加器传给 spawnTask');
-    assert.ok(agentSrc.includes('subagentUsage: snapshotSubUsage(subUsage)'), 'perf() 必须输出 subagentUsage 子账');
+    // v0.16.0 结构收口：perf 快照迁至 agent-loop.js 的 makeTurnPerf，标量经 getter 活读（agent.js 传 getSubUsage）。
+    const loopSrc = fs.readFileSync(path.join(srcDir, 'agent-loop.js'), 'utf8');
+    assert.ok(agentSrc.includes('getSubUsage: () => snapshotSubUsage(subUsage)'), 'perf 子账必须活读快照（getSubUsage → snapshotSubUsage(subUsage)）');
+    assert.ok(loopSrc.includes('subagentUsage: getSubUsage()'), 'perf() 必须输出 subagentUsage 子账');
     assert.ok(agentSrc.includes('subUsageDelta(subUsage, roundSubStart)'), 'onUsage 第三参必须是本轮子代理增量');
     assert.ok(agentSrc.includes("currentSystemPrompt = messages?.[0]?.role === 'system'"), 'runTurnInner 必须捕获 messages[0] 的 system 原文');
     assert.ok(agentSrc.includes("currentSubUsage = null; currentSystemPrompt = ''"), 'finally 必须清空子账与父 system 缓存');
