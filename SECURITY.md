@@ -11,8 +11,8 @@ Security fixes are provided for the **latest minor release only**.
 
 | Version | Supported |
 | --- | --- |
-| **0.14.x** (current: **0.14.2**) | Yes |
-| 0.13.x and older | No |
+| **0.16.x** (current: **0.16.0**) | Yes |
+| 0.15.x and older | No |
 
 Upgrade with `npm i -g mingdao-harness@latest` (npm installs), or `mingdao update` / `mingdao rollback`
 for git installs. Fixes are not backported to older minors.

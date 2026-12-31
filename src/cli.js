@@ -18,6 +18,7 @@ import { messageTokens } from './context.js';
 import { startMcpServers } from './mcp.js';
 import { startTask, listTasks, patchTask, killTask, formatTaskRow } from './tasks.js';
 import { installPipeGuards } from './proc.js';
+import { installProcessGuards } from './process-guards.js';
 import { enableAutostart, disableAutostart, autostartStatus, autostartPath } from './autostart.js';
 import { isLocalBaseUrl } from './model-caps.js';
 import { notifyTaskDone } from './notify.js';
@@ -237,6 +238,10 @@ async function main() {
 
   // 单守护进程调度器（评估 P3-5）：一进程监督全部调度任务（协程复用 runSleeper），无任务自动退出
   if (opts.prompt[0] === 'schedule-daemon') {
+    // v0.16.0（审计 S-2 / X-2）：调度守护是长驻进程——安装全局 unhandledRejection 护栏
+    // （记录 + 计数 + 限频，不退出）；uncaughtException 保持默认（同步崩溃仍退出）。
+    // 只挂在这个分支：一次性 CLI 命令不安装，退出码与 stdout 输出保持不变。
+    installProcessGuards({ label: 'schedule-daemon' });
     const home0 = ensureHome();
     const { listSchedules, runSleeper, sleeperAlive, procAlive, daemonPidFile, writeSchedule } = await import('./schedule.js');
     const { readTask, taskWorkerAlive } = await import('./tasks.js');

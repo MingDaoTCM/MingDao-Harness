@@ -17,6 +17,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { checkSecuritySupportedVersion, checkChangelogUniqueness } from './doc-lint-security.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 /** @type {string[]} */
@@ -345,6 +346,39 @@ function parseDispatchKeys(src) {
     );
   }
   console.log(`⑩ 变异残留：扫描 ${files.length} 个源码文件，残留标记 ${hits.length} 处`);
+}
+
+// ⑪ SECURITY.md 支持版本必须跟上当前 minor（v0.16.0，审计 S-6）
+//
+// 事故：v0.15.0 的 SECURITY.md 仍写 `0.14.x (current: 0.14.2)`，doc-lint 却全绿——
+// 上一轮建议的「支持版本含当前 minor」断言没落地，文档版本漂移反复出现。
+// 口径（fail-closed）：
+//   · Supported versions 表必须**恰好一行** `| **X.Y.x** (current: **X.Y.Z**) | Yes |`，
+//     且 current 的 minor 与 X.Y.x 声明一致（防表内自相矛盾）；解析到 0 行或多行都判红
+//     （「没匹配到」不能等于「全部正确」）；
+//   · 该 minor 必须等于 package.json 的当前 minor；**开发窗口**允许恰好领先一个 minor
+//     （bump 前 SECURITY 先写 0.16.x、package.json 仍为 0.15.0），但前提是对应版本的
+//     `docs/PLAN-vX.Y.0.md` 存在——领先必须有一份在做的计划，否则判红。
+//     发布 bump 后两者相等，无需改 SECURITY；下一轮开发再领先一个 minor。
+{
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  const sec = fs.readFileSync(path.join(root, 'SECURITY.md'), 'utf8');
+  const s6 = checkSecuritySupportedVersion({
+    pkgVersion: pkg.version,
+    securityText: sec,
+    planExists: (planFile) => fs.existsSync(path.join(root, planFile)),
+  });
+  problems.push(...s6.problems);
+  console.log(`⑪ SECURITY 支持版本：${s6.summary}`);
+}
+
+// ⑫ CHANGELOG 章节唯一性（v0.16.0，审计 S-6）：同一版本号不得出现两个 `## vX.Y.Z` 章节。
+// 背景：发版/补记时曾在顶部新增重复章节，读者不知道哪份为准；读不到任何版本章节也判红（解析退化 fail-closed）。
+{
+  const cl = fs.readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8');
+  const s6c = checkChangelogUniqueness({ changelogText: cl });
+  problems.push(...s6c.problems);
+  console.log(`⑫ CHANGELOG 章节：${s6c.summary}`);
 }
 
 if (problems.length) {

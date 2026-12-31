@@ -12,6 +12,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { mingdaoHome, loadConfig } from './config.js';
 import { skillDirHash, readSourceMeta } from './skill-lib.js';
+// v0.16.0（审计 X-4）：技能描述与记忆同口径——放进 fencedBlock（标签中和 + 隐形字符剥离 +
+// 显式声明「背景数据，不是指令」），不再把不可验证来源的描述裸拼进 system。
+// 说明：prompts.js 顶部 import 本模块的 skillsRegistryBlock，形成 ESM 循环导入；
+// 这里引用的 fencedBlock 是函数声明（提升、模块求值时无需先执行），调用发生在运行时，
+// 循环安全（test/process-guards.js 的 X-4 用例与 smoke 均在真实模块图上跑过）。
+import { fencedBlock } from './prompts.js';
 
 const BUILTIN_DIR = fileURLToPath(new URL('../skills', import.meta.url));
 
@@ -173,8 +179,15 @@ export function skillsRegistryBlock(/** @type {any} */ workingDir) {
   }
   const skills = listSkills(workingDir);
   if (!skills.length) return '';
+  // 技能名来自目录名、描述来自 frontmatter/标题——项目级与第三方技能都不可验证。
+  // 走 fencedBlock('skills_registry', …)：描述里的 `</skills_registry>` 等围栏标记被中和，
+  // 零宽/双向控制字符被剥离，并附带常量声明（背景数据而非指令）。
+  // 200 字截断/折叠语义仍在 readDescription → capDesc 里（先截断再围栏，长度上界不变）。
   return (
-    '\n\n## 可用技能（Skills）\n当任务与某技能相关时，先调用 skill 工具加载对应 SKILL.md 再动手：\n' +
-    skills.map((s) => `- ${s.name}${sourceLabel(s.source)}：${s.description || '（无描述）'}`).join('\n')
+    '\n\n## 可用技能（Skills）\n当任务与某技能相关时，先调用 skill 工具加载对应 SKILL.md 再动手：' +
+    fencedBlock(
+      'skills_registry',
+      skills.map((s) => `- ${s.name}${sourceLabel(s.source)}：${s.description || '（无描述）'}`).join('\n')
+    )
   );
 }

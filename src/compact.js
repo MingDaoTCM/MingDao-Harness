@@ -7,6 +7,7 @@
 // 注入格式：system → 摘要(user) → 保留段（保留段头部经 cleanToolPairing 清洗孤儿 tool 消息）。
 
 import { messageTokens, cleanToolPairing, clampText } from './context.js';
+import crypto from 'node:crypto';
 
 const MIN_DROP_MESSAGES = 3; // 至少裁掉 3 条才值得压缩
 const MIN_DROP_TOKENS = 2000; // 被裁段落 token 数低于此值不值得一次模型调用
@@ -19,6 +20,57 @@ const TARGET_RATIO = 0.6;
 const SUMMARY_MAX_CHARS = 1600; // 摘要上限（约几百 token，远小于被裁段落）
 const INPUT_MAX_CHARS = 30000; // 摘要输入上限（防超长工具输出撑爆摘要请求）
 const TOOL_OUTPUT_CAP = 300; // 摘要输入中每条工具结果截断长度
+
+// ---------- v0.16.0（审计 X-5）：摘要封装的**结构化定位**，不再用 substring 找旧摘要 ----------
+// 事故：旧实现用 `content.includes('<conversation_summary>')` 定位既有摘要。用户消息只要恰好
+// 包含这个字面量（解释格式、贴日志、讨论压缩），就会被误认成摘要：`1..sumIdx` 段既不进摘要
+// 也不保留 → 静默丢上下文。
+// 新格式在 `<conversation_summary>` 前加一行带随机后缀的标记 `<!-- mdh-summary:v1:<token> -->`；
+// 定位**只认**「固定摘要头 + 随机标记 + 完整闭合」且首尾锚定的整条 user 消息。
+// 旧格式（无标记，v0.6.x–v0.15.x 写出的会话文件）仍按「固定摘要头 + 完整闭合」识别，
+// 保证既有会话的增量压缩不回归。
+export const SUMMARY_MARKER_PREFIX = 'mdh-summary:v1:';
+const SUMMARY_HEADER = '（以下是本会话早期内容的自动压缩摘要，细节已省略；如摘要与你的最新要求冲突，以最新指令为准）';
+const SUMMARY_OPEN = '<conversation_summary>\n';
+const SUMMARY_CLOSE = '\n</conversation_summary>';
+
+/** 生成一条本次压缩独有的随机标记（不可预测 → 用户文本无法冒充既有摘要）。 */
+export function makeSummaryMarker() {
+  return `${SUMMARY_MARKER_PREFIX}${crypto.randomBytes(9).toString('base64url')}`;
+}
+
+/**
+ * 解析一条消息内容是否为「本模块写出的摘要封装」；是则返回 `{ summary, marker, legacy }`，否则 null。
+ * 首尾严格锚定：必须从固定摘要头开始、以完整闭合标签结束。
+ * `marker` 是去掉 `mdh-summary:v1:` 前缀后的随机 token（旧格式为 null）。
+ * @param {any} content
+ * @returns {{ summary: string, marker: string|null, legacy: boolean } | null}
+ */
+export function parseSummaryMessage(content) {
+  if (typeof content !== 'string') return null;
+  if (!content.startsWith(SUMMARY_HEADER + '\n')) return null;
+  let rest = content.slice(SUMMARY_HEADER.length + 1);
+  /** @type {string|null} */
+  let marker = null;
+  if (rest.startsWith('<!-- ')) {
+    const nl = rest.indexOf(' -->\n');
+    if (nl < 0) return null;
+    const raw = rest.slice('<!-- '.length, nl);
+    if (!raw.startsWith(SUMMARY_MARKER_PREFIX)) return null;
+    marker = raw.slice(SUMMARY_MARKER_PREFIX.length);
+    if (!/^[A-Za-z0-9_-]{8,64}$/.test(marker)) return null;
+    rest = rest.slice(nl + ' -->\n'.length);
+  }
+  if (!rest.startsWith(SUMMARY_OPEN) || !rest.endsWith(SUMMARY_CLOSE)) return null;
+  const summary = rest.slice(SUMMARY_OPEN.length, rest.length - SUMMARY_CLOSE.length);
+  return { summary, marker, legacy: marker === null };
+}
+
+/** 组装摘要消息：固定头 + 随机标记 + 围栏。摘要正文里的闭合标签被中和，保证下次仍能被结构化识别。 */
+function buildSummaryMessage(/** @type {string} */ summary) {
+  const safe = String(summary ?? '').replace(/<\s*\/?\s*conversation_summary\b/gi, (m) => '&lt;' + m.slice(1));
+  return `${SUMMARY_HEADER}\n<!-- ${makeSummaryMarker()} -->\n${SUMMARY_OPEN}${safe}${SUMMARY_CLOSE}`;
+}
 
 const SUMMARY_SYSTEM =
   '你是 MingDao Harness 的会话压缩器。把对话记录压成紧凑中文摘要（≤500 字，要点列表）：' +
@@ -136,16 +188,27 @@ export async function compactConversation(/** @type {any} */ { messages, budget,
 
   // —— 增量压缩（Kimi P2-D）：已压缩过的会话只压「旧摘要之后的新增段」，与旧摘要合并（摘要的摘要），
   // 不再反复把早期内容送进摘要输入——第 N 次压缩输入从 O(历史) 降为 O(增量)。 ——
-  const sumIdx = messages.findIndex(
-    (/** @type {any} */ m) => m.role === 'user' && typeof m.content === 'string' && m.content.includes('<conversation_summary>')
-  );
+  // v0.16.0（审计 X-5）：用 parseSummaryMessage 结构化定位（首尾锚定 + 随机标记），
+  // 不再 `includes('<conversation_summary>')`——用户消息里恰好含该字面量时不得被当成旧摘要。
+  let sumIdx = -1;
+  /** @type {{ summary: string, marker: string|null, legacy: boolean } | null} */
+  let oldParsed = null;
+  for (let i = 1; i < messages.length; i++) {
+    const m = messages[i];
+    if (!m || m.role !== 'user') continue;
+    const parsed = parseSummaryMessage(m.content);
+    if (parsed) {
+      sumIdx = i;
+      oldParsed = parsed;
+      break;
+    }
+  }
   let incremental = false;
   let summary = null;
   let usage = null;
   if (sumIdx > 0 && sumIdx + 1 < boundary) {
     incremental = true;
-    const m = /<conversation_summary>\n([\s\S]*?)\n<\/conversation_summary>/.exec(String(messages[sumIdx].content));
-    const oldSummary = (m && m[1]) || '';
+    const oldSummary = oldParsed ? oldParsed.summary : '';
     const newText = messages
       .slice(sumIdx + 1, boundary)
       .map((/** @type {any} */ msg) => {
@@ -187,10 +250,7 @@ export async function compactConversation(/** @type {any} */ { messages, budget,
     messages[0],
     {
       role: 'user',
-      content:
-        '（以下是本会话早期内容的自动压缩摘要，细节已省略；如摘要与你的最新要求冲突，以最新指令为准）\n<conversation_summary>\n' +
-        summary +
-        '\n</conversation_summary>',
+      content: buildSummaryMessage(summary),
     },
     ...kept,
   ];

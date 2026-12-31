@@ -74,7 +74,9 @@ export function installProcessGuards(opts = {}) {
   let reg = proc[GUARD_KEY];
   if (!reg || typeof reg !== 'object') {
     reg = {
-      labels: /** @type {Set<string>} */ (new Set()),
+      // label → 安装次数：同一入口可能被重复安装（如同进程多次 runWebServer / 嵌入测试），
+      // 必须按引用计数 dispose——一次 dispose 不能把仍在运行的其它入口的护栏拆掉。
+      labels: /** @type {Map<string, number>} */ (new Map()),
       count: 0,
       suppressed: 0,
       lastLoggedAt: 0,
@@ -90,7 +92,7 @@ export function installProcessGuards(opts = {}) {
   reg.log = log;
   reg.maxBurst = Math.min(reg.maxBurst || maxBurst, maxBurst);
   reg.windowMs = Math.min(reg.windowMs || windowMs, windowMs);
-  reg.labels.add(label);
+  reg.labels.set(label, (reg.labels.get(label) || 0) + 1);
 
   if (!reg.listener) {
     reg.listener = (/** @type {any} */ reason) => {
@@ -98,7 +100,7 @@ export function installProcessGuards(opts = {}) {
       const r = /** @type {any} */ (proc[GUARD_KEY]);
       if (!r) return;
       r.count += 1;
-      const who = [...r.labels].join(',') || 'mingdao';
+      const who = [...r.labels.keys()].join(',') || 'mingdao';
       const withinWindow = r.loggedInWindow > 0 && now - r.lastLoggedAt < r.windowMs;
       if (withinWindow && r.loggedInWindow >= r.maxBurst) {
         r.suppressed += 1;
@@ -135,16 +137,18 @@ export function installProcessGuards(opts = {}) {
     dispose: () => {
       const r = /** @type {any} */ (proc[GUARD_KEY]);
       if (!r || !r.listener) return;
+      const left = (r.labels.get(label) || 0) - 1;
+      if (left > 0) r.labels.set(label, left);
+      else r.labels.delete(label);
+      // 仍有其他入口（或同一入口的另一次安装）在用 → 保留监听器，只剩最后一个才拆。
+      if (r.labels.size > 0) return;
       try {
         proc.removeListener('unhandledRejection', r.listener);
       } catch {}
-      r.labels.delete(label);
-      if (r.labels.size === 0) {
-        r.listener = null;
-        try {
-          delete proc[GUARD_KEY];
-        } catch {}
-      }
+      r.listener = null;
+      try {
+        delete proc[GUARD_KEY];
+      } catch {}
     },
   };
 }
@@ -158,7 +162,7 @@ export function processGuardStats(proc = process) {
   if (!r || typeof r !== 'object') return { installed: false, labels: [], count: 0, suppressed: 0, lastLoggedAt: 0 };
   return {
     installed: Boolean(r.listener),
-    labels: [...r.labels],
+    labels: /** @type {string[]} */ ([...r.labels.keys()]),
     count: r.count,
     suppressed: r.suppressed,
     lastLoggedAt: r.lastLoggedAt,

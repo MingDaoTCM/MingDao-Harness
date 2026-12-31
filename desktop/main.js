@@ -93,6 +93,23 @@ const isDev = !app.isPackaged;
 const { createLogWriter } = await import(pathToFileURL(path.join(srcRoot, 'log-writer.js')).href);
 const appLog = createLogWriter(path.join(app.getPath('userData'), 'logs', 'mingdao.log'));
 
+// v0.16.0（审计 S-2 / X-2）：桌面主进程（长驻）的全局 unhandledRejection 护栏——记录 + 计数 +
+// 限频告警，**不退出**；uncaughtException 保持 Electron/Node 默认（同步崩溃仍退出）。
+// 从 srcRoot 动态加载（同 log-writer：打包态在 resourcesPath/src，静态 import 会 ERR_MODULE_NOT_FOUND）；
+// 日志同时进主进程日志与 stderr。装不上不阻塞启动（仅补一条诊断日志）。
+try {
+  const { installProcessGuards } = await import(pathToFileURL(path.join(srcRoot, 'process-guards.js')).href);
+  installProcessGuards({
+    label: 'desktop',
+    log: (/** @type {string} */ line) => {
+      try { console.error(line); } catch {}
+      try { appLog(line); } catch {}
+    },
+  });
+} catch (err) {
+  try { appLog('进程护栏安装失败：' + String((/** @type {any} */ (err))?.message || err)); } catch {}
+}
+
 // v0.9.2：更新专属日志 ~/.mingdao/logs/desktop.log（含 stage=feed/confirm/download/save/verify/sig/install、
 // 线路 endpoint=sz|hk probe=xxms、每整十百分比进度行）。用户反馈"点下载并安装没反应"时，这个文件就是
 // 唯一能带回来的证据；失败对话框统一有「打开日志」按钮直开它。MINGDAO_HOME 可改家目录（与 telemetry 同口径）。
