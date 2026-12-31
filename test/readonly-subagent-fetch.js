@@ -90,7 +90,7 @@ const taskCall = (/** @type {boolean} */ readOnly) =>
 
 /**
  * 搭一个「父回合派 task → 子代理跑一轮」的桩：返回 agent 与观测记录。
- * 子代理靠 system 首句识别（与真实 spawnTask 的提示一致）。
+ * 子代理靠 user 消息里的 `<subagent_delegation>` 标记识别（v0.16.0 U-CACHE：子代理共享父 system，职责改在 user 消息）。
  * @param {{ readOnly?: boolean, subFirst: (opts: any, msgs: any[]) => any, permission?: any, net?: any, presetTools?: string[] }} o
  */
 function makeRig({ readOnly = true, subFirst, permission, net, presetTools }) {
@@ -105,7 +105,7 @@ function makeRig({ readOnly = true, subFirst, permission, net, presetTools }) {
   const provider = {
     async chat(/** @type {any} */ opts) {
       const msgs = Array.isArray(opts?.messages) ? opts.messages : [];
-      const isSub = String(msgs[0]?.content || '').includes('派出的子代理');
+      const isSub = msgs.some((/** @type {any} */ m) => m?.role === 'user' && String(m?.content || '').includes('<subagent_delegation>')); // v0.16.0 U-CACHE：识别 delegation
       const names = (opts?.tools || []).map((/** @type {any} */ t) => String(t?.function?.name || ''));
       if (isSub) {
         rec.subCalls += 1;

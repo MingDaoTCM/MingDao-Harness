@@ -305,7 +305,10 @@ try {
             toolCalls: null,
           };
         }
-        if (sys.includes('派出的子代理')) {
+        // v0.16.0 U-CACHE：子代理共享父 system，识别 user 里的 delegation；子代理压缩后 delegation 会被摘要替换，
+        // 故同时用子代理专属工具调用 id（sub-read-*）识别压缩后的子代理请求（仅测试桩判据）。
+        const isSubReq = (req.messages || []).some((/** @type {any} */ m) => (m?.role === 'user' && String(m?.content || '').includes('<subagent_delegation>')) || (m?.role === 'tool' && String(m?.tool_call_id || '').startsWith('sub-read-')));
+        if (isSubReq) {
           subReqs += 1;
           if (subReqs <= 2) {
             return {

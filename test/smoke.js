@@ -2806,7 +2806,8 @@ const ctx = { cwd: tmp };
   const providerAll = {
     async chat(opts) {
       const lastUser = String(opts.messages?.at(-1)?.content || '');
-      if (lastUser.startsWith('调研 ')) {
+      // v0.16.0 U-CACHE：子代理识别看 user 消息（共享父 system 后 delegation 在 user 消息；不能看最后一条——task 工具结果里也会带它）
+      if ((opts.messages || []).some((m) => m?.role === 'user' && (String(m?.content || '').startsWith('调研 ') || String(m?.content || '').includes('<subagent_delegation>')))) {
         // 子代理调用：延长窗口确保两个子代理的调用重叠
         active += 1;
         maxActive = Math.max(maxActive, active);
@@ -3158,7 +3159,7 @@ const ctx = { cwd: tmp };
   const providerSub = {
     async chat({ messages }) {
       calls += 1;
-      const isSub = String(messages?.[0]?.content || '').includes('子代理');
+      const isSub = messages.some((m) => m?.role === 'user' && String(m?.content || '').includes('<subagent_delegation>')); // v0.16.0 U-CACHE：识别 delegation
       if (isSub) return { text: '子代理结论', reasoning: '', finish: 'stop', usage: { ...SUB }, toolCalls: null };
       if (!messages.some((m) => m.role === 'tool')) {
         return { text: '', reasoning: '', finish: 'tool_calls', usage: { ...SUB }, toolCalls: [{ id: 't1', type: 'function', function: { name: 'task', arguments: JSON.stringify({ description: '调研', prompt: '调研一下', readOnly: true }) } }] };
@@ -14708,7 +14709,7 @@ process.exit(0);
     let subRounds = 0;
     const provider = {
       async chat(/** @type {any} */ { messages }) {
-        const isSub = String(messages?.[0]?.content || '').includes('子代理');
+        const isSub = messages.some((m) => m?.role === 'user' && String(m?.content || '').includes('<subagent_delegation>')); // v0.16.0 U-CACHE：识别 delegation
         if (!isSub) {
           parentRounds += 1;
           await sleep140(20);
