@@ -32,7 +32,7 @@ export function createApiDispatch(deps) {
     // 访问控制（P1-3/P1-4）：token 校验覆盖数据与操作接口；壳页面与 PWA 静态资源公开
     // （壳不含任何数据，SPA 需要先加载才能读取 ?token=）；Host 白名单覆盖一切请求
     const isStaticAsset =
-      p === '/' || p === '/index.html' || p === '/app.js' || p === '/util.js' || p === '/markdown-core.js' || p === '/app-projection.js' || p === '/content-projection.js' || p === '/constants.js' || p === '/viewmodel.js' || p === '/preview.js' || p === '/capability-matrix.js' || p === '/favicon.ico' || p === '/icon.svg' || p === '/icon-192.png' || p === '/icon-512.png' || p === '/manifest.webmanifest' || p === '/sw.js';
+      p === '/' || p === '/index.html' || p === '/app.js' || p === '/util.js' || p === '/markdown-core.js' || p === '/app-projection.js' || p === '/content-projection.js' || p === '/agent-policy.js' || p === '/constants.js' || p === '/viewmodel.js' || p === '/preview.js' || p === '/capability-matrix.js' || p === '/favicon.ico' || p === '/icon.svg' || p === '/icon-192.png' || p === '/icon-512.png' || p === '/manifest.webmanifest' || p === '/sw.js';
     if (authEnabled && !isStaticAsset && !tokenMatches(requestToken(req, url))) {
       return json(res, 401, { error: '未授权：缺少或无效的访问令牌（地址需带 ?token=…，或请求头携带 X-MingDao-Token）' });
     }
@@ -98,8 +98,11 @@ export function createApiDispatch(deps) {
     // v0.16.0 A-2：共享投影实现迁至 src/content-projection.js（内核模块，src/web 之外）；浏览器侧
     // app-projection.js 的 re-export 会 import 同源 `/content-projection.js`，这里把它加入白名单并
     // 从 src/ 伺服（漏了 → 前端模块链 404，整个前端不初始化）；app-projection.js 自身仍是原路径。
-    const WEB_JS_FILES = new Set(['app.js', 'util.js', 'markdown-core.js', 'app-projection.js', 'content-projection.js', 'constants.js', 'viewmodel.js', 'preview.js', 'capability-matrix.js']);
-    const WEB_ROOT_JS = new Set(['content-projection.js']);
+    // v0.16.0：viewmodel.js re-export `../agent-policy.js`（内核模块）——浏览器解析为同源 `/agent-policy.js`，
+    // 同样必须加入白名单并从 src/ 伺服，否则 viewmodel 模块链 401/404 → app.js 整体不初始化（视觉门禁
+    // 在「点击 #cfgBtn 设置面板不打开」处红；已在 test/layering-guard.js 钉住）。
+    const WEB_JS_FILES = new Set(['app.js', 'util.js', 'markdown-core.js', 'app-projection.js', 'content-projection.js', 'agent-policy.js', 'constants.js', 'viewmodel.js', 'preview.js', 'capability-matrix.js']);
+    const WEB_ROOT_JS = new Set(['content-projection.js', 'agent-policy.js']);
     if (method === 'GET' && WEB_JS_FILES.has(p.slice(1))) {
       try {
         const webDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');

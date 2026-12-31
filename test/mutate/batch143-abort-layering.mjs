@@ -379,7 +379,9 @@ M.mutate({
 M.mutate({
   name: '㉘ routes/api 不再从 src/ 伺服 content-projection.js',
   file: 'src/web/routes/api.js',
-  from: "    const WEB_ROOT_JS = new Set(['content-projection.js']);",
+  // v0.16.0 集成修复：viewmodel re-export `../agent-policy.js` 后，WEB_ROOT_JS 同时包含 content-projection.js
+  // 与 agent-policy.js（漏 agent-policy 时浏览器 viewmodel 401 → 前端整体不初始化）。重锚到新白名单。
+  from: "    const WEB_ROOT_JS = new Set(['content-projection.js', 'agent-policy.js']);",
   to: '    const WEB_ROOT_JS = new Set([]); // 变异：不从 src/ 读取 content-projection.js',
   expect: ['WEB_ROOT_JS 必须包含 content-projection.js'],
   run: LAYER,
