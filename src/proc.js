@@ -16,6 +16,38 @@
 
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { isSensitiveEnvName } from './redact.js';
+
+/**
+ * 子进程环境白名单/过滤（v0.16.0 SE-1；**唯一实现**：bash / git / 声明式工具 / 调度 worker /
+ * daemon / 后台任务 worker 全部共用）。
+ *
+ * 旧实现的问题：`hooks.js`、`mcp.js`、`tools/index.js` 已过滤敏感变量，而 `schedule.js`
+ * （sleeper/daemon）与 `tasks.js`（worker）却直接 `{ ...process.env, MINGDAO_HOME }` 全量透传——
+ * daemon 内任何插件/崩溃转储/子进程一条 `env` 就能读到 API Key（审计 SE-1）。
+ *
+ * 语义与 `tools/bash.js` 原 `buildChildEnv` 逐字一致（该实现已迁到这里，bash.js 改为再导出，
+ * 保证只有一份过滤口径）：
+ *   · filterSensitive !== false：默认**过滤**敏感变量（`*_API_KEY`/`*_TOKEN`/`*_SECRET`…），
+ *     `ctx.cfg.bashEnvKeep` 按名放行；
+ *   · filterSensitive === false：显式逃生口，返回 `process.env` 原样（仅 bash 工具的
+ *     `config.bashEnvFilter=false` 使用；调度/任务子进程始终传 `true`，不提供关闭路径）。
+ * 非敏感变量（PATH/HOME/MINGDAO_HOME/TEMP/SystemRoot/USERPROFILE/NODE_OPTIONS…）全部保留，
+ * 子进程正常运行所需环境不丢；**不会**保留 `DEEPSEEK_API_KEY` 等密钥。
+ *
+ * @param {any} ctx 携带 `cfg.bashEnvKeep` 的上下文（无配置可传 `{}`）
+ * @param {any} filterSensitive 传 `false` 才关闭过滤；缺省/`true` 均过滤
+ * @returns {NodeJS.ProcessEnv}
+ */
+export function buildChildEnv(/** @type {any} */ ctx, /** @type {any} */ filterSensitive) {
+  if (!filterSensitive) return process.env;
+  const keep = new Set((ctx?.cfg?.bashEnvKeep || []).map(String));
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (!isSensitiveEnvName(k) || keep.has(k)) (/** @type {any} */ (env))[k] = v;
+  }
+  return env;
+}
 
 /**
  * 进程是否存活（best-effort）。

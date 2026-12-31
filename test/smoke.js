@@ -7816,7 +7816,8 @@ for (let i = 0; i < 20000; i++) { process.stdout.write('行 ' + i + ' ' + 'x'.re
         'memory.js': { n: 4, why: 'CLI 同步版（WebUI 走 appendMemoryAsync/dedupeMemoryAsync/writeMemoryAsync）' },
         'net-guard.js': { n: 1, why: 'egress 日志轮转同锁；CLI/worker 侧同步版' },
         'providers/index.js': { n: 2, why: 'endpoint-limits 学习值合并；CLI 侧同步版（WebUI chat 走 provider 内部异步链，已实测不冻结）' },
-        'schedule.js': { n: 12, why: 'daemon 独立进程（runSleeper 内），非 web 请求路径；WebUI 走 *Async' },
+        // v0.16.0（O-4）：+1 处 = 崩溃恢复 applyScheduleRecoveryLocked（锁内重读再写；锁外做进程存活检查）。
+        'schedule.js': { n: 13, why: 'daemon 独立进程（runSleeper 内 + 崩溃恢复 applyScheduleRecoveryLocked），非 web 请求路径；WebUI 走 *Async' },
         'session-index.js': { n: 3, why: 'CLI 同步版（WebUI 走 syncSessionIndexAsync/searchSessionsAsync）' },
         'session.js': { n: 2, why: 'CLI/REPL/worker 同步链共用（append 单行原子、rewrite tmp+rename 临界区 <1ms，与 ledger/egress append 同口径）；WebUI 由 withSessionLock 进程内串行，文件锁只做跨进程互斥' },
         // v0.11.0（会话与持久化域）：删除/改名必须与 append/rewrite 持**同一把**主文件锁，

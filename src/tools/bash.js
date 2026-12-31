@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isSensitiveEnvName } from '../redact.js';
-import { spawnOpts } from '../proc.js';
+import { spawnOpts, buildChildEnv } from '../proc.js';
 import { mingdaoHome } from '../config.js';
 
 const MAX_OUTPUT = 20000;
@@ -28,21 +28,9 @@ export const isSensitiveEnv = isSensitiveEnvName;
 
 // 审计修复（v0.4.6）：导出供 config.tools 子进程复用——此前它是唯一不筛敏感变量的子进程入口
 // （bash / hooks / MCP 都筛），与全项目「默认剥离 *_API_KEY/*_TOKEN/*_SECRET」口径不一致。
-// v0.11.0 patch：补 @returns ProcessEnv（原来推断成 `{}`，git 工具 spread 后取不到 Record 索引类型）。
-/**
- * @param {any} ctx
- * @param {any} filterSensitive
- * @returns {NodeJS.ProcessEnv}
- */
-export function buildChildEnv(/** @type {any} */ ctx, /** @type {any} */ filterSensitive) {
-  if (!filterSensitive) return process.env;
-  const keep = new Set((ctx?.cfg?.bashEnvKeep || []).map(String));
-  const env = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (!isSensitiveEnv(k) || keep.has(k)) (/** @type {any} */ (env))[k] = v;
-  }
-  return env;
-}
+// v0.16.0（SE-1）：实现迁到 `src/proc.js`（调度 worker/daemon/后台任务子进程也要用同一白名单），
+// 这里**再导出同一个函数对象**，避免两份过滤口径漂移；`isSensitiveEnv` 仍与脱敏器同源。
+export { buildChildEnv };
 
 let /** @type {any} */ sandboxSupport = null;
 

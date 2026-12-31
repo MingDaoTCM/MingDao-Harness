@@ -337,16 +337,17 @@ refused).
 * `matcher` accepts an exact tool name, a `,`- or `|`-separated list, and a trailing `*` wildcard.
 * The hook process receives JSON on **stdin**:
   `{hook_event_name, tool_name, tool_input}` (plus `tool_response` for `PostToolUse`).
-* **`PreToolUse` decision semantics (verified in `src/hooks.js:175-205`)** — this is where the Chinese
-  doc is imprecise:
-  * empty stdout → **allow**;
-  * stdout that parses as JSON with `{"decision":"block","reason":"…"}` → **block**;
-  * stdout that is non-empty but **not** valid JSON (or exceeds the 64 KB capture limit) →
-    **block, fail-closed**, with a message that distinguishes truncation from a genuine parse failure;
-  * valid JSON *without* `decision: "block"` (e.g. `{"decision":"approve"}`, or any other object) →
-    **allow**.
-  The Chinese doc's "non-empty output blocks execution" is therefore an overstatement: only a JSON
-  `block` decision (or unparsable output) blocks.
+* **`PreToolUse` decision semantics (v0.16.0, audit X-3 — fail-closed)**:
+  * empty stdout → **allow** (an audit-only hook is not blocked);
+  * stdout that parses as JSON with `{"decision":"block","reason":"…"}` → **block** (the hook's
+    `reason` is shown);
+  * stdout that is non-empty and valid JSON with `decision` **strictly `"approve"`** → **allow**;
+  * any other non-empty stdout → **block, fail-closed**: `{"decision":"deny"}`, unknown values and
+    typos (e.g. `{"decision":"allow"}`), a missing `decision`, non-object JSON, non-JSON output, or
+    output exceeding the 64 KB capture limit. The message distinguishes truncation from a genuine
+    parse failure.
+  Before v0.16.0 only `decision: "block"` blocked and any other JSON object allowed — that was
+  inconsistent with the existing fail-closed handling of unparsable output.
 * **Hook commands run with `shell: true`.** Only put commands you fully trust here.
 * Hook child processes get the **same sensitive-env filtering** as the `bash` tool (see below).
 
@@ -424,8 +425,12 @@ ssh-agent would break — it is a connection handle, not a credential.
   is on.
 * `bashEnvFilter: false` — disable filtering entirely and pass the full environment through.
 
-The same filtering applies to **hooks**, **MCP servers** and **`config.tools`** subprocesses
-(`buildChildEnv`, `src/tools/bash.js:33`).
+The same filtering applies to **hooks**, **MCP servers**, **`config.tools`** subprocesses and — since
+v0.16.0 (audit SE-1) — **schedule sleeper/daemon and background-task workers** (`buildChildEnv`,
+single source in `src/proc.js`, re-exported by `src/tools/bash.js`; `MINGDAO_HOME`, `PATH`, `TEMP`
+and `SystemRoot` are preserved). As a consequence an API key supplied **only** via environment
+variables is not inherited by background workers/schedules: store it with `mingdao key set` or
+`config.json.apiKey`.
 
 ### bash execution limits
 
@@ -1148,7 +1153,7 @@ feature is inactive until configured.
 | `customModels.<name>.maxOutputCeiling` | number | preset | Hard ceiling for an explicitly configured output size |
 | `customModels.<name>.local` / `.isLocal` | boolean | inferred from `baseUrl` | Force the local capability defaults (32 k window fallback, output cap, compaction ratio) and whether the WebUI pre-flights the endpoint. The serialization gate and per-request timeout defaults still key on `baseUrl` itself — a publicly routed reverse proxy is **not** queued |
 | `mcpServers.<name>` | object | — | `{command, args, env, trusted}`; only `trusted: true` servers have their `readOnlyHint` believed |
-| `hooks.PreToolUse` | array | — | `[{matcher, cmd}]`; empty output allows, JSON `{"decision":"block"}` blocks, unparsable output blocks fail-closed |
+| `hooks.PreToolUse` | array | — | `[{matcher, cmd}]`; empty output allows, only JSON `{"decision":"approve"}` allows, `{"decision":"block"}` (with `reason`), `deny`, unknown/missing `decision`, unparsable or truncated output block fail-closed |
 | `hooks.PostToolUse` | array | — | `[{matcher, cmd}]`; observation only, never blocks |
 | `tools` | array | — | Declarative shell tools `{name, description, parameters, command, timeout}` |
 | `packs` | string[] | `[]` | Explicit Pack directories (highest discovery priority) |

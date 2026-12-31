@@ -37,7 +37,6 @@ import {
   reconcileSchedules,
   runSleeper,
   formatScheduleRow,
-  postRunStatus,
 } from './schedule.js';
 import { createAgent } from './agent.js';
 import { saveTaskStateMerge, clearTaskState, checkpointHint } from './task-state.js';
@@ -243,8 +242,10 @@ async function main() {
     // 只挂在这个分支：一次性 CLI 命令不安装，退出码与 stdout 输出保持不变。
     installProcessGuards({ label: 'schedule-daemon' });
     const home0 = ensureHome();
-    const { listSchedules, runSleeper, sleeperAlive, procAlive, daemonPidFile, writeSchedule } = await import('./schedule.js');
-    const { readTask, taskWorkerAlive } = await import('./tasks.js');
+    // v0.16.0（审计 O-4）：崩溃恢复统一走 schedule.js 的 recoverScheduleLocked（锁外规划 → 锁内重读再写），
+    // daemon 本身不再直接 writeSchedule 覆盖快照。
+    const { listSchedules, runSleeper, sleeperAlive, daemonPidFile, recoverScheduleLocked } = await import('./schedule.js');
+    const { readTask } = await import('./tasks.js');
     const handled = new Set();
     const supervising = new Set(); // 本 daemon 正在监督的任务（防崩溃恢复误判正在执行的任务）
     const nonce = String(opts.prompt[1] || '');
@@ -269,40 +270,11 @@ async function main() {
         for (const j of jobs) {
           // 崩溃恢复（审计）：'running' 但无人监督且 worker 已死 → 按任务结果定案或重新排队，
           // 避免任务永久卡在 running（此前 daemon 重启后既不重跑也不收尾）
-          if (j.status === 'running' && !supervising.has(j.id) && !sleeperAlive(j.pid, j.id)) {
-            const t = j.lastTaskId ? readTask(home0, j.lastTaskId) : null;
-            // v0.4.7（P2 T15）：先看「跑这个任务的宿主进程」是否仍存活。存活说明它正在跑
-            // （可能还没写 lastTaskId），**等它**——否则「本 daemon 刚接管 + 旧 daemon 在途」
-            // 会被当成崩溃残留 → 重置 pending → 并发重跑同一任务。
-            //
-            // v0.6.3（P1-5）：但「宿主就是自己」时必须例外——markRunning 写的 runnerPid 就是
-            // 本 daemon 的 pid，于是 `procAlive(自己)` 恒真 → `continue` → 这条 job **永久跳过**：
-            // 面板一直转圈、既不重跑也不收尾，用户只能 daemon stop + 删 pidfile 自愈。
-            // 同理：宿主只是"标记"，真正在跑的是 detached worker，绝不能凭宿主死活就重排。
-            const runnerIsSelf = Number(j.runnerPid) === process.pid;
-            if (!runnerIsSelf && procAlive(j.runnerPid)) continue;
-            // worker 仍活着（宿主被 SIGKILL 但 detached worker 还在跑）→ **绝不重排**，
-            // 否则同一个任务会跑第二遍；等它收尾，下一轮恢复会走「t.status !== running」的定案分支。
-            if (t && t.status === 'running' && taskWorkerAlive(t)) continue;
-            if (!t) {
-              await writeSchedule(home0, { ...j, status: 'pending' });
-              continue;
-            }
-            if (t.status !== 'running') {
-              const result = t.status === 'done' ? 'done' : t.status === 'timedout' ? 'timedout' : 'failed';
-              // P1-4（v0.4.5）：every 周期任务崩溃恢复不能终态化——复用 postRunStatus 重排下一期回 pending，
-              // 否则周期任务静默永停（此前与 once/after 一视同仁写成 done/failed，reconcile 永远跳过）。
-              if (j.kind === 'every') {
-                const ns = postRunStatus(j, result);
-                await writeSchedule(home0, { ...j, ...(ns || { status: result }), lastRunAt: t.startedAt || j.lastRunAt, runs: (j.runs || 0) + 1 });
-              } else {
-                await writeSchedule(home0, { ...j, status: result, lastRunAt: t.startedAt || j.lastRunAt, runs: (j.runs || 0) + 1 });
-              }
-              continue;
-            }
-            // 走到这里：t.status === 'running' 但宿主进程已死 → 孤儿任务。
-            // 显式重新排队（清掉宿主标记），而不是留一个永远 running 的 job。
-            await writeSchedule(home0, { ...j, status: 'pending', runnerPid: null });
+          // v0.16.0（O-4）：恢复判定与写回都在 recoverScheduleLocked 里——锁外做进程存活检查
+          // （M-6：锁内不做 ps/syscall 外部调用），**锁内重读当前记录**确认仍 running 且指纹未变
+          // 才写回；恢复期间用户 pause/remove 的任务不会被旧快照写回 pending/done。
+          if (j.status === 'running' && !supervising.has(j.id)) {
+            recoverScheduleLocked(home0, j.id, { isSupervised: (jid) => supervising.has(jid) });
             continue;
           }
           if (j.status !== 'pending' || handled.has(j.id)) continue;

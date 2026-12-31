@@ -8,7 +8,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { relativeTime } from './session.js';
 import { atomicWriteFileSync, atomicWritePrivateSync, withFileLockSync, withFileLock } from './atomic-write.js';
-import { procAlive, pidOwnedBy, spawnOpts } from './proc.js';
+import { procAlive, pidOwnedBy, spawnOpts, buildChildEnv } from './proc.js';
 
 const CLI_PATH = fileURLToPath(new URL('./cli.js', import.meta.url));
 
@@ -131,7 +131,10 @@ export function startTask(/** @type {any} */ home, /** @type {any} */ question, 
     detached: true,
     stdio: 'ignore',
     // 连续失败的重试轮次静默：只保留首次失败的系统通知，避免右下角刷屏（审计）
-    env: { ...process.env, MINGDAO_HOME: home, ...(quietNotify ? { MINGDAO_TASK_QUIET_NOTIFY: '1' } : {}) },
+    // v0.16.0（SE-1）：worker 子进程不再继承完整 process.env（含 DEEPSEEK_API_KEY 等密钥）——
+    // 与 bash/hooks/MCP 同一过滤口径（buildChildEnv，单一来源在 src/proc.js）；PATH/TEMP/SystemRoot
+    // 等正常运行所需变量保留，MINGDAO_HOME 显式指向任务所属 home。
+    env: { ...buildChildEnv({}, true), MINGDAO_HOME: home, ...(quietNotify ? { MINGDAO_TASK_QUIET_NOTIFY: '1' } : {}) },
     ...spawnOpts(), // Windows：隐藏控制台（stdio 为 ignore，不依赖管道，保留 detached）
   });
   // 质检 M12：spawn 失败（ENOENT/ARG_MAX）必须有 error 监听，否则未捕获事件直接崩进程

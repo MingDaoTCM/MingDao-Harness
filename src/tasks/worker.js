@@ -68,6 +68,49 @@ export function recheckWorkerPermission({ permission = null, configPermission = 
 }
 
 /**
+ * 后台任务结局映射（v0.16.0 审计 O-0；纯函数，便于单测/变异）。
+ *
+ * 旧实现只判 capHit/truncated/aborted：`agent.runTurn` 的两类"不能当完成"的结局被漏掉——
+ *   · 无进展看门狗中止：`res.stalled === true` / `res.status === 'stalled'`（零进展，不是步数上限）；
+ *   · 费用护栏拦截：`res.status === 'blocked'`（今日费用达上限，请求未发出/未完成）。
+ * 两者落到 worker 里都成了 `done` → 链式编排把「假成功」当依赖已满足，继续启动后续链节，
+ * 通知也推「✓ 完成」（审计 O-0，高）。
+ *
+ * 现在与 capHit/truncated 同口径映射 `failed`（不能当完成），`aborted` 仍映射 `killed`；
+ * 并在 note 里写明原因（`无进展中止` / `被费用护栏拦截`），供任务面板/调度历史用户可见。
+ * 同时把 `outcome` / `stalled` 持久化进任务记录，供 schedule 依赖判定做纵深防御。
+ * @param {any} res agent.runTurn 返回值
+ * @returns {{ status: 'done'|'failed'|'killed', outcome: string, stalled: boolean, note: string }}
+ */
+export function workerOutcome(res) {
+  const r = res && typeof res === 'object' ? res : {};
+  const stalled = r.stalled === true || r.status === 'stalled';
+  const blocked = r.status === 'blocked';
+  if (stalled || blocked) {
+    if (stalled) {
+      const detail = r.note ? `详情：${String(r.note).slice(0, 200)}` : '';
+      return {
+        status: 'failed',
+        outcome: 'stalled',
+        stalled: true,
+        note: `无进展中止：看门狗判定长时间没有进展，任务未完成（不是步数上限，也不是用户停止）。${detail}`,
+      };
+    }
+    const detail = r.note ? `详情：${String(r.note).slice(0, 200)}` : '';
+    return {
+      status: 'failed',
+      outcome: 'blocked',
+      stalled: false,
+      note: `被费用护栏拦截：今日费用达到上限，任务未执行或未完成。${detail}`,
+    };
+  }
+  if (r.capHit) return { status: 'failed', outcome: 'capped', stalled: false, note: '' };
+  if (r.truncated) return { status: 'failed', outcome: 'truncated', stalled: false, note: '' };
+  if (r.aborted) return { status: 'killed', outcome: 'aborted', stalled: false, note: '' };
+  return { status: 'done', outcome: String(r.status || 'done'), stalled: false, note: '' };
+}
+
+/**
  * 执行一轮后台任务：加载配置 → 建 agent → 跑回合 → 回写状态文件。
  * @param {string} id 任务 id
  * @param {string} question 任务内容
@@ -179,11 +222,16 @@ export async function runWorkerTask(id, question, { permission, model, offpeak, 
     // v0.6.7（报告二 P2-1 小项）：与 WebUI 同一口径——capHit/truncated **不算成功**。
     // WebUI 的会话任务条目标 'capped'，后台任务状态机（受 schedule 依赖判定约束）沿用 'failed'：
     // 两处一致的是"不能当完成"，差异只是各自词表里的取值。
-    const finalStatus = res.capHit ? 'failed' : res.truncated ? 'failed' : res.aborted ? 'killed' : 'done';
-    if (res.capHit && !note) note = '达到步数上限，任务未完成（可续跑）。';
+    // v0.16.0（O-0）：stalled（无进展中止）/ blocked（费用护栏拦截）同样不得判 done——映射见 workerOutcome。
+    const outcome = workerOutcome(res);
+    const finalStatus = outcome.status;
+    if (outcome.note) note = note ? `${note}；${outcome.note}` : outcome.note;
+    else if (res.capHit && !note) note = '达到步数上限，任务未完成（可续跑）。';
     recordUsage(res.perf?.usedModel || modelName, res.usage, /** @type {any} */ (res.perf));
     const wrote = finish({
       status: finalStatus,
+      outcome: outcome.outcome,
+      stalled: outcome.stalled,
       text: (res.text || '').slice(0, 2000),
       usage: res.usage,
       durationMs: Date.now() - t0,
@@ -193,6 +241,8 @@ export async function runWorkerTask(id, question, { permission, model, offpeak, 
     // v0.4.7（P3 T20）：用户在收尾前 kill 过 → 锁内终态写保留 killed，此处必须按**真实生效**
     // 的状态决定通知，否则会向用户推送一条「任务完成」——与他刚做的停止动作直接矛盾。
     const effective = wrote?.status || finalStatus;
+    // O-0：stalled/blocked 已映射 failed，故 effective 为 failed → notifyTaskDone 输出「✖ 失败」，
+    // 不会把无进展中止/费用护栏拦截说成「✓ 完成」。
     if (effective !== 'killed' && cfg.notify !== false && !process.env.MINGDAO_TASK_QUIET_NOTIFY) {
       notifyTaskDone(question, effective === 'killed' ? 'failed' : effective);
     }

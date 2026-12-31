@@ -11,7 +11,7 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { startTask, readTask, killTask, killTaskAsync, patchTask, taskWorkerAlive } from './tasks.js';
-import { procAlive, pidOwnedBy, spawnOpts } from './proc.js';
+import { procAlive, pidOwnedBy, spawnOpts, buildChildEnv } from './proc.js';
 
 function isRunningTask(/** @type {any} */ home, /** @type {any} */ taskId) {
   const t = readTask(home, taskId);
@@ -268,6 +268,25 @@ export function postRunStatus(/** @type {any} */ cur2, /** @type {any} */ result
   return { status: 'pending', nextRunAt: next };
 }
 
+/**
+ * 依赖是否「已成功完成」（v0.16.0 审计 O-0；纯函数，便于单测/变异）。
+ *
+ * 旧判据只看 `status === 'done'`。O-0 修复后 worker 已把 stalled/blocked 写成 `failed`，
+ * 但这里仍按「done **且不是 stalled / blocked**」再判一次（纵深防御）：
+ *   · 旧版本/外部写入的任务记录可能仍是 `{status:'done', stalled:true}` 或
+ *     `{status:'done', outcome:'stalled'|'blocked'}` —— 不得让后续链节当它成功；
+ *   · 调度任务记录同样适用（`runOnce` 判定与 `depsSatisfied` 共用本函数，避免两处口径漂移）。
+ * 缺失 outcome/stalled 字段的旧记录（正常 done）保持向后兼容。
+ * @param {any} record 任务记录或调度任务记录（须有 status 字段）
+ * @returns {boolean}
+ */
+export function dependencySucceeded(/** @type {any} */ record) {
+  if (!record || record.status !== 'done') return false;
+  if (record.stalled === true) return false;
+  if (record.outcome === 'stalled' || record.outcome === 'blocked') return false;
+  return true;
+}
+
 export function removeSchedule(/** @type {any} */ home, /** @type {any} */ id) {
   // v0.6.7（报告一 M-6）：**锁内不得做外部进程调用**。
   // 此前 `pidOwnedBy`（macOS 回退到同步 `ps`，最长 3s）与 `killTask`（内部还要取 tasks 锁）
@@ -471,7 +490,9 @@ function spawnSleeper(/** @type {any} */ home, /** @type {any} */ job) {
   const child = spawn(process.execPath, [CLI_PATH, 'schedule-worker', job.id], {
     detached: true,
     stdio: 'ignore',
-    env: { ...process.env, MINGDAO_HOME: home },
+    // v0.16.0（SE-1）：子进程 env 走统一白名单（buildChildEnv，单一来源 src/proc.js），
+    // 不把宿主 process.env 里的 DEEPSEEK_API_KEY 等密钥交给调度 worker；PATH/TEMP/SystemRoot 保留。
+    env: { ...buildChildEnv({}, true), MINGDAO_HOME: home },
     ...spawnOpts({ detached: true }),
   });
   child.on('error', () => {}); // 质检 M12：error 事件必须有监听（ENOENT 等）
@@ -553,7 +574,8 @@ function spawnDaemonLocked(/** @type {any} */ home) {
   const child = spawn(process.execPath, [CLI_PATH, 'schedule-daemon', nonce], {
     detached: true,
     stdio: 'ignore',
-    env: { ...process.env, MINGDAO_HOME: home },
+    // v0.16.0（SE-1）：同 spawnSleeper——daemon 子进程只拿白名单 env + MINGDAO_HOME。
+    env: { ...buildChildEnv({}, true), MINGDAO_HOME: home },
     ...spawnOpts({ detached: true }),
   });
   child.on('error', () => {}); // 质检 M12：error 事件必须有监听（ENOENT 等）
@@ -726,14 +748,15 @@ export async function runSleeper(/** @type {any} */ home, /** @type {any} */ id,
     for (const dep of deps) {
       const sch = readSchedule(home, dep);
       if (sch) {
-        if (sch.status === 'done') continue;
-        if (sch.status === 'failed' || sch.status === 'skipped' || sch.status === 'paused') return 'failed';
+        // O-0：done 但带 stalled/outcome=stalled|blocked 的记录也不算成功 → 依赖失败，后续链节 skipped
+        if (dependencySucceeded(sch)) continue;
+        if (sch.status === 'done' || sch.status === 'failed' || sch.status === 'skipped' || sch.status === 'paused') return 'failed';
         return false; // pending / running
       }
       const t = readTask(home, dep);
       if (!t) return 'failed'; // 依赖任务不存在（拼错/已删）：判失败并报错，避免永续轮询
       if (t.status === 'running') return false;
-      if (t.status !== 'done') return 'failed';
+      if (!dependencySucceeded(t)) return 'failed'; // O-0：stalled/blocked 不算成功
     }
     return true;
   }
@@ -816,7 +839,8 @@ export async function runSleeper(/** @type {any} */ home, /** @type {any} */ id,
       killTask(home, task.id);
       t = { ...t, status: 'timedout' };
     }
-    const result = t?.status === 'done' ? 'done' : t?.status === 'timedout' ? 'timedout' : 'failed';
+    // O-0：依赖判定同一口径——done 且非 stalled/blocked 才算 done，避免调度任务把假成功记成 done。
+    const result = dependencySucceeded(t) ? 'done' : t?.status === 'timedout' ? 'timedout' : 'failed';
     // 审计（H3 + 自检 P2）：runOnce 收尾元数据读-改-写加锁——与 pause/remove（锁内写）跨进程互斥，
     // 杜绝「读 cur0 到写回之间用户 pause」被覆盖（毫秒级窗口，彻底起见与终态写同锁、同复查）。
     const wrote = withFileLockSync(scheduleLockFile(home), () => { // [daemon/worker 进程] 同步锁保留：见 runSleeper 头注释
@@ -918,6 +942,112 @@ export async function runSleeper(/** @type {any} */ home, /** @type {any} */ id,
       return;
     }
   }
+}
+
+// ── daemon 崩溃恢复（v0.16.0 审计 O-4）────────────────────────────────────────
+//
+// 旧实现（cli.js daemon 段）：`listSchedules()` 快照后直接 `writeSchedule({ ...j, ... })` 覆盖，
+// 既不在 schedule 锁内，也不复查当前落盘状态。恢复窗口里用户执行 `schedule pause` / `remove`
+// （锁内写 paused / 删文件）会被旧快照**写回 pending/done**——暂停的任务又跑起来、删掉的任务复活。
+//
+// 修复拆分（同时满足 v0.6.7 / M-6「锁内不得做外部进程调用」）：
+//   ① `planScheduleRecovery`：锁外读快照 + 做 `sleeperAlive`/`taskWorkerAlive` 等进程存活检查
+//      （macOS 上会同步 `ps`，绝不能放进 schedule 锁）；
+//   ② `applyScheduleRecoveryLocked`：**在锁内重读当前记录**，确认仍是运行中且指纹未变才写；
+//      期间被 pause/remove/改变状态 → 放弃写入（下一轮监督重新判断）；
+//   ③ `recoverScheduleLocked`：daemon 调用的入口 = ① + ②。
+
+/** 恢复快照指纹：锁外规划与锁内落盘之间，只要这些字段变了就放弃本次写入（下一轮重算）。
+ * @param {any} job @param {any} task */
+function recoveryFingerprint(/** @type {any} */ job, /** @type {any} */ task) {
+  const tSig = task
+    ? `${task.status || ''}|${task.pid || ''}|${task.startedAt || ''}|${task.outcome || ''}|${task.stalled === true ? 1 : 0}`
+    : 'no-task';
+  return `${job?.status || ''}|${job?.kind || ''}|${job?.lastTaskId || ''}|${job?.runnerPid ?? ''}|${job?.pid ?? ''}|${tSig}`;
+}
+
+/**
+ * 崩溃恢复规划（锁外；O-4 第一步）：只做只读快照与进程存活检查，不写任何文件。
+ * @param {any} home @param {any} id
+ * @param {{ isSupervised?: (id: string) => boolean }} [opts]
+ * @returns {{ action: 'skip'|'pending'|'final', reason?: string, result?: string, clearRunnerPid?: boolean, fingerprint?: string, snapshot?: any }}
+ */
+export function planScheduleRecovery(/** @type {any} */ home, /** @type {any} */ id, opts = {}) {
+  const job = readSchedule(home, id);
+  if (!job) return { action: 'skip', reason: 'removed' };
+  // 用户暂停/删除优先：恢复绝不能把 paused 当成崩溃残留重新排队（旧快照覆盖的正是这里）。
+  if (job.status === 'paused') return { action: 'skip', reason: 'paused', snapshot: job };
+  if (job.status !== 'running') return { action: 'skip', reason: 'not-running', snapshot: job };
+  if (typeof opts.isSupervised === 'function' && opts.isSupervised(id)) return { action: 'skip', reason: 'supervised', snapshot: job };
+  // M-6：以下进程存活检查会同步起 ps（pidOwnedBy）或至少做 syscall——必须在 schedule 锁外完成。
+  if (sleeperAlive(job.pid, id)) return { action: 'skip', reason: 'sleeper-alive', snapshot: job };
+  const t = job.lastTaskId ? readTask(home, job.lastTaskId) : null;
+  // v0.4.7（P2 T15）：宿主进程仍存活 → 它正在跑（可能还没写 lastTaskId），等它。
+  // v0.6.3（P1-5）：宿主就是自己时必须例外（runnerPid 由 markRunning 写成自己）。
+  const runnerIsSelf = Number(job.runnerPid) === process.pid;
+  if (!runnerIsSelf && procAlive(job.runnerPid)) return { action: 'skip', reason: 'runner-alive', snapshot: job };
+  // worker 仍活着（宿主被 SIGKILL 但 detached worker 还在跑）→ 绝不重排，等它收尾。
+  if (t && t.status === 'running' && taskWorkerAlive(t)) return { action: 'skip', reason: 'worker-alive', snapshot: job };
+  const fingerprint = recoveryFingerprint(job, t);
+  if (!t) return { action: 'pending', reason: 'no-task', clearRunnerPid: false, fingerprint, snapshot: job };
+  if (t.status !== 'running') {
+    return {
+      action: 'final',
+      reason: `task-${String(t.status || 'unknown')}`,
+      // O-0：done 但带 stalled/blocked 的任务仍按 failed 定案（与依赖判定同一口径）。
+      result: dependencySucceeded(t) ? 'done' : t.status === 'timedout' ? 'timedout' : 'failed',
+      fingerprint,
+      snapshot: job,
+    };
+  }
+  // t.status === 'running' 但 worker 已死 → 孤儿任务：显式重新排队（清掉宿主标记）。
+  return { action: 'pending', reason: 'orphan-worker', clearRunnerPid: true, fingerprint, snapshot: job };
+}
+
+/**
+ * 崩溃恢复落盘（O-4 第二步）：**锁内重读再写**。plan 只是锁外判定；任何写回都必须以当前
+ * 落盘记录为准——若期间被 pause/remove 或状态已变，放弃写入并返回原因（不覆盖用户操作）。
+ * @param {any} home @param {any} id @param {any} plan
+ * @returns {{ acted: boolean, outcome: string, job?: any }}
+ */
+export function applyScheduleRecoveryLocked(/** @type {any} */ home, /** @type {any} */ id, /** @type {any} */ plan) {
+  return withFileLockSync(scheduleLockFile(home), () => { // [daemon/worker 进程] 同步锁保留：见 runSleeper 头注释
+    // O-4：**锁内重读当前记录**——绝不能用 plan 里的旧快照覆盖恢复期间用户的 pause/remove。
+    const cur = readSchedule(home, id);
+    if (!cur) return { acted: false, outcome: 'removed' };
+    if (cur.status === 'paused') return { acted: false, outcome: 'paused' };
+    if (cur.status !== 'running') return { acted: false, outcome: 'not-running' };
+    if (!plan || plan.action === 'skip') return { acted: false, outcome: String(plan?.reason || 'skip') };
+    const t = cur.lastTaskId ? readTask(home, cur.lastTaskId) : null;
+    if (recoveryFingerprint(cur, t) !== plan.fingerprint) return { acted: false, outcome: 'changed' };
+    if (plan.action === 'pending') {
+      const next = plan.clearRunnerPid ? { ...cur, status: 'pending', runnerPid: null } : { ...cur, status: 'pending' };
+      writeSchedule(home, next);
+      return { acted: true, outcome: 'pending', job: next };
+    }
+    const result = plan.result === 'done' || plan.result === 'timedout' ? plan.result : 'failed';
+    /** @type {any} */
+    let next;
+    if (cur.kind === 'every') {
+      const ns = postRunStatus(cur, result);
+      next = { ...cur, ...(ns || { status: result }), lastRunAt: (t && t.startedAt) || cur.lastRunAt, runs: (cur.runs || 0) + 1 };
+    } else {
+      next = { ...cur, status: result, lastRunAt: (t && t.startedAt) || cur.lastRunAt, runs: (cur.runs || 0) + 1 };
+    }
+    writeSchedule(home, next);
+    return { acted: true, outcome: result, job: next };
+  });
+}
+
+/**
+ * daemon 崩溃恢复入口（O-4）：锁外规划 → 锁内重读再写。cli.js 的 schedule-daemon 只调它。
+ * @param {any} home @param {any} id
+ * @param {{ isSupervised?: (id: string) => boolean }} [opts]
+ * @returns {{ acted: boolean, outcome: string, job?: any }}
+ */
+export function recoverScheduleLocked(/** @type {any} */ home, /** @type {any} */ id, opts = {}) {
+  const plan = planScheduleRecovery(home, id, opts);
+  return applyScheduleRecoveryLocked(home, id, plan);
 }
 
 export function formatScheduleRow(/** @type {any} */ j) {

@@ -340,8 +340,11 @@ mingdao net report --since 7d --json    # 支持 7d / 24h / 90m
 }
 ```
 
-- `PreToolUse`：工具执行前调用；**只有** stdout 回 `{"decision":"block","reason":"…"}` 才阻止执行
-  （非 JSON 的非空输出按 fail-closed 也阻止；输出为空、或 JSON 里 `decision` 不是 `block`（如 `approve`）则放行）。
+- `PreToolUse`：工具执行前调用；stdout 非空时必须是合法 JSON 对象且 `decision` **严格为 `"approve"`** 才放行：
+  `{"decision":"block","reason":"…"}` 阻止并展示 `reason`；`{"decision":"deny"}`、拼写错误/未知值、缺 `decision`、
+  非对象 JSON 一律按 fail-closed **阻止**（v0.16.0 审计 X-3 收紧：旧版只认 `block`，其余都当放行，
+  与同文件对非法 JSON 的 fail-closed 矛盾）。输出为空仍放行（只审计不拦截的钩子）；非 JSON 的非空输出、
+  超过 64KB 被截断同样 fail-closed 阻止（截断与解析失败文案分开）。
   > 勘误（v0.6.11）：此处此前写作"命令输出非空即阻止执行"，与实现不符——照它写合规钩子会以为
   > "随便打印点什么就能拦住"，实际必须回那个 JSON 结构。
 - `PostToolUse`：执行后调用（审计/日志）；
@@ -418,6 +421,13 @@ v0.6.29 起，**子进程 env 名单与日志脱敏词表是同一份判定**（
 禁止第二份名单。账本另在**对象层**按键名整值掩码（`api_key`/`apikey`/`token`/`password`/
 `passwd`/`secret`/`credential`/`authorization`/`cookie`/`private_key` 等，大小写与 `-`/`_`
 归一），再叠加值级规则做双保险（`redactDeep` 导出路径同样适用）。
+
+v0.16.0（审计 SE-1）起，同一路白名单也用于**调度与后台任务子进程**：`schedule` 的
+sleeper / daemon、以及 `tasks.js` 启动的后台 worker 不再继承完整 `process.env`（宿主里的
+`DEEPSEEK_API_KEY` 等密钥不会进入这些子进程）；`MINGDAO_HOME`、`PATH`、`TEMP`、`SystemRoot`
+等运行必需变量保留。统一实现为 `src/proc.js` 的 `buildChildEnv`（`src/tools/bash.js` 再导出
+同一个函数对象）。这表示**只靠环境变量提供的 API Key 不会被后台 worker/调度继承**——请用
+`mingdao key set` 或 `config.json` 的 `apiKey`。
 
 ### 测试/排障注入缝：`MINGDAO_SANDBOX=none`（v0.10.1）
 

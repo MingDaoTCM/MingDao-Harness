@@ -5,6 +5,8 @@
 //  }
 //  - PreToolUse：向子进程 stdin 写入 JSON {hook_event_name, tool_name, tool_input}；
 //    子进程 stdout 输出 JSON {decision:"approve"|"block", reason} 可阻止工具执行。
+//    v0.16.0（X-3）：非空输出必须是合法 JSON 且 decision **严格为 "approve"** 才放行；
+//    `deny`/未知值/缺 decision/非对象一律 block（fail-closed，只能收紧不能放松）。
 //  - PostToolUse：写入 {hook_event_name, tool_name, tool_input, tool_response}，结果仅记录不阻塞。
 //  - matcher 支持精确工具名、逗号分隔多个名、'*' 通配。
 
@@ -201,11 +203,21 @@ export function createHooks(hooksCfg = {}, /** @type {any} */ workingDir, /** @t
         if (!out) continue; // 空输出 = 放行
         try {
           const j = JSON.parse(out);
+          // v0.16.0（审计 X-3）：fail-closed——**只有严格 `approve` 才放行**。
+          // 旧实现只把 `decision === 'block'` 当阻止，于是 `{"decision":"deny"}`、`{"decision":"aprove"}`、
+          // 缺 decision 的 `{}` 都被当成放行，与同文件对非法 JSON 的 fail-closed 直接矛盾。
+          if (j && j.decision === 'approve') continue;
           if (j && j.decision === 'block') {
             decision = 'block';
             reason = j.reason || '被 PreToolUse 钩子阻止';
             break;
           }
+          decision = 'block';
+          reason =
+            j && typeof j === 'object'
+              ? `PreToolUse 钩子返回了非 approve 判定（decision=${JSON.stringify(/** @type {any} */ (j).decision ?? null)}），按 fail-closed 阻止（只接受 approve/block）`
+              : `PreToolUse 钩子输出不是合法判定（须为 JSON 对象且 decision 为 approve/block），按 fail-closed 阻止：${out.slice(0, 80)}`;
+          break;
         } catch {
           // fail-closed：输出不是合法 JSON（日志/报错混入）时按阻止处理，避免策略被静默绕过。
           // 审计 BUG-041：截断与「真解析不了」必须分开说——前者的提示要指向真正的原因。
