@@ -15,6 +15,14 @@
 //   · /api/state 暴露 appApi（server 补丁）+ 接收方改为 resolveAppEndpoint 实际 origin（官方/自定义精确比较）；
 //   · 设置面板控件（安全等级/最大输出 token/文件保留秒数/自动删除/历史轮数/只读模型与接收方）+ app.js 回显/提交/失败回退。
 //
+// C. v0.16.0（U-IMG）：
+//   · hasFiles 修复：Web 应用模式带图片/文档 → /anthropic/v1/messages 请求头含
+//     `anthropic-beta: files-api-2025-04-14`；无附件时不带该头（行为不变）；
+//   · 普通 Agent 模式图片拒绝给出可操作 vision 指引（真实模型发现列出可切换模型）；
+//   · Web 应用模式非图片文档（PDF/Word/PPT → rich_layout_recognition）：dataURL → 上传 Files →
+//     document 块 → 清理/记账；上传失败/计划拒绝/混合附件；普通 Agent 模式文档被拒；
+//   · 能力矩阵（capability-matrix.js）与前端入口/服务端闸门接线。
+//
 // 运行：node test/web-app-files.js（零网络；临时 MINGDAO_HOME）
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -102,7 +110,7 @@ function stubFetch(handler) {
     try {
       body = init?.body ? JSON.parse(String(init.body)) : {};
     } catch {}
-    captured.push({ url: String(url), body });
+    captured.push({ url: String(url), body, headers: init?.headers || {} });
     if (Array.isArray(handler)) return sseResponse(handler);
     return typeof handler === 'function' ? handler(url, init) : handler;
   };
@@ -339,6 +347,93 @@ try {
   }
 
   // =========================================================================
+  // ①b v0.16.0（U-IMG）：vision 指引 / 视觉家族正则 / 文档闸门与纯函数层
+  // =========================================================================
+  {
+    // 普通 Agent 模式：不支持图片时的错误文案必须可操作（保留既有断言关键词 + 应用模式指路）
+    const err = A.buildUserContent('看图', [{ type: 'image', name: 'a.png', dataUrl: PNG }], false);
+    assert.ok(err.error && err.error.includes('当前模型不支持图片输入'), '非视觉模型仍拒绝图片（既有文案关键词兼容）');
+    assert.ok(err.error.includes('customModels') && err.error.includes('supportsVision'), '拒绝文案保留 customModels / supportsVision 两种开启方式');
+    assert.ok(err.error.includes('应用模式'), '拒绝文案给出可操作路径：应用模式（Files API 不依赖 Agent 模型 vision）');
+    assert.ok(err.error.includes('会话设置') || err.error.includes('模型'), '拒绝文案说明如何切换模型');
+    // 传入真实模型列表：错误文案列出可切换的视觉模型（不硬编码「当前可用」的模型名）
+    const withHint = A.visionUnsupportedError(['DeepSeek-V4.1-Flash-Vision 1017', 'deepseek-v4-flash-vision-exp']);
+    assert.ok(withHint.includes('当前模型列表里检测到的视觉模型：DeepSeek-V4.1-Flash-Vision 1017、deepseek-v4-flash-vision-exp'), '有真实模型列表时必须列出模型名（不是写死的示例）');
+    assert.ok(withHint.includes('会话设置'), '列出模型名时说明在哪切换');
+    assert.equal(A.visionUnsupportedError([]).includes('当前模型列表里检测到的视觉模型'), false, '没有真实列表时不得假装检测到可用视觉模型');
+    assert.ok(A.visionUnsupportedError([]).includes('当前模型不支持图片输入'), '无列表时仍给通用可操作指引');
+    // 视觉家族正则覆盖官方可能名字（v0.16.0 放宽 flash/pro 前缀可选；不误伤普通 flash/pro）
+    const MD = await import(pathToFileURL(path.join(srcDir, 'models.js')).href);
+    for (const n of ['deepseek-v4-flash-vision-exp', 'DeepSeek-V4.1-Flash-Vision 1017', 'DeepSeek-V4.1-Vision 1017', 'deepseek-v4-vision', 'DeepSeek-V4.1-Pro-Vision 1017']) {
+      assert.equal(MD.modelPreset(n)?.supportsVision, true, `vision 家族正则必须覆盖 ${n}`);
+    }
+    assert.equal(MD.modelPreset('DeepSeek-V4.1-Flash 1017').supportsVision, undefined, '普通 flash 不得被误判为视觉');
+    assert.equal(MD.modelPreset('DeepSeek-V4.1-Pro 1017').supportsVision, undefined, '普通 pro 不得被误判为视觉');
+    // 文档闸门：普通 Agent 模式拒绝非图片文档；应用模式放行；无文档/图片不受影响
+    const docAtt = { type: 'document', name: 'a.pdf', dataUrl: 'data:application/pdf;base64,AAAA' };
+    assert.equal(A.documentAppModeGate([docAtt], false).ok, false, '普通 Agent 模式不得放行 PDF 文档');
+    const gateErr = A.documentAppModeGate([docAtt], false).error;
+    assert.ok(gateErr.includes('应用模式') && gateErr.includes('--file'), '文档拒绝文案给出应用模式与 CLI --file 两条路径');
+    assert.equal(A.documentAppModeGate([docAtt], true).ok, true, '应用模式放行文档');
+    assert.equal(A.documentAppModeGate([{ type: 'image', name: 'a.png' }], false).ok, true, '普通 Agent 模式图片不受文档闸门影响');
+    assert.equal(A.documentAppModeGate([], false).ok, true, '无附件 ok');
+    ok('①b vision 指引（真实列表/切换/应用模式）、视觉家族正则覆盖、文档应用模式闸门');
+  }
+  {
+    const PDF = 'data:application/pdf;base64,' + Buffer.from('fake-pdf').toString('base64');
+    const DOCX = 'data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,' + Buffer.from('fake-docx').toString('base64');
+    const built = A.buildUserContent('读文档', [{ type: 'document', name: 'report.pdf', dataUrl: PDF }], false);
+    assert.ok(!built.error, '文档附件应能构造 built（不要求 Agent 模型 vision）');
+    assert.equal(built.persistText, '读文档\n[文档：report.pdf]', '落盘占位 [文档：name]');
+    assert.equal(typeof built.content, 'string', '仅文档 → content 仍是字符串（不是图文数组）');
+    assert.equal(built.documents.length, 1, 'built.documents 记录待上传文档');
+    assert.equal(built.documents[0].name, 'report.pdf', '保留文档名');
+    const onlyDoc = A.buildUserContent('', [{ type: 'document', name: 'a.docx', dataUrl: DOCX }], false);
+    assert.ok(!onlyDoc.error && onlyDoc.documents.length === 1, '空正文 + 文档不应报「消息与附件不能同时为空」');
+    assert.ok(A.buildUserContent('x', [{ type: 'document', name: 'a.exe', dataUrl: PDF }], false).error.includes('文档格式不支持'), '非 PDF/Word/PPT 扩展名拒绝');
+    assert.ok(A.buildUserContent('x', [{ type: 'document', name: 'a.pdf', dataUrl: 'not-a-data-url' }], false).error.includes('文档数据无法识别'), '非 base64 dataURL 拒绝');
+    // dataURL 过长（空白填充：解码后字节很小，只有 dataURL 长度闸能拦住）
+    const longDoc = 'data:application/pdf;base64,' + 'A'.repeat(16) + ' '.repeat(28 * 1024 * 1024);
+    const longErr = A.buildUserContent('x', [{ type: 'document', name: 'long.pdf', dataUrl: longDoc }], false).error || '';
+    assert.ok(longErr.includes('文档过大') && longErr.includes('CLI --file'), 'dataURL 超过 Web 单文档上限拒绝并指路 CLI');
+    // 合计 dataURL 上限 36MB（单文档各自 ≤20MB，但两张合计超限）
+    const bigPdf = 'data:application/pdf;base64,' + 'A'.repeat(19 * 1024 * 1024);
+    const overTotal = A.buildUserContent('x', [
+      { type: 'document', name: 'a.pdf', dataUrl: bigPdf },
+      { type: 'document', name: 'b.pdf', dataUrl: bigPdf },
+    ], false);
+    assert.ok(String(overTotal.error || '').includes('附件总大小过大'), '全部附件 dataURL 合计 >36MB 拒绝（Web 请求体 40MB 上限前置拦截）');
+    ok('①b 文档 buildUserContent：占位/仅文档可发送/格式与数据校验/20MB 单档与 36MB 合计上限');
+  }
+  {
+    const PDF = 'data:application/pdf;base64,' + Buffer.from('fake-pdf').toString('base64');
+    const built = A.buildUserContent('读文档', [{ type: 'document', name: 'report.pdf', dataUrl: PDF }], false);
+    const plan = F.appModeDocumentPlan(built, [{ type: 'document', name: 'report.pdf', dataUrl: PDF }]);
+    assert.equal(plan.ok, true, '文档计划成功');
+    assert.equal(plan.documents[0].filename, 'report.pdf', '上传文件名保留原名');
+    assert.equal(plan.documents[0].purpose, 'rich_layout_recognition', 'PDF purpose 与 CLI 同源（rich_layout_recognition）');
+    assert.equal(plan.documents[0].mime, 'application/pdf', 'PDF MIME 取 CLI 同一张 MIME_BY_EXT');
+    assert.deepEqual(Buffer.from(plan.documents[0].data), Buffer.from('fake-pdf'), '上传字节 = 解码后的文档字节');
+    const fromAtt = F.appModeDocumentPlan({ content: 'x' }, [{ type: 'document', name: 'dir\\deck.pptx', dataUrl: PDF }]);
+    assert.equal(fromAtt.ok, true, '无 built.documents 时从 attachments 回退');
+    assert.equal(fromAtt.documents[0].filename, 'deck.pptx', '文档文件名去路径');
+    assert.equal(fromAtt.documents[0].purpose, 'rich_layout_recognition', 'PPTX 也走 rich_layout_recognition');
+    assert.equal(F.appModeDocumentPlan({ content: 'x' }, []).ok, true, '无文档 → 空计划');
+    assert.equal(F.appModeDocumentPlan({ documents: [{ name: 'a.exe', dataUrl: PDF }] }, []).ok, false, '非白名单文档拒绝');
+    assert.equal(F.appModeDocumentPlan({ documents: [{ name: 'a.pdf', dataUrl: '' }] }, []).ok, false, '缺数据拒绝');
+    // dataURL 长度闸（空白填充，解码后字节很小）；解码后字节闸（dataURL 未超长度上限但 >20MB）
+    const longDoc = 'data:application/pdf;base64,' + 'A'.repeat(16) + ' '.repeat(28 * 1024 * 1024);
+    assert.ok(String(F.appModeDocumentPlan({ documents: [{ name: 'a.pdf', dataUrl: longDoc }] }, []).error || '').includes('文档过大'), '计划阶段拦 dataURL 超限文档');
+    const heavyDoc = 'data:application/pdf;base64,' + 'A'.repeat(Math.ceil((20 * 1024 * 1024 + 3) / 3) * 4);
+    assert.ok(String(F.appModeDocumentPlan({ documents: [{ name: 'a.pdf', dataUrl: heavyDoc }] }, []).error || '').includes('文档过大'), '计划阶段拦解码后 >20MB 的文档（dataURL 长度未超限也必须拦）');
+    const manyDocs = Array.from({ length: 21 }, (_, i) => ({ type: 'document', name: `d${i}.pdf`, dataUrl: PDF }));
+    const overDocs = F.appModeDocumentPlan({ content: 'x' }, manyDocs);
+    assert.equal(overDocs.ok, false, '超过 DOC_MAX_FILES 拒绝（单源预算）');
+    assert.ok(String(overDocs.error).includes('超过上限 20'), '文档预算错误文案与 CLI 同源');
+    ok('①b 文档上传计划：MIME/purpose/文件名/字节/预算单源/格式与体积校验');
+  }
+
+  // =========================================================================
   // ② 运行时：上传 → 引用 → 请求 → 清理 → 记账
   // =========================================================================
   process.env.MINGDAO_APP_BASEURL = 'https://example.invalid/approot';
@@ -375,6 +470,8 @@ try {
     assert.ok(String(uploads[0].baseUrl).endsWith('/approot'), '上传走应用接口真实 baseUrl');
     assert.ok(uploads[0].signal && typeof uploads[0].signal.aborted === 'boolean', '上传带中止信号');
     assert.equal(captured.length, 1, '只发 1 次应用接口请求');
+    assert.equal(captured[0].headers['anthropic-beta'], 'files-api-2025-04-14', '带图片 → 请求头必须含 files beta（hasFiles 修复，v0.16.0 U-IMG）');
+    assert.equal(captured[0].headers['x-api-key'], 'sk-files-' + 'x'.repeat(24), '应用请求仍带 DeepSeek 凭据');
     const req = captured[0].body;
     const reqUsers = req.messages.filter((/** @type {any} */ m) => m.role === 'user');
     assert.equal(reqUsers.length, 1, '首轮 1 条 user');
@@ -418,6 +515,7 @@ try {
       restore();
     }
     assert.equal(round.finished[0], null, '第二轮成功');
+    assert.equal(captured[0].headers['anthropic-beta'], undefined, '无附件 → 不得带 anthropic-beta 头（无图行为不变）');
     const users = captured[0].body.messages.filter((/** @type {any} */ m) => m.role === 'user');
     assert.equal(users.length, 2, '历史 1 + 本轮 1');
     assert.equal(typeof users[0].content, 'string', '历史首轮 user 仍是字符串（不是数组）');
@@ -446,6 +544,7 @@ try {
     const users = captured[0].body.messages.filter((/** @type {any} */ m) => m.role === 'user');
     assert.equal(users.pop().content, built.persistText, '无图 text 附件：user content 仍是字符串 persistText');
     assert.equal(uploads.length, 0, '文本附件不上传 Files');
+    assert.equal(captured[0].headers['anthropic-beta'], undefined, '纯文本附件（无 Files）→ 不带 anthropic-beta 头');
     const done = round.sent.find((/** @type {any} */ f) => f.type === 'done');
     assert.equal(done.costComplete, true, '无图片上传 → filePages=0，costComplete=true');
     assert.equal(done.costBreakdown.missing.includes('filePages'), false, '无图时 filePages 不在 missing');
@@ -755,6 +854,152 @@ try {
     ok('② 两张图：上传顺序 / 两个 document 块 / 两个 file_id 均清理');
   }
 
+  {
+    // v0.16.0（U-IMG）：文档（PDF）→ Files API → document(file) 块；hasFiles → beta 头；清理/记账。
+    const PDF_BYTES = Buffer.from('fake-pdf-bytes');
+    const PDF_URL = 'data:application/pdf;base64,' + PDF_BYTES.toString('base64');
+    const question = '总结文档';
+    const built = A.buildUserContent(question, [{ type: 'document', name: 'report.pdf', dataUrl: PDF_URL }], false);
+    assert.equal(built.persistText, '总结文档\n[文档：report.pdf]', '（前置）persistText 含文档占位');
+    /** @type {any[]} */
+    const uploads = [];
+    /** @type {any[]} */
+    const deletes = [];
+    const restore = stubFetch(FRAMES);
+    const file = path.join(home, 'sessions', 'files-doc.jsonl');
+    let round;
+    try {
+      round = await runRound({
+        built, userMessage: question, file, taskId: 'doc-1',
+        appApi: { fileExpiresSeconds: 7200 },
+        uploadAppFile: async (/** @type {any} */ o) => { uploads.push(o); return { ok: true, fileId: 'file_doc' }; },
+        deleteAppFile: async (/** @type {any} */ o) => { deletes.push(o); return { ok: true }; },
+      });
+    } finally {
+      restore();
+    }
+    assert.equal(round.finished[0], null, '文档回合成功收尾');
+    assert.equal(round.entry.status, 'done', 'entry.status=done');
+    assert.equal(uploads.length, 1, 'uploadAppFile 调一次');
+    assert.equal(uploads[0].purpose, 'rich_layout_recognition', 'PDF purpose=rich_layout_recognition');
+    assert.equal(uploads[0].mime, 'application/pdf', 'PDF mime=application/pdf');
+    assert.equal(uploads[0].filename, 'report.pdf', 'filename 保留原名');
+    assert.equal(uploads[0].expiresAfterSeconds, 7200, 'expiresAfterSeconds 取 appApi.fileExpiresSeconds');
+    assert.deepEqual(Buffer.from(uploads[0].data), PDF_BYTES, '上传字节 = 文档原字节');
+    assert.equal(uploads[0].apiKey, 'sk-files-' + 'x'.repeat(24), '上传用 DeepSeek 凭据');
+    assert.ok(String(uploads[0].baseUrl).endsWith('/approot'), '上传走应用接口真实 baseUrl');
+    assert.ok(uploads[0].signal && typeof uploads[0].signal.aborted === 'boolean', '上传带中止信号');
+    assert.equal(captured.length, 1, '只发 1 次应用接口请求');
+    assert.equal(captured[0].headers['anthropic-beta'], 'files-api-2025-04-14', '带文档 → 请求头必须含 files beta（hasFiles 修复）');
+    const reqUsers = captured[0].body.messages.filter((/** @type {any} */ m) => m.role === 'user');
+    assert.equal(reqUsers.length, 1, '首轮 1 条 user');
+    assert.deepEqual(reqUsers[0].content, [
+      { type: 'text', text: built.persistText },
+      { type: 'document', source: { type: 'file', file_id: 'file_doc' } },
+    ], '文档 content = [text(persistText), document(file_doc)]');
+    const done = round.sent.find((/** @type {any} */ f) => f.type === 'done');
+    assert.ok(done && done.ok === true, 'done.ok:true');
+    assert.equal(done.costComplete, false, '有文档上传 → costComplete=false（filePages 未知）');
+    assert.ok(done.costBreakdown.missing.includes('filePages'), '文档 filePages 进入 missing（未完整计价）');
+    assert.equal(deletes.length, 1, '结束后 DELETE 一次');
+    assert.equal(deletes[0].fileId, 'file_doc', 'DELETE 带 file_id');
+    const loaded = S.loadSession(file).messages;
+    assert.deepEqual(loaded.map((m) => m.role), ['user', 'assistant'], '落盘 user + assistant');
+    assert.equal(loaded[0].content, built.persistText, '落盘 user = persistText 字符串（含 [文档：name]）');
+    assert.equal(Array.isArray(loaded[0].content), false, '落盘 user 不是内容块数组');
+    ok('② 文档：PDF 上传（mime/purpose/expires）→ content 含 document(file_id) → 请求带 files beta → DELETE');
+  }
+  {
+    // 图片 + 文档混合：document 块按上传顺序（图片在前、文档在后）；两个 file_id 都清理；beta 头在。
+    const PDF_URL = 'data:application/pdf;base64,' + Buffer.from('fake-pdf').toString('base64');
+    const built = A.buildUserContent('图文混排', [
+      { type: 'image', name: 'pic.png', dataUrl: PNG },
+      { type: 'document', name: 'report.pdf', dataUrl: PDF_URL },
+    ], true);
+    /** @type {any[]} */
+    const uploads = [];
+    /** @type {any[]} */
+    const deletes = [];
+    let n = 0;
+    const restore = stubFetch(FRAMES);
+    const file = path.join(home, 'sessions', 'files-mixed.jsonl');
+    let round;
+    try {
+      round = await runRound({
+        built, userMessage: '图文混排', file, taskId: 'doc-mixed',
+        uploadAppFile: async (/** @type {any} */ o) => { uploads.push(o); n += 1; return { ok: true, fileId: `file_${n}` }; },
+        deleteAppFile: async (/** @type {any} */ o) => { deletes.push(o); return { ok: true }; },
+      });
+    } finally {
+      restore();
+    }
+    assert.deepEqual(uploads.map((u) => u.filename), ['pic.png', 'report.pdf'], '上传顺序：图片先、文档后');
+    const users = captured[0].body.messages.filter((/** @type {any} */ m) => m.role === 'user');
+    assert.deepEqual(users[0].content, [
+      { type: 'text', text: built.persistText },
+      { type: 'document', source: { type: 'file', file_id: 'file_1' } },
+      { type: 'document', source: { type: 'file', file_id: 'file_2' } },
+    ], '图片与文档都是 document 块，按上传顺序排列');
+    assert.equal(captured[0].headers['anthropic-beta'], 'files-api-2025-04-14', '混合附件同样带 beta 头');
+    assert.deepEqual(deletes.map((d) => d.fileId), ['file_1', 'file_2'], '两个 file_id 都 DELETE');
+    assert.equal(round.finished[0], null, '成功');
+    ok('② 图片+文档混合：上传顺序 / 两个 document 块 / 均清理 / beta 头');
+  }
+  {
+    // 文档上传失败：error 帧点名文档，已上传的图片要清理，不发请求、不落盘
+    const PDF_URL = 'data:application/pdf;base64,' + Buffer.from('fake-pdf').toString('base64');
+    const built = A.buildUserContent('图文', [
+      { type: 'image', name: 'pic.png', dataUrl: PNG },
+      { type: 'document', name: 'big.pdf', dataUrl: PDF_URL },
+    ], true);
+    /** @type {any[]} */
+    const deletes = [];
+    let n = 0;
+    const restore = stubFetch(FRAMES);
+    const file = path.join(home, 'sessions', 'files-doc-fail.jsonl');
+    let round;
+    try {
+      round = await runRound({
+        built, userMessage: '图文', file, taskId: 'doc-fail',
+        uploadAppFile: async () => { n += 1; return n === 1 ? { ok: true, fileId: 'file_img' } : { ok: false, error: 'HTTP 413 文档过大' }; },
+        deleteAppFile: async (/** @type {any} */ o) => { deletes.push(o); return { ok: true }; },
+      });
+    } finally {
+      restore();
+    }
+    assert.equal(captured.length, 0, '文档上传失败：不得发出应用接口请求');
+    const err = round.sent.find((/** @type {any} */ f) => f.type === 'error');
+    assert.ok(err && String(err.message).includes('文档上传失败（big.pdf）'), 'error 点名失败的文档');
+    assert.ok(String(err.message).includes('HTTP 413 文档过大'), 'error 带上传失败原因');
+    assert.deepEqual(deletes.map((d) => d.fileId), ['file_img'], '已上传的图片必须清理');
+    assert.equal(round.entry.status, 'failed', 'entry.status=failed');
+    assert.equal(fs.existsSync(file), false, '上传失败不落盘');
+    ok('② 文档上传失败：error 点名文档、已上传图片清理、不发请求、不落盘');
+  }
+  {
+    // 文档计划被拒绝（直接调用方绕过 buildUserContent）：error 帧、不上传、不发请求
+    /** @type {any[]} */
+    const uploads = [];
+    const restore = stubFetch(FRAMES);
+    const file = path.join(home, 'sessions', 'files-doc-bad.jsonl');
+    let round;
+    try {
+      round = await runRound({
+        built: { persistText: '读文档 [文档：bad.exe]', documents: [{ type: 'document', name: 'bad.exe', dataUrl: 'data:application/octet-stream;base64,AAAA' }] },
+        userMessage: '读文档', file, taskId: 'doc-bad',
+        uploadAppFile: async (/** @type {any} */ o) => { uploads.push(o); return { ok: true, fileId: 'x' }; },
+      });
+    } finally {
+      restore();
+    }
+    assert.equal(uploads.length, 0, '文档计划拒绝：不上传');
+    assert.equal(captured.length, 0, '文档计划拒绝：不发请求');
+    const err = round.sent.find((/** @type {any} */ f) => f.type === 'error');
+    assert.ok(err && String(err.message).includes('文档格式不支持'), 'error 说明文档格式不支持');
+    assert.equal(fs.existsSync(file), false, '文档计划拒绝：不落盘');
+    ok('② 文档计划拒绝：error 帧、不上传、不发请求、不落盘');
+  }
+
   // =========================================================================
   // ③ 设置补齐：POST /api/config appApi 子字段 + /api/state 暴露
   // =========================================================================
@@ -987,6 +1232,18 @@ try {
     assert.ok(/appModeAttachmentGate\(attachments\)/.test(appSrc), 'send() 仍调用 appModeAttachmentGate（闸门保留但不拦图）');
     ok('④ 附件文案：按钮 title/aria、#appSearchBtn aria、数据去向条 hint 均含 Files 生命周期');
   }
+  {
+    // v0.16.0（U-IMG）：前端文档入口 / 前后端上限同源 / 服务端闸门与 vision 指引接线
+    assert.ok(/id="fileInput"[^>]*accept="[^"]*\.pdf[^"]*\.docx[^"]*\.pptx/.test(html), '#fileInput accept 必须允许 PDF/Word/PPT');
+    assert.ok(appSrc.includes("const MAX_DOC_BYTES=20*1024*1024;") && appSrc.includes("const MAX_ATTACHMENTS_DATAURL=36*1024*1024;"), '前端文档上限与服务端 MAX_WEB_DOCUMENT_BYTES / MAX_WEB_ATTACHMENTS_DATAURL 一致');
+    assert.ok(appSrc.includes("const item={type:'document',name:f.name,dataUrl:'',pending:true};"), '前端文档附件走 dataURL 读取并标记 type=document');
+    assert.ok(appSrc.includes("PDF/Word/PPT 文档仅支持应用模式"), '前端选择文档时未开应用模式要给出提示');
+    assert.ok(appSrc.includes("非图片文档（PDF/Word/PPT）仅支持应用模式"), 'send() 对文档必须保留应用模式闸门（不静默丢）');
+    assert.ok(serverSrc.includes('documentAppModeGate(body.attachments, body.appMode === true)'), 'server.js 必须用文档闸门拒绝普通 Agent 模式的非图片文档');
+    assert.ok(serverSrc.includes('attachmentErrorWithVisionHint(built.error, cfg, modelName)'), 'server.js 必须用真实模型发现给图片拒绝补充 vision 模型指引');
+    assert.ok(serverSrc.includes('async function attachmentErrorWithVisionHint('), 'server.js 必须定义 vision 模型指引辅助（从 availableModels + resolveVisionSupport 取真实模型）');
+    ok('④ v0.16.0 文档入口：accept/前端上限/应用模式提示/服务端文档闸门/vision 模型提示接线');
+  }
 } finally {
   globalThis.fetch = originalFetch;
   if (savedEnv.MINGDAO_HOME === undefined) delete process.env.MINGDAO_HOME; else process.env.MINGDAO_HOME = savedEnv.MINGDAO_HOME;
@@ -995,5 +1252,5 @@ try {
   if (savedEnv.MINGDAO_API_KEY === undefined) delete process.env.MINGDAO_API_KEY; else process.env.MINGDAO_API_KEY = savedEnv.MINGDAO_API_KEY;
 }
 
-console.log(`\n✅ test/web-app-files.js：${passed} 组 / 全部通过（Web Files 图片生命周期 + 应用模式设置补齐）`);
+console.log(`\n✅ test/web-app-files.js：${passed} 组 / 全部通过（Web Files 图片 + 文档生命周期 + hasFiles beta 头 + vision 指引 + 应用模式设置补齐）`);
 process.exit(0);

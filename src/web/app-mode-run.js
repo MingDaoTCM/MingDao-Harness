@@ -20,7 +20,7 @@
 //   · 发送前跑 `cost-guard` 判据；用量落 `cache-stats`（失败只 warn，绝不影响已产出的回答）。
 
 import { appFrameOf, buildAppMessages, appModelInfoOf, appMaxTurnsOf, appTurnCount, APP_NO_KEY_MESSAGE } from './app-mode.js';
-import { appModeImagePlan, appDocumentBlock, appUserContent } from './app-files.js';
+import { appModeImagePlan, appModeDocumentPlan, appDocumentBlock, appUserContent } from './app-files.js';
 import { appFileCleanupWarning } from '../commands/app.js';
 import {
   APP_DEFAULT_MODEL,
@@ -222,6 +222,17 @@ export async function runAppModeChat(deps) {
       finishChat(chatFailure(imagePlan.error, ''));
       return;
     }
+    // v0.16.0（U-IMG）：非图片文档（PDF/Word/PPT）与图片共用同一条 Files 生命周期：
+    //   built.documents（dataURL）→ uploadAppFile（purpose=rich_layout_recognition）→ document(file) 块。
+    const docPlan = appModeDocumentPlan(built, body?.attachments);
+    if (!docPlan.ok) {
+      entry.status = 'failed';
+      entry.durationMs = Date.now() - entry.startedAt;
+      srvlog(`chat 应用模式文档附件被拒绝 ${taskId} ${docPlan.error}`);
+      send({ type: 'error', message: docPlan.error });
+      finishChat(chatFailure(docPlan.error, ''));
+      return;
+    }
     /** @type {any[]} */
     const documentBlocks = [];
     for (const img of imagePlan.images) {
@@ -265,6 +276,49 @@ export async function runAppModeChat(deps) {
       uploadedFileIds.push(String(uploaded.fileId));
       documentBlocks.push(appDocumentBlock(String(uploaded.fileId)));
       srvlog(`chat 应用模式已上传图片 ${taskId} ${img.filename} file_id=${uploaded.fileId} purpose=${img.purpose}`);
+    }
+    // v0.16.0（U-IMG）：非图片文档上传（与图片同一清理/引用/记账生命周期；失败文案区分图片/文档）。
+    for (const doc of docPlan.documents) {
+      const docExpires = appCfg.fileExpiresSeconds ?? APP_FILE_DEFAULT_EXPIRES_SECONDS;
+      /** @type {any} */
+      let uploadedDoc;
+      try {
+        uploadedDoc = await uploadFile({
+          baseUrl: appBaseUrl,
+          apiKey: appApiKey,
+          data: doc.data,
+          filename: doc.filename,
+          purpose: doc.purpose,
+          mime: doc.mime,
+          expiresAfterSeconds: docExpires,
+          signal: appAbort.signal,
+        });
+      } catch (err) {
+        uploadedDoc = { ok: false, error: String(/** @type {any} */ (err)?.message || err) };
+      }
+      if (!uploadedDoc?.ok || !uploadedDoc?.fileId) {
+        // 用户点「停止」/断连导致的上传中止：按 aborted 终态收尾（不误报上传失败）。
+        if (appAbort.signal.aborted) {
+          await cleanupUploads();
+          entry.status = 'aborted';
+          entry.durationMs = Date.now() - entry.startedAt;
+          srvlog(`chat 应用模式文档上传阶段已停止 ${taskId} ${entry.durationMs}ms`);
+          send({ type: 'done', ok: false, aborted: true, session: path.basename(session.file), status: 'aborted', note: '已停止本轮生成。', model: appModel, durationMs: entry.durationMs });
+          finishChat();
+          return;
+        }
+        const message = `文档上传失败（${doc.name}）：${uploadedDoc?.error || '未返回 file_id'}`;
+        await cleanupUploads();
+        entry.status = 'failed';
+        entry.durationMs = Date.now() - entry.startedAt;
+        srvlog(`chat 应用模式文档上传失败 ${taskId} ${message}`);
+        send({ type: 'error', message });
+        finishChat(chatFailure(message, ''));
+        return;
+      }
+      uploadedFileIds.push(String(uploadedDoc.fileId));
+      documentBlocks.push(appDocumentBlock(String(uploadedDoc.fileId)));
+      srvlog(`chat 应用模式已上传文档 ${taskId} ${doc.filename} file_id=${uploadedDoc.fileId} purpose=${doc.purpose}`);
     }
     // 历史裁剪：服务端工具路径只发文本消息（tool/system 不进 Messages 请求；文本附件已拼进
     // 首轮正文；v0.14.0 起图片已上传 Files 并以 document 块进本轮 user content）。
@@ -346,6 +400,10 @@ export async function runAppModeChat(deps) {
       title: appCfg.title !== false,
       // v0.14.0（M-01）：默认下发 max_tokens（8192），CLI/Web 同一配置源 appApi.maxTokens。
       maxTokens: Number.isFinite(Number(appCfg.maxTokens)) && Number(appCfg.maxTokens) > 0 ? Number(appCfg.maxTokens) : APP_DEFAULT_MAX_TOKENS,
+      // v0.16.0（U-IMG）：只有本轮确实上传/引用了 Files（图片或 PDF/Word/PPT 文档）才带
+      // `anthropic-beta: files-api-2025-04-14`（streamAppChat 的 hasFiles 开关；CLI 同口径）。
+      // 无附件时请求头与旧版逐字节一致（不凭空多出 beta 头）。
+      hasFiles: uploadedFileIds.length > 0 || documentBlocks.length > 0,
       // v0.14.0（M-02）：总超时与流空闲超时（appApi 可配；空闲时先发 banner 再中止）。
       timeoutMs: Number.isFinite(Number(appCfg.timeoutMs)) && Number(appCfg.timeoutMs) > 0 ? Number(appCfg.timeoutMs) : APP_DEFAULT_TIMEOUT_MS,
       idleTimeoutMs: Number.isFinite(Number(appCfg.idleTimeoutMs)) && Number(appCfg.idleTimeoutMs) > 0 ? Number(appCfg.idleTimeoutMs) : APP_DEFAULT_IDLE_TIMEOUT_MS,

@@ -1158,8 +1158,16 @@ async function handleEvents(stream, onEvent){
   }
 }
 
-// —— 附件（图片 / 文本文件） ——
+// —— 附件（图片 / 文本文件 / 应用模式文档） ——
 let attachments=[];
+// v0.16.0（U-IMG）：Web 应用模式非图片文档（PDF/Word/PPT）传输上限——与 web/attachments.js 的
+// MAX_WEB_DOCUMENT_BYTES / MAX_WEB_ATTACHMENTS_DATAURL 保持一致（浏览器不能 import 服务端校验模块）。
+// Web 附件经 JSON base64 随 /api/chat 发送（请求体上限 40MB），故单文档 ≤20MB、全部附件 dataURL ≤36MB；
+// 更大的文件请用 CLI `mingdao app --file`（富解析单文件上限 100 MiB）。
+const MAX_DOC_BYTES=20*1024*1024;
+const MAX_ATTACHMENTS_DATAURL=36*1024*1024;
+const attachmentDocuments=()=>attachments.filter((a)=>a&&a.type==='document');
+const attachmentDataUrlTotal=()=>{ let n=0; for(const a of attachments){ if(a&&typeof a.dataUrl==='string') n+=a.dataUrl.length; } return n; };
 $('#attachBtn').onclick=()=>{ $('#fileInput').click(); };
 // v0.8.1｜应用模式开关（联网搜索 / 深度思考 / 阅读链接）：默认关闭，开启态加 .on；
 // 点击只改本地状态，send() 时按需往请求体加字段（关闭时请求体与改动前逐字节一致）。
@@ -1172,6 +1180,7 @@ $('#fileInput').addEventListener('change', async e=>{
     if(attachments.length>=MAX_ATTACHMENTS){ uiAlert('最多 '+MAX_ATTACHMENTS+' 个附件'); break; }
     if(f.type.startsWith('image/')){
       if(f.size>MAX_IMAGE_BYTES){ uiAlert(f.name+' 超过 5MB'); continue; }
+      if(attachmentDataUrlTotal()+Math.ceil(f.size*4/3)>MAX_ATTACHMENTS_DATAURL){ uiAlert('附件总大小过大（Web 上传上限约 36MB base64）：请减少/缩小附件，或改用 CLI --file'); continue; }
       // v0.15.0（I-03）：选中即插「处理中」占位，大图 base64 转换期间有可见反馈；转换完成替换为正式 chip。
       const item={type:'image',name:f.name,dataUrl:'',pending:true};
       attachments.push(item); renderAttachments();
@@ -1183,8 +1192,18 @@ $('#fileInput').addEventListener('change', async e=>{
       attachments.push(item); renderAttachments();
       const content=await new Promise(r=>{ const fr=new FileReader(); fr.onload=()=>r(fr.result); fr.readAsText(f); });
       item.content=content; item.pending=false; renderAttachments();
+    }else if(/\.(pdf|docx?|pptx?)$/i.test(f.name)){
+      // v0.16.0（U-IMG）：应用模式非图片文档（PDF/Word/PPT）→ base64 dataURL，由服务端上传 Files API
+      // 后以 document(file) 块随本轮发送（与图片同一上传/引用/清理生命周期）。
+      if(!$('#appSearchBtn')?.classList.contains('on')){ uiAlert(f.name+'：PDF/Word/PPT 文档仅支持应用模式，请先开启 🔍 应用模式'); continue; }
+      if(f.size>MAX_DOC_BYTES){ uiAlert(f.name+' 超过 20MB（Web 附件上限；更大的文件请用 CLI --file，单文件上限 100 MiB）'); continue; }
+      if(attachmentDataUrlTotal()+Math.ceil(f.size*4/3)>MAX_ATTACHMENTS_DATAURL){ uiAlert('附件总大小过大（Web 上传上限约 36MB base64）：请减少/缩小附件，或改用 CLI --file'); continue; }
+      const item={type:'document',name:f.name,dataUrl:'',pending:true};
+      attachments.push(item); renderAttachments();
+      const dataUrl=await new Promise(r=>{ const fr=new FileReader(); fr.onload=()=>r(fr.result); fr.readAsDataURL(f); });
+      item.dataUrl=dataUrl; item.pending=false; renderAttachments();
     }else{
-      uiAlert(f.name+'：暂只支持图片与文本文件');
+      uiAlert(f.name+'：暂只支持图片、文本文件，或应用模式的 PDF/Word/PPT 文档');
     }
   }
   e.target.value='';
@@ -1197,7 +1216,7 @@ function renderAttachments(){
   for(let i=0;i<attachments.length;i++){
     const a=attachments[i];
     const chip=document.createElement('span'); chip.className='atchip';
-    chip.textContent=(a.type==='image'?'🖼 ':'📄 ')+a.name+(a.pending?' · 处理中…':' ✕');
+    chip.textContent=(a.type==='image'?'🖼 ':a.type==='document'?'📎 ':'📄 ')+a.name+(a.pending?' · 处理中…':' ✕');
     chip.title=a.pending?'正在读取文件…':'点击移除';
     if(!a.pending) chip.onclick=()=>{ attachments.splice(i,1); renderAttachments(); };
     list.appendChild(chip);
@@ -1436,10 +1455,11 @@ async function send(){
     const attachGate=appModeAttachmentGate(attachments);
     if(!attachGate.ok){ renderBanner({text:'⚠ '+attachGate.error, warn:true}); return; }
   }
+  if(!appModeOn&&attachmentDocuments().length){ renderBanner({text:'⚠ 非图片文档（PDF/Word/PPT）仅支持应用模式：请先开启 🔍 应用模式后重试。', warn:true}); return; }
   input.value=''; input.style.height='44px';
   const sentAttachments=attachments;
   attachments=[]; renderAttachments();
-  const userDisplay = text||(sentAttachments.map(a=>(a.type==='image'?'🖼 ':'📄 ')+a.name).join(' '));
+  const userDisplay = text||(sentAttachments.map(a=>(a.type==='image'?'🖼 ':a.type==='document'?'📎 ':'📄 ')+a.name).join(' '));
   addUser(userDisplay, new Date().toISOString(), text||userDisplay);
   const msg=newAiMsg(new Date().toISOString()); let content=aiContent(msg); let raw='';
   // v0.13.2 H-07：不可变 turnContext = {session, msg, abortController} + 视图代次。
@@ -3710,6 +3730,8 @@ function applyAppModeUI(enabled, gate){
 function applyAttachModeHint(on){
   const at=$('#attachBtn'); if(!at) return;
   at.title='上传图片或文本文件（普通模式图片需支持视觉的模型）'+(on?' · 应用模式：文本附件随消息发送；应用模式：图片经 Files API 上传，默认 1 小时过期，对话结束后自动删除':'');
+  // v0.16.0（U-IMG）：应用模式下补充非图片文档提示（不改动上面的既有 title/aria 断言锚点）。
+  if(on) at.title+='；非图片文档（PDF/Word/PPT，Web 单文档 ≤20MB）同样经 Files API 上传（默认 1 小时过期，对话结束后自动删除）';
   at.setAttribute('aria-label',on?'添加附件（应用模式：文本随消息发送；图片经 Files API 上传，默认 1 小时过期，对话结束后自动删除）':'添加附件');
 }
 // v0.14.0（审计 M-11）：/api/state.appApi 的最近一次快照（设置面板回显 + 保存失败回退用）。
@@ -6100,9 +6122,12 @@ $('#fileInput').addEventListener('change',()=>{
   if(!attachments.length) return;
   const gate=appModeAttachmentGate(attachments);
   if(!gate.ok){ renderBanner({text:'⚠ '+gate.error, warn:true}); return; }
-  renderBanner({text:gate.images>0
-    ? 'ℹ 应用模式：图片经 Files API 上传（默认保留 1 小时，对话结束后自动删除）；文本附件随本轮消息发送。'
-    : 'ℹ 应用模式下文本附件会随本轮消息发送（与落盘一致）。', warn:false});
+  const hasDocs=attachmentDocuments().length>0;
+  renderBanner({text:hasDocs
+    ? 'ℹ 应用模式：文档经 Files API 上传（rich_layout_recognition，默认保留 1 小时，对话结束后自动删除）；图片同样经 Files 上传；文本附件随本轮消息发送。'
+    : (gate.images>0
+      ? 'ℹ 应用模式：图片经 Files API 上传（默认保留 1 小时，对话结束后自动删除）；文本附件随本轮消息发送。'
+      : 'ℹ 应用模式下文本附件会随本轮消息发送（与落盘一致）。'), warn:false});
 });
 
 // v0.13.0 U3-1：历史协议块的「引用 ↔ 来源」定位——点编号/定位：展开所在 details、滚到目标、短暂高亮。

@@ -327,3 +327,76 @@ webFetchPer1k, filePagePer1k, asrPerSecond, ttsPer1kBilledChar }`。
   `out.blocks/searches/fetches` 仍是 UI 口径（`tool_use`/`fetch_result`），**不要**拿它们回传。
 - 历史会话展示（v0.12.6 起）：应用模式落盘的是协议块数组，WebUI 重新打开历史会话时由
   `src/web/app-projection.js` 投影为展示/索引文本，**原始块仍原样保留在磁盘**（多轮回传真源）。
+
+## 9. v0.16.0（U-IMG）：图片识别修复 / Web 文档输入 / vision 指引 / 能力矩阵同步
+
+### 9.1 Web/桌面应用模式图片：补传 `hasFiles`（v0.15.0 实测无法识别图片的根因）
+
+- **根因**：`src/web/app-mode-run.js` 调 `streamAppChat` 时未传 `hasFiles`；`src/deepseek-app.js`
+  只有 `hasFiles === true` 才在 `/anthropic/v1/messages` 请求头加
+  `anthropic-beta: files-api-2025-04-14`。CLI（`src/commands/app.js`）早已传
+  `hasFiles: attachments.length > 0`，Web/桌面漏了 → 即使图片已经上传为 Files 并拼进
+  `document(file)` 块，消息请求仍缺 beta 头（服务端不按 Files/富解析处理）。
+- **修复**：`runAppModeChat` 现在传 `hasFiles: uploadedFileIds.length > 0 || documentBlocks.length > 0`
+  （本轮确实上传/引用了文件才带；无附件时请求头与旧版逐字节一致，不凭空多出 beta 头）。
+  图片与文档共用同一开关，文档稍后上传但 `documentBlocks` 非空时也带。
+- **回归断言**：`test/web-app-files.js` 捕获 `/anthropic/v1/messages` 请求头——
+  带图片/文档/混合附件时必须为 `files-api-2025-04-14`；无附件（含纯文本附件、第二轮无图）必须
+  不带 `anthropic-beta`。`test/mutate/batch146-app-suite.mjs` ①②③ 反证（去掉/常开/只看图片）。
+- **未线上验证边界**：本仓库环境无真实 DeepSeek 账号调用；以上只用假 fetch 断言「我们发出了
+  该请求头与 document 块」，**未**实跑官方端点确认 Files 上传 → 识别 → 删除全链路。
+
+### 9.2 普通 Agent 模式图片：可操作的 vision 指引
+
+- `src/web/attachments.js#visionUnsupportedError(visionModels)` 重写拒绝文案：保留
+  「当前模型不支持图片输入」与 `customModels` / `supportsVision` 关键词；给出四条路径——
+  ① 切换到 vision 模型（官方 `/v1/models` 里名字带 vision 的模型，以账号实际返回为准）；
+  ② `config.customModels.<模型名>.vision = true`；③ 自定义 Provider 导出的 `supportsVision = true`；
+  ④ 开启应用模式（🔍）——应用模式图片走 Files API，不依赖 Agent 模型是否支持视觉。
+- `src/web/server.js#attachmentErrorWithVisionHint` 在图片被拒时用
+  `availableModels(cfg, modelName)` + `resolveVisionSupport` 从当前账号模型列表里挑出**真实**
+  可用的 vision 模型名拼进错误（列表为空/模型发现失败时退回通用指引，不硬编码「当前可用」）。
+- `src/models.js` vision 家族正则放宽为 flash/pro 前缀可选（覆盖 `deepseek-v4-flash-vision-exp`、
+  `DeepSeek-V4.1-Flash-Vision 1017`，以及可能的 `DeepSeek-V4.1-Vision 1017` /
+  `deepseek-v4-vision` / `DeepSeek-V4.1-Pro-Vision 1017`）；普通 flash/pro 不会被误判。
+- 回归：`test/web-app-files.js` ①b；变异 batch146 ㉒㉓㉔；既有 smoke §29/§111/§146 仍绿。
+
+### 9.3 Web 应用模式非图片文档（PDF/Word/PPT → `rich_layout_recognition`）
+
+- **入口**：`#fileInput accept` 增加 `.pdf,.doc,.docx,.ppt,.pptx`；前端读取为 base64 dataURL
+  （`type:'document'`）。未开启应用模式时选择文档、或带着文档发送时给出明确提示并保留输入
+  （不静默丢、不发请求）。
+- **链路**：`buildUserContent` 校验扩展名/大小并生成 `[文档：name]` 落盘占位与 `built.documents` →
+  `app-mode-run` 用 `appModeDocumentPlan` 逐份 `uploadAppFile`（purpose 与 CLI 同一张
+  `purposeForFile` 表 → `rich_layout_recognition`；MIME 取 `MIME_BY_EXT`）→ 本轮 user content 为
+  `[{type:'text',text:persistText}, ...document(file_id)]`（图片在前、文档在后，按上传顺序）→
+  成功/失败/拒答/中止统一 `cleanupUploads` DELETE；`filePages` 仍为 `null`（未知页数 → 未完整计价）。
+  落盘 user 始终是 `persistText` 字符串（含 `[文档：name]`），历史回放不灌临时 file_id。
+- **普通 Agent 模式**：`documentAppModeGate` 明确拒绝非图片文档（提示开启应用模式或改用
+  `mingdao app --file`）；**文本附件行为不变**。
+- **Web 传输上限（如实边界）**：`/api/chat` 请求体上限 40MB（JSON，附件以 base64 随消息发送），
+  因此 Web 入口限制**单文档 ≤20MB、全部附件 dataURL 合计 ≤36MB**；超出时错误文案指路 CLI
+  `--file`（富解析单文件协议上限仍为 100 MiB）。这是 Web 传输口径，不是官方协议上限。
+- **失败/边界**：文档上传失败 → `error` 帧点名「文档上传失败（name）：原因」+ failed 收尾、不发
+  请求、已上传的（含同轮图片）清理；文档计划被拒绝（格式/大小/预算）→ 不上传、不发请求；
+  `checkDocumentsBudget` 仍为同一兜底（20 个/100 MiB 上限，与 CLI 同源）。
+- 回归：`test/web-app-files.js` ①b/②（文档、混合、失败、计划拒绝）；变异 batch146 ④–⑲㉑。
+
+### 9.4 能力矩阵最终口径（`src/web/capability-matrix.js`）
+
+- 「文件输入（Files）」：`cli:true, webui:true`。note 写明 CLI `--file` 富解析单文件 ≤100 MiB、
+  Web 应用模式图片 + PDF/Word/PPT 经 Files API 自动清理、Web 输入单文档 ≤20MB/总 base64 ≤36MB；
+  `webuiEvidence` 指向 `src/web/app-mode-run.js` 的 `hasFiles: uploadedFileIds.length > 0 || documentBlocks.length > 0`、
+  `appModeDocumentPlan`、`appDocumentBlock`（走 `test/capability-matrix.js` 的真实 token 复核）。
+- 「语音识别 ASR」「语音合成 TTS」：本轮**仍只 CLI**（`webui:false`，`webuiGap` 保留），note 改为
+  「CLI-only（WebUI 未接，v0.16.0 如实保留）」；四态矩阵 `CAPABILITY_VERIFY_ROWS` 仍沿用 9 行同源。
+- 未做（遗留项）：Web ASR/TTS 入口（审计 C-2，见 §8 与发布说明「未做」清单）；Web 文档未线上实跑。
+
+### 9.5 维护者清单（v0.16.0 新增）
+
+- 新测试断言并入 `test/web-app-files.js`（不新增套件；仍在 `test/run-all.mjs` 既有条目内）。
+- 新变异批 `test/mutate/batch146-app-suite.mjs`（30 条，覆盖 hasFiles/文档生命周期/文档校验/vision
+  指引与家族正则/能力矩阵/前端 accept）。`batch104-uiv2-capability.mjs` ① 的 TTS 行锚点随 note 文案
+  同步；`batch137` ③ 的 MIME 锚点仍唯一（文档计划改为复用 `decoded.mime`，不复制 `MIME_BY_EXT` 查表行）。
+- 改 `web/app-mode-run.js` / `web/app-files.js` / `web/attachments.js` / `web/capability-matrix.js` /
+  `models.js` / `web/index.html` / `web/app.js` 的对应锚点时，同步 batch146（以及 batch137/128/104/119）。

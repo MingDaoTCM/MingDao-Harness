@@ -36,7 +36,7 @@ const CAP_TEST = () => M.suite('test/capability-matrix.js');
 M.mutate({
   name: '① 删掉「语音合成 TTS」行（9 行矩阵只剩 8 行）',
   file: 'src/web/capability-matrix.js',
-  from: "  {\n    name: '语音合成 TTS',\n    cli: true,\n    webui: false,\n    note: 'CLI --tts',\n    evidence: { file: 'src/commands/app.js', tokens: ['--tts'], label: 'src/commands/app.js 的 --tts 参数' },\n    webuiGap: { file: 'src/web/app.js', absent: ['--tts', '/v1/tools/tts'], label: 'WebUI 前端没有 TTS 入口/请求（弱断言）', weak: true },\n  },\n",
+  from: "  {\n    name: '语音合成 TTS',\n    cli: true,\n    webui: false,\n    note: 'CLI-only（WebUI 未接，v0.16.0 如实保留）',\n    evidence: { file: 'src/commands/app.js', tokens: ['--tts'], label: 'src/commands/app.js 的 --tts 参数' },\n    webuiGap: { file: 'src/web/app.js', absent: ['--tts', '/v1/tools/tts'], label: 'WebUI 前端没有 TTS 入口/请求（弱断言）', weak: true },\n  },\n",
   to: '',
   expect: ['矩阵必须恰好 9 行'],
   run: CAP_TEST,

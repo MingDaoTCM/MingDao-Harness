@@ -5,8 +5,10 @@
 // 本套件钉住两件事：
 //   ① 设置 ›「能力与平台」的 9 行矩阵来自 `src/web/capability-matrix.js` 单一真源，
 //      且 **CLI 列的每个 ✓ 都能被源码证实**（`fs.readFileSync` 断言证据里的文件/参数
-//      确实存在）——否则矩阵就只是宣传；WebUI 列的 — 用弱断言钉住"前端没有该入口"
-//      （前端没有静态类型，无法证明否定命题，注释里写明这是弱断言）；
+//      确实存在）——否则矩阵就只是宣传；WebUI ✓ 有对称证据；WebUI 列的 — 用弱断言钉住
+//      "前端没有该入口"（前端没有静态类型，无法证明否定命题，注释里写明这是弱断言）；
+//      v0.16.0（U-IMG）：文件输入（Files）WebUI 已接入（图片 + PDF/Word/PPT 经 Files API，
+//      带 files beta 头）→ webui:true + webuiEvidence；ASR/TTS 仍 CLI-only → webui:false。
 //   ② 平台限制文案由 `platformLimits(platform)` 生成、随平台变化，HTML 里不写死平台；
 //   ③ 空态轻量化的 DOM 结构（一行标题 + 三张示例卡 + 一行小字 + 两个 chip），
 //      以及"示例只填不发送"语义与随机池不抖动逻辑仍在。
@@ -44,7 +46,7 @@ try {
       ['联网搜索', true, true],
       ['深度思考搜索', true, true],
       ['阅读链接', true, true],
-      ['文件输入（Files）', true, false],
+      ['文件输入（Files）', true, true],
       ['安全校验', true, true],
       ['会话标题', false, true],
       ['latest_reminder', true, true],
@@ -58,7 +60,15 @@ try {
     }
     assert.equal(C.cellMark(true), '✓', '可用必须渲染为 ✓');
     assert.equal(C.cellMark(false), '—', '不可用必须渲染为 —（不是空白）');
-    ok('① 矩阵完整性：9 行 / 列序 / 每格 CLI·WebUI / 说明非空 / ✓—符号');
+    // v0.16.0（U-IMG）诚实性文案：文件输入写明 Web 应用模式 + Web 传输上限；ASR/TTS 如实写 CLI-only。
+    const fileRow = C.CAPABILITY_ROWS.find((r) => r.name === '文件输入（Files）');
+    assert.ok(fileRow && /Web/.test(fileRow.note) && /Files API/.test(fileRow.note), '文件输入行必须写明 Web 应用模式已接入 Files API');
+    assert.ok(/20MB/.test(fileRow.note) && /100 MiB/.test(fileRow.note), '文件输入行必须如实写明 Web 与 CLI 的体积口径差异');
+    for (const name of ['语音识别 ASR', '语音合成 TTS']) {
+      const row = C.CAPABILITY_ROWS.find((r) => r.name === name);
+      assert.ok(row && row.webui === false && /CLI-only/.test(row.note) && /v0\.16\.0/.test(row.note), `${name} 必须如实标 CLI-only（WebUI 未接，v0.16.0 保留）`);
+    }
+    ok('① 矩阵完整性：9 行 / 列序 / 每格 CLI·WebUI / 说明非空 / ✓—符号 / 文件输入与 ASR·TTS 诚实文案');
   }
 
   // ---------- ② CLI ✓ 的源码证据（矩阵诚实性的核心） ----------
@@ -92,7 +102,7 @@ try {
   // ---------- ③ WebUI ✓ 证据（对称检查，防止 WebUI ✓ 也是空话） ----------
   {
     const webYes = C.CAPABILITY_ROWS.filter((r) => r.webui);
-    assert.equal(webYes.length, 6, 'WebUI 列应有 6 个 ✓');
+    assert.equal(webYes.length, 7, 'WebUI 列应有 7 个 ✓（v0.16.0 文件输入已接入）');
     for (const r of webYes) {
       const ev = r.webuiEvidence;
       assert.ok(ev && ev.file && Array.isArray(ev.tokens) && ev.tokens.length > 0, `${r.name} 的 WebUI ✓ 必须带 webuiEvidence`);
@@ -101,7 +111,13 @@ try {
         assert.ok(src.includes(token), `${r.name} 的 WebUI 证据「${token}」必须在 ${ev.file} 里真实存在`);
       }
     }
-    ok('③ WebUI ✓ 证据：6 条对称断言（标题/应用模式/安全校验/latest_reminder 都有接线）');
+    // 文件输入（v0.16.0 U-IMG）：WebUI ✓ 的源码证据必须钉住「真的有 Files 上传 + document 块 + hasFiles」。
+    const fileWebEv = C.CAPABILITY_ROWS.find((r) => r.name === '文件输入（Files）').webuiEvidence;
+    assert.ok(fileWebEv && fileWebEv.file === 'src/web/app-mode-run.js', '文件输入的 WebUI 证据必须指向 app-mode-run.js');
+    for (const token of ['hasFiles: uploadedFileIds.length > 0 || documentBlocks.length > 0', 'appModeDocumentPlan', 'appDocumentBlock']) {
+      assert.ok(readSrc('src/web/app-mode-run.js').includes(token), `文件输入 WebUI 证据「${token}」必须真实存在`);
+    }
+    ok('③ WebUI ✓ 证据：7 条对称断言（标题/应用模式/安全校验/latest_reminder/文件输入 Files 都有接线）');
   }
 
   // ---------- ④ WebUI — 的弱断言 ----------
@@ -110,7 +126,7 @@ try {
   //   动态拼 URL 理论上可绕过 —— 所以标注 weak，并且不把它当成强安全证据。
   {
     const webNo = C.CAPABILITY_ROWS.filter((r) => r.webui === false);
-    assert.deepEqual(webNo.map((r) => r.name), ['文件输入（Files）', '语音识别 ASR', '语音合成 TTS'], 'WebUI 未接的必须是这 3 项');
+    assert.deepEqual(webNo.map((r) => r.name), ['语音识别 ASR', '语音合成 TTS'], 'v0.16.0 起 WebUI 未接的只剩 ASR/TTS 这 2 项（文件输入已接入）');
     for (const r of webNo) {
       const gap = r.webuiGap;
       assert.ok(gap && gap.weak === true, `${r.name} 的 WebUI — 必须带 webuiGap 并标注 weak:true（弱断言）`);
@@ -120,7 +136,7 @@ try {
         assert.ok(!src.includes(token), `${r.name}：WebUI 前端不得引用「${token}」（弱断言：只保证没有入口/请求字面量）`);
       }
     }
-    ok('④ WebUI — 弱断言：3 项前端无 --file/--asr/--tts 入口（注释写明弱断言边界）');
+    ok('④ WebUI — 弱断言：ASR/TTS 2 项前端无 --asr/--tts 入口（注释写明弱断言边界）');
   }
 
   // ---------- ⑤ 平台限制：由平台名生成、随平台变化、HTML 不写死 ----------

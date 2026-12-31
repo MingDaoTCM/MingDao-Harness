@@ -29,8 +29,10 @@
 export const MODEL_FAMILIES = [
   {
     id: 'vision',
-    // `deepseek-v4-flash-vision-exp` / `DeepSeek-V4.1-Flash-Vision 1017` / 未来的 V5 视觉版
-    match: /^deepseek(?:[\s_-]*v?\d+(?:[.\s_-]*\d+)?)?[\s_-]*flash[\s_-]*vision/i,
+    // `deepseek-v4-flash-vision-exp` / `DeepSeek-V4.1-Flash-Vision 1017` / 未来的 V5 视觉版；
+    // v0.16.0（U-IMG）：官方也可能不发 flash 前缀（`deepseek-v4-vision` / `DeepSeek-V4.1-Vision 1017`）
+    // 或给 pro 加视觉变体——因此 flash/pro 前缀整体可选；vision 仍排在 flash/pro 之前匹配。
+    match: /^deepseek(?:[\s_-]*v?\d+(?:[.\s_-]*\d+)?)?(?:[\s_-]*(?:flash|pro))?[\s_-]*vision/i,
     representative: 'deepseek-v4-flash-vision-exp',
     label: '多模态视觉 · 图片描述/截图识别/图表分析',
     // 已核对过规格的版本上限；更新的版本仍可选用，但会标「能力未知（新版本）」

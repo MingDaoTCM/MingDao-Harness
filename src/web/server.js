@@ -33,7 +33,7 @@ import { isLoopbackHost, resolveWebToken, extractRequestToken, resolveAuthDecisi
 import { createProviderCache } from './provider-cache.js';
 import { MODELS, modelPreset, PROVIDERS } from '../models.js';
 import { routeTask, routingConfig } from '../routing.js';
-import { buildUserContent } from './attachments.js';
+import { buildUserContent, documentAppModeGate, visionUnsupportedError } from './attachments.js';
 // v0.8.1：应用模式（联网搜索 / 深度思考 / 阅读链接）——纯映射/裁剪 + 服务端编排各一模块。
 // v0.12.6（MDH-M-001）：状态接口与 chat 入口共用 resolveAppGate 单一闸门（硬总开关语义）。
 import { resolveAppGate, appApiSettingsOf } from './app-mode.js';
@@ -359,6 +359,35 @@ function readBody(req, limit = 40 * 1024 * 1024) {
     });
     req.on('error', (/** @type {any} */ e) => settle(reject, e));
   });
+}
+
+/**
+ * v0.16.0（U-IMG）：普通 Agent 模式图片被拒时，把模型发现里**真实可用**的视觉模型名拼进错误文案。
+ *
+ * `attachments.js#visionUnsupportedError` 只给规则性指引（不硬编码不存在的模型名）；这里有
+ * cfg / 模型发现，可以列出当前账号模型列表里检测到的 vision 模型（官方 /v1/models 或内置家族）。
+ * 只对「当前模型不支持图片输入」生效；模型发现失败时回退通用指引，绝不因为提示失败改变拒绝语义。
+ * @param {string} message
+ * @param {any} cfg
+ * @param {string} modelName
+ * @returns {Promise<string>}
+ */
+async function attachmentErrorWithVisionHint(message, cfg, modelName) {
+  const err = String(message || '');
+  if (!/不支持图片输入/.test(err)) return err;
+  /** @type {string[]} */
+  const names = [];
+  try {
+    const models = await availableModels(cfg, modelName);
+    for (const m of Array.isArray(models) ? models : []) {
+      const n = String(/** @type {any} */ (m)?.name || /** @type {any} */ (m)?.id || '').trim();
+      if (!n || names.includes(n)) continue;
+      if (await resolveVisionSupport(cfg, n)) names.push(n);
+    }
+  } catch {
+    // 模型发现失败（离线/探测超时）：保留通用指引，不阻断拒绝路径
+  }
+  return visionUnsupportedError(names);
 }
 
 // ---------------------------------------------------------------------------
@@ -998,13 +1027,10 @@ export async function runWebServer({ host = '127.0.0.1', port = 3820, authToken,
     // （见 providers/index.js 的 isEndpointDeclaration 注释）。现在统一走 resolveVisionSupport。
     const visionSupported = await resolveVisionSupport(cfg, modelName);
     if (!ensureLive()) return;
-    // v0.14.0（审计 M-11）：应用模式图片走 Files API（不看 Agent 模型是否支持视觉）；body.appMode===true
-    // 时放行 buildUserContent 的图片校验（大小/MIME/张数仍由 attachments.js 把关），后续由应用闸门接管。
+    // v0.14.0（M-11）应用模式图片走 Files API（不看 Agent vision）；v0.16.0（U-IMG）非图片文档仅应用模式。
+    const docGate = documentAppModeGate(body.attachments, body.appMode === true); if (!docGate.ok) { finishChat(chatFailure(docGate.error)); return; }
     const built = buildUserContent(userMessage, body.attachments, visionSupported || body.appMode === true);
-    if (built.error) {
-      finishChat(chatFailure(built.error));
-      return;
-    }
+    if (built.error) { finishChat(chatFailure(await attachmentErrorWithVisionHint(built.error, cfg, modelName))); return; }
 
     /** @type {any} */
     let session = null;
