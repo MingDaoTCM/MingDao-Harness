@@ -70,7 +70,8 @@ M.mutate({
 M.mutate({
   name: '⑥ bwrap 遮蔽 cwd∈$MINGDAO_HOME 时退回整目录 tmpfs（RR-2 清空 cwd 回归）',
   file: 'src/tools/bash.js',
-  from: '  const cwdInsideMdh = mdh ? (cwdAbs === mdh || cwdAbs.startsWith(mdh + path.sep)) : false;',
+  // v0.16.0（S-7）：cwdInsideMdh 改为 realpath 后比较（字符串前缀不再是唯一判定）；锚点同步新实现。
+  from: '  const cwdInsideMdh = mdh\n    ? cwdReal && mdhReal\n      ? insideOrSame(cwdReal, mdhReal)\n      : insideOrSame(cwdAbs, mdh)\n    : false;',
   to: '  const cwdInsideMdh = false;',
   expect: ['cwd 落在 MINGDAO_HOME 内时不得对整目录 --tmpfs'],
   run: SANDBOX,
