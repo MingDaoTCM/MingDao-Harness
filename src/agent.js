@@ -54,7 +54,7 @@ import { shouldContinueAfterModel } from './agent-policy.js';
 // v0.15.0 M-08（结构拆分）：子任务派发 / 域内模型出口 / 无进展看门狗 / 工具管线 / 发送前预告
 // 已抽到模块级工厂（注入依赖、不 import electron/网络），行为与拆分前逐字一致。
 import { makeSpawnTask, makePackLlm, makeSubUsage, snapshotSubUsage, subUsageDelta } from './agent-tasks.js';
-import { createWatchdog, makeToolPipeline, emitPrefillForecast, resolveRunBudget, makeKernelCtx, makeRunTurn, createEventDualWrite, makeToolVisibility } from './agent-loop.js';
+import { createWatchdog, makeToolPipeline, emitPrefillForecast, resolveRunBudget, createKernelCtxFactory, makeRunTurn, createEventDualWrite, makeToolVisibility, makeTurnPerf } from './agent-loop.js';
 
 const MAX_STEPS = 24;
 // 子代理步数上限：审计/精读类只读子任务需要读多个文件 + 交叉引用，12 步易在「读不全」时被截断
@@ -622,21 +622,8 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
   const agentReadCache = new Map();
 
   // v0.15.0 M-08（结构拆分）：内核 ctx 工厂已抽到 ./agent-loop.js 的 makeKernelCtx（行为逐字不变）。
-  const makeCtx = () =>
-    makeKernelCtx({
-      workingDir,
-      io,
-      agentReadCache,
-      modelName,
-      provider,
-      permission,
-      cfg,
-      budget,
-      todos,
-      undo,
-      spawnTask,
-      packLlm,
-    });
+  // v0.16.0：依赖组装也移入 agent-loop.js（createKernelCtxFactory）——createAgent 只留一行接线。
+  const makeCtx = createKernelCtxFactory({ workingDir, io, agentReadCache, modelName, provider, permission, cfg, budget, todos, undo, spawnTask, packLlm });
 
   async function runTurnInner(/** @type {any} */ messages, /** @type {number} */ startBudget = budget) {
     // v0.16.0 U-CACHE：捕获主代理 system prompt 原文（messages[0]），子代理复用同一前缀；缺失/非字符串→空串（回退旧行为）。
@@ -726,34 +713,13 @@ export function createAgent({ provider, permission, io, modelName, workingDir, c
     let reasoningTokens = 0;
     const toolStats = /** @type {Map<string, {calls: number, ms: number}>} */ (new Map());
     const deliverables = /** @type {string[]} */ ([]); // 本回合 write/edit 成功落盘的文件路径（去重）
-    const perf = () => ({
-      llmMs: llmMsTotal,
-      toolMs: toolMsTotal,
-      firstTokenMs: firstTokenAt == null ? null : firstTokenAt - startedAt,
-      steps,
-      reasoningTokens,
-      toolStats: [...toolStats.entries()].map(([tool, s]) => ({ tool, calls: s.calls, ms: s.ms })),
-      usedModel: activeModel, // 省钱 B4：本回合实际使用模型（降级后归属它）
-      requestStartAt: lastRequestStartAt, // v0.4.6：峰谷计价锚点（请求发起时刻，非落账时刻）
-      deliverables: [...deliverables], // v0.3.1：CLI/REPL 续跑检查点复用（此前 artifacts 恒空）
-      subagentUsage: snapshotSubUsage(subUsage), // v0.16.0 U-CACHE：子代理分量快照（总 usage 仍含子代理）
-      // v0.6.7（报告一 H-4）：本回合是否出现过"模型有响应但服务端没回 usage"
-      usageUnknown: outcome.usageUnknown,
-      // v0.6.13（A/可观测性）：工具调用与首帧时延随 perf 一起回给调用方（WebUI 的 done 事件
-      // 用它写"本回合 0 次工具调用"，状态栏/账本也能读到 TTFT）。
-      toolCalls: turnProgress.toolCalls,
-      noToolCalls: turnProgress.toolCalls === 0,
-      llmCalls: turnProgress.llmCalls,
-      ttftMs: turnProgress.ttftMs,
-      stalled: turnProgress.stalled,
-      // v0.6.13（问题 3/4）：stalled 的**原因**（'own' 自己零进展 / 'inherited' 父回合整轮零进展）——
-      // 前端与日志据此区分"子代理卡住"和"父回合没算子代理的进展"（真机上这两者被混成一句）。
-      stallCause: turnProgress.stallCause,
-      subagent: turnProgress.subagent,
-      // v0.6.13（A）：收尾提示的**单一来源**（服务端直接取这条字符串，不再自己拼一遍文案）。
-      // 注意：return 里的 perf() 先于 finally 求值，所以这里必须**惰性计算**（否则返回值里恒为 null，
-      // 而日志/界面那边却已经打印过——同一事实两个说法，正是本项目反复栽过的那类不一致）。
-      zeroToolCalls: ensureZeroToolCallNotice(),
+    // v0.16.0（结构收口）：回合 perf 快照整块迁到 agent-loop.js 的 makeTurnPerf；标量传 getter（活读），
+    // 对象/容器按引用传。perf() 仍每次返回新对象（zeroToolCalls 提示保持惰性求值）。
+    const perf = makeTurnPerf({
+      getLlmMsTotal: () => llmMsTotal, getToolMsTotal: () => toolMsTotal, getFirstTokenAt: () => firstTokenAt, startedAt,
+      getSteps: () => steps, getReasoningTokens: () => reasoningTokens, toolStats, getActiveModel: () => activeModel,
+      getLastRequestStartAt: () => lastRequestStartAt, deliverables, getSubUsage: () => snapshotSubUsage(subUsage),
+      outcome, getTurnProgress: () => turnProgress, getEnsureZeroToolCallNotice: () => ensureZeroToolCallNotice,
     });
     let aborted = false;
     // v0.7.0 §1.1：中断事件只写一次（SIGINT 可能在思考/工具/权限询问期间到达）。

@@ -662,6 +662,78 @@ export function makeKernelCtx(deps) {
 }
 
 /**
+ * 内核 ctx 工厂的依赖组装器（v0.16.0 结构收口）：原样调用 `makeKernelCtx`，只是把
+ * 依赖对象留在 `agent-loop.js` 这一侧，避免 `createAgent` 里十几行的对象字面量随每轮
+ * 新状态继续膨胀（结构基线只许降不许升）。行为与直接调用完全一致。
+ * @param {any} deps
+ * @returns {() => any}
+ */
+export function createKernelCtxFactory(deps) {
+  return () => makeKernelCtx(deps);
+}
+
+/**
+ * 回合性能快照（v0.16.0 结构收口：从 `runTurnInner` 的 `perf()` 闭包整块搬出，行为逐字不变）。
+ * 输入是创建 `runTurnInner` 局部状态时捕获的字段；返回一个**惰性**构造新对象的工厂——
+ * 调用方仍以 `perf()` 每次现算（`zeroToolCalls` 提示是惰性的，返回值不能提前冻结）。
+ * @param {any} deps
+ */
+export function makeTurnPerf(deps) {
+  const {
+    getLlmMsTotal,
+    getToolMsTotal,
+    getFirstTokenAt,
+    startedAt,
+    getSteps,
+    getReasoningTokens,
+    toolStats,
+    getActiveModel,
+    getLastRequestStartAt,
+    deliverables,
+    getSubUsage,
+    outcome,
+    getTurnProgress,
+    getEnsureZeroToolCallNotice,
+  } = deps;
+  // 标量状态必须**每轮读取时**现取（getter）——它们在循环里持续更新（steps/activeModel/subUsage…），
+  // 若在创建时按值解构，perf() 会永久停在初始值（activeModel 初始化前还会踩 TDZ）。
+  // turnProgress / ensureZeroToolCallNotice 在 runTurnInner 里声明于 perf 之后（函数提升/闭包语义），
+  // 同样必须经 getter 惰性读取。
+  return () => {
+    const tp = getTurnProgress();
+    return {
+    llmMs: getLlmMsTotal(),
+    toolMs: getToolMsTotal(),
+    firstTokenMs: getFirstTokenAt() == null ? null : getFirstTokenAt() - startedAt,
+    steps: getSteps(),
+    reasoningTokens: getReasoningTokens(),
+    toolStats: [...toolStats.entries()].map(([tool, s]) => ({ tool, calls: s.calls, ms: s.ms })),
+    usedModel: getActiveModel(), // 省钱 B4：本回合实际使用模型（降级后归属它）
+    requestStartAt: getLastRequestStartAt(), // v0.4.6：峰谷计价锚点（请求发起时刻，非落账时刻）
+    deliverables: [...deliverables], // v0.3.1：CLI/REPL 续跑检查点复用（此前 artifacts 恒空）
+    subagentUsage: getSubUsage(), // v0.16.0 U-CACHE：子代理分量快照（总 usage 仍含子代理）
+    // v0.6.7（报告一 H-4）：本回合是否出现过"模型有响应但服务端没回 usage"
+    usageUnknown: outcome.usageUnknown,
+    // v0.6.13（A/可观测性）：工具调用与首帧时延随 perf 一起回给调用方（WebUI 的 done 事件
+    // 用它写"本回合 0 次工具调用"，状态栏/账本也能读到 TTFT）。
+    toolCalls: tp.toolCalls,
+    noToolCalls: tp.toolCalls === 0,
+    llmCalls: tp.llmCalls,
+    ttftMs: tp.ttftMs,
+    stalled: tp.stalled,
+    // v0.6.13（问题 3/4）：stalled 的**原因**（'own' 自己零进展 / 'inherited' 父回合整轮零进展）——
+    // 前端与日志据此区分"子代理卡住"和"父回合没算子代理的进展"（真机上这两者被混成一句）。
+    stallCause: tp.stallCause,
+    subagent: tp.subagent,
+    // v0.6.13（A）：收尾提示的**单一来源**（服务端直接取这条字符串，不再自己拼一遍文案）。
+    // 注意：return 里的 perf() 先于 finally 求值，所以这里必须**惰性计算**（否则返回值里恒为 null，
+    // 而日志/界面那边却已经打印过——同一事实两个说法，正是本项目反复栽过的那类不一致）。
+    zeroToolCalls: getEnsureZeroToolCallNotice()(),
+    };
+  };
+}
+
+/**
  * 回合包装层（原 createAgent 内的 runTurn，v0.15.0 M-08 抽出；注入依赖，行为逐字不变）。
  *
  * 为什么需要包装：`runTurnInner` 有十几个 return 路径（工具收尾、cap、stalled、aborted…），

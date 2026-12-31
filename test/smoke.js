@@ -540,7 +540,7 @@ const ctx = { cwd: tmp };
   assert.ok(seen[0].every((n) => tier.has(n)), `纯提问的首轮应只发只读工具，实际 ${seen[0]}`);
   assert.ok(seen[1].some((n) => n === 'write' || n === 'edit' || n === 'bash'), '模型表达写意图后必须注入全量工具（含 write/edit/bash）');
   assert.ok(seen[0].includes('read') && seen[0].includes('grep'), '只读阶段含核心只读工具');
-  assert.equal(seen[1].length, 13, '模型表达写意图后应注入全量 13 个工具');
+  assert.equal(seen[1].length, 14, '模型表达写意图后应注入全量 14 个工具（含 v0.16.0 team）');
   assert.ok(seen[1].includes('write') && seen[1].includes('bash'), '注入后含写类工具');
   ok('省钱 B1：只读阶段工具集收缩 / 写意图后注入全量');
 }
@@ -568,7 +568,7 @@ const ctx = { cwd: tmp };
     return first;
   };
   const full = await runOnce('帮我新建一个配置文件');
-  assert.equal(full.length, 13, '写意图提示首轮即全量工具');
+  assert.equal(full.length, 14, '写意图提示首轮即全量工具（含 v0.16.0 team）');
   const ro = await runOnce('帮我看看这个项目里有哪些文件');
   // v0.4.4：只读档含 task（可派只读子代理）
   assert.ok(ro.length <= 10 && ro.every((n) => ['read', 'ls', 'glob', 'grep', 'skill', 'todo', 'git', 'fetch', 'task'].includes(n)), `纯查询首轮应只读收缩，实际 ${ro}`);
@@ -2951,7 +2951,7 @@ const ctx = { cwd: tmp };
   const { countTokens: countSchemaTok } = await import(pathToFileURL(path.join(srcDir, 'tokenizer.js')).href);
   const schemaTok = (v) => countSchemaTok(JSON.stringify(v), 'deepseek-v4-flash');
   const fullTokens = schemaTok(full);
-  assert.equal(full.length, 13, '内置工具应为 13 个');
+  assert.equal(full.length, 14, '内置工具应为 14 个（v0.16.0 新增 team）');
   assert.ok(full[0].function.description.length > 0, 'toolSchemas() 应保留完整描述');
   const usedAll = new Set(full.map((t) => t.function.name));
   const stripped = buildToolSchemas(usedAll);
@@ -2969,7 +2969,10 @@ const ctx = { cwd: tmp };
   assert.ok(usedHalf[1].function.description.length > 0, 'write 未用 → 保留');
   // 原数组不被修改（缓存安全）
   assert.ok(full[0].function.description.length > 0, '原 TOOLS 不被 buildToolSchemas 修改');
-  const strippedTokens = schemaTok(stripped);
+  // v0.16.0：buildToolSchemas(usedAll) 还含进程内已挂载的 Pack/自定义工具（它们不在 usedAll 里，
+  // 描述不会被剥）——降幅断言必须只比**内置工具**部分（前 full.length 个，与 toolSchemas() 同序），
+  // 否则降幅会随本次进程加载了几个 Pack 漂移（v0.16.0 新增 tcm-intake 后实测被稀释到 12.8%）。
+  const strippedTokens = schemaTok(stripped.slice(0, full.length));
   const saving = 1 - strippedTokens / fullTokens;
   assert.ok(saving >= 0.4, `全用过时 schema 应降 ≥40%，实际 ${(saving * 100).toFixed(1)}%`);
   ok(`省钱 B1：schema 按需瘦身（全用过降 ${(saving * 100).toFixed(0)}%，参数结构保留）`);
@@ -9287,13 +9290,14 @@ process.stdout.write('done');`
       );
 
       const cliSrc = fs.readFileSync(path.join(srcDir, 'cli.js'), 'utf8');
-      // P1-5：宿主即自己 → 不能死等；worker 还活着 → 不能重排（会并发跑第二个）
-      assert.ok(/const runnerIsSelf = Number\(j\.runnerPid\) === process\.pid;/.test(cliSrc), 'P1-5：恢复分支必须识别"宿主就是自己"');
-      assert.ok(/if \(!runnerIsSelf && procAlive\(j\.runnerPid\)\) continue;/.test(cliSrc), 'P1-5：只有"别的宿主还活着"才继续等');
-      // 必须钉**整行**：只匹配 `taskWorkerAlive(t)) continue;` 的话，把条件短接成
-      // `if (false && … && taskWorkerAlive(t)) continue;` 的变异仍然"通过"（变异验证当场发现）
+      // P1-5：宿主即自己 → 不能死等；worker 还活着 → 不能重排（会并发跑第二个）。
+      // v0.16.0（O-4）：崩溃恢复判定从 cli.js 抽到 schedule.js（planScheduleRecovery/applyScheduleRecoveryLocked），
+      // 结构断言改钉新位置；cli.js 只保留协程异常留痕。
+      assert.ok(/const runnerIsSelf = Number\(job\.runnerPid\) === process\.pid;/.test(schedSrc), 'P1-5：恢复分支必须识别"宿主就是自己"');
+      assert.ok(/if \(!runnerIsSelf && procAlive\(job\.runnerPid\)\) return \{ action: 'skip', reason: 'runner-alive', snapshot: job \};/.test(schedSrc), 'P1-5：只有"别的宿主还活着"才继续等');
+      // 必须钉**整行**：把条件短接成 `if (false && … && taskWorkerAlive(t))` 的变异不能"通过"（变异验证当场发现）
       assert.ok(
-        /if \(t && t\.status === 'running' && taskWorkerAlive\(t\)\) continue;/.test(cliSrc),
+        /if \(t && t\.status === 'running' && taskWorkerAlive\(t\)\) return \{ action: 'skip', reason: 'worker-alive', snapshot: job \};/.test(schedSrc),
         'P1-5：worker 仍活着时不得重排（否则同一任务跑两遍）'
       );
       assert.ok(/调度协程异常（任务/.test(cliSrc), 'P1-5：协程异常必须留痕（原来 .catch(() => {}) 静默吞掉 → 任务永久卡 running）');
@@ -11669,7 +11673,9 @@ if (typeof tmp !== 'undefined') safeRmSync(tmp, { recursive: true, force: true }
       const webSrc127 = strip(fs.readFileSync(path.join(srcDir, 'web', 'server.js'), 'utf8'));
       assert.ok(/entry\.status = String\(r\.status \|\| 'done'\)/.test(webSrc127), 'Web 侧任务状态必须直接取 r.status（单一来源；capHit 不得再标成 done）——文本绊线，主判据见 §145');
       const wkSrc = strip(fs.readFileSync(path.join(srcDir, 'tasks', 'worker.js'), 'utf8'));
-      assert.ok(/res\.capHit \? 'failed'/.test(wkSrc), 'worker 侧 capHit 仍按「不算完成」处理');
+      // v0.16.0（O-0）：worker 结局映射抽成纯函数 workerOutcome（capHit/truncated→failed、stalled/blocked→failed、aborted→killed），
+      // 结构断言改钉新位置（行为断言见 test/audit-016-core.js）。
+      assert.ok(/if \(r\.capHit\) return \{ status: 'failed', outcome: 'capped'/.test(wkSrc), 'worker 侧 capHit 仍按「不算完成」处理');
     }
     ok('v0.6.7 批十三 账本与计费诚实性：结局单源（返回值≡账本）+ 读失败返 null + 用量缺失记 null/可见信号 + Batch 失败落账与护栏前置 + 降级看在途 + run.start 真 Pack 名单 + 结构守卫');
   } finally {

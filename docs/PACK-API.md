@@ -504,7 +504,7 @@ mingdao constraint test <name>    # 单独跑约束反例
 | `storage` 加密（医疗/法律 PII） | ❌ 未做 | 明文 JSON，0600 文件权限；加密方案仍待定 |
 | realpath 检查与文件操作之间的 TOCTOU 窗口 | ⚠ 同进程无法根除 | 受控 `readJson` / `writeJsonAtomic` 在检查后执行 fs 操作；同进程恶意代码可并发替换路径，句柄级校验/进程隔离是后续工作 |
 | 装载期 `ctx.llm` 延迟绑定 | ❌ 不做 | 装载期不可用：调用会抛错并指向 `toolCtx.llm` |
-| 真实中医 Pack 临床评测 | ⚠ 参考实现 | `packs/tcm-intake` 是领域参考 Pack（十问完整性 / 跨患者 / 结论性措辞 + 受控 API + `eval/cases.json` 样例），不是临床验证产品 |
+| 真实中医 Pack 临床评测 | ⚠ 参考实现 | `examples/packs/tcm-intake` 是 opt-in 领域参考 Pack（默认不自动挂载，配置 `packs: ["./examples/packs/tcm-intake"]` 启用）（十问完整性 / 跨患者 / 结论性措辞 + 受控 API + `eval/cases.json` 样例），不是临床验证产品 |
 
 **给下游的选型建议**：需要强隔离时，不要把 `permissions` 当沙箱；把第三方 Pack 视为
 「需要人工审阅的本地代码」，用 `mingdao pack trust` 管住项目级 Pack，并用

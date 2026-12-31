@@ -621,9 +621,7 @@ export async function runWebServer({ host = '127.0.0.1', port = 3820, authToken,
   // v0.6.2：常驻服务**不能**因日志管道断开而自杀——重新安装为「静默吞掉 EPIPE」策略。
   // CLI 入口默认是 exitOnEpipe:true（那里对方关了管道就该停），走到服务模式必须改回来。
   installPipeGuards({ exitOnEpipe: false });
-  // v0.16.0（审计 S-2 / X-2）：长驻 Web 服务的全局 unhandledRejection 护栏——记录 + 计数 + 限频告警，
-  // 不退出。只接管 unhandledRejection；uncaughtException 保持 Node 默认（同步崩溃仍退出）。
-  // 入口结构断言见 test/process-guards.js（防止后续重构把护栏静默删掉）。
+  // v0.16.0（S-2/X-2）：长驻服务 unhandledRejection 护栏（记录+限频，不退出；只接管 rejection，uncaughtException 仍退出）。入口结构断言见 test/process-guards.js。
   installProcessGuards({ label: 'web' });
   const home = ensureHome();
   const cfg = loadConfig();

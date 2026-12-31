@@ -66,31 +66,35 @@ export function widenRange(range, version) {
 }
 
 /**
- * 扫描 `packs/*\/pack.json`，把不覆盖当前版本的上界放宽；返回改动清单。
+ * 扫描 `packs/*\/pack.json` 与 `examples/packs/*\/pack.json`（v0.16.0 起参考 Pack 放在
+ * examples/packs 下、opt-in 挂载），把不覆盖当前版本的上界放宽；返回改动清单。
  * @param {{root: string, dryRun?: boolean}} opts
  * @returns {Array<{file: string, from: string, to: string}>}
  */
 export function syncPackWindows({ root, dryRun = false }) {
   const version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
-  const packsDir = path.join(root, 'packs');
+  const packRoots = ['packs', path.join('examples', 'packs')];
   /** @type {Array<{file: string, from: string, to: string}>} */
   const changed = [];
-  if (!fs.existsSync(packsDir)) return changed;
-  for (const d of fs.readdirSync(packsDir)) {
-    const file = path.join(packsDir, d, 'pack.json');
-    if (!fs.existsSync(file)) continue;
-    let manifest;
-    try {
-      manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
-    } catch {
-      continue;
+  for (const relRoot of packRoots) {
+    const packsDir = path.join(root, relRoot);
+    if (!fs.existsSync(packsDir)) continue;
+    for (const d of fs.readdirSync(packsDir)) {
+      const file = path.join(packsDir, d, 'pack.json');
+      if (!fs.existsSync(file)) continue;
+      let manifest;
+      try {
+        manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
+      } catch {
+        continue;
+      }
+      const range = manifest?.engines?.mingdao;
+      const next = widenRange(range, version);
+      if (!next) continue;
+      manifest.engines.mingdao = next;
+      if (!dryRun) fs.writeFileSync(file, JSON.stringify(manifest, null, 2) + '\n');
+      changed.push({ file: path.relative(root, file), from: String(range), to: next });
     }
-    const range = manifest?.engines?.mingdao;
-    const next = widenRange(range, version);
-    if (!next) continue;
-    manifest.engines.mingdao = next;
-    if (!dryRun) fs.writeFileSync(file, JSON.stringify(manifest, null, 2) + '\n');
-    changed.push({ file: path.relative(root, file), from: String(range), to: next });
   }
   return changed;
 }

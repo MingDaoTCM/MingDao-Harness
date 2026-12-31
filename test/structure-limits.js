@@ -55,13 +55,22 @@ const ALLOWED_LONG_FUNCTIONS = {
   // 预算推导/内核 ctx/回合包装层/事件双写/工具可见性），行为逐字不变。按实测同步（只降不升）：
   //   createAgent   2220 → 1586
   //   runTurnInner  1707 → 1347
+  // v0.16.0：新增 T-0（工具 signal 接线）/ U-CACHE（子代理共享前缀 + 子账）/ S-2（入口护栏）让四个
+  // 函数各增 1–10 行；lead 按「只降不升」把可抽的部分整块搬到工厂（回合 perf 快照 → agent-loop.js
+  // makeTurnPerf；内核 ctx 依赖组装 → createKernelCtxFactory；REPL /cost 分账行 → cachestats.js#costBoxLines），
+  // 按实测同步（全部低于旧基线）：
+  //   createAgent   1586 → 1562（含 getter 接线后实测）
+  //   runTurnInner  1347 → 1333（含 getter 接线后实测）
+  //   runWebServer   986 →  985
+  //   handleChat     673 →  670
+  //   runRepl        687 →  683
   // 之后仍只许降不许升：若再长回去，S3 会当场红。
-  'src/agent.js::createAgent': 1586,
-  'src/agent.js::runTurnInner': 1347,
+  'src/agent.js::createAgent': 1562,
+  'src/agent.js::runTurnInner': 1333,
   // v0.8.1：应用模式分支切到 `web/app-mode-run.js` 后两个函数各降 1 行；v0.11.1 再按实测收紧。
-  'src/web/server.js::runWebServer': 986,
-  'src/web/server.js::handleChat': 673,
-  'src/commands/repl.js::runRepl': 687,
+  'src/web/server.js::runWebServer': 985,
+  'src/web/server.js::handleChat': 670,
+  'src/commands/repl.js::runRepl': 683,
   'src/cli.js::main': 509,
 };
 
@@ -349,12 +358,12 @@ t('S1 扫描器自检：必须能测到基线里的已知函数（防正则失�
   }
 });
 
-t('S2 runWebServer 已降到 986 行（切前 1208，红线 ≤991）', () => {
+t('S2 runWebServer 已降到 985 行（切前 1208，红线 ≤990）', () => {
   const hit = functions.find((f) => f.file === 'src/web/server.js' && f.name === 'runWebServer');
   if (!hit) throw new Error('S2：找不到 runWebServer');
-  // v0.11.1：v0.11.0 实测 986（老基线 1008），红线随实测收紧到 991——保留 5 行机动，
+  // v0.16.0：实测 985（v0.11.1 为 986）；红线随实测收紧到 990——保留 5 行机动，
   // 但再涨回 1008 那种量级必红。
-  if (hit.lines > 991) throw new Error(`S2：runWebServer 现在 ${hit.lines} 行（红线 ≤991，切前 1208）——拆分被回退或又长了`);
+  if (hit.lines > 990) throw new Error(`S2：runWebServer 现在 ${hit.lines} 行（红线 ≤990，切前 1208）——拆分被回退或又长了`);
   if (hit.lines > ALLOWED_LONG_FUNCTIONS['src/web/server.js::runWebServer']) {
     throw new Error(`S2：runWebServer 涨到 ${hit.lines} 行，超过基线 ${ALLOWED_LONG_FUNCTIONS['src/web/server.js::runWebServer']}（只许降不许升）`);
   }

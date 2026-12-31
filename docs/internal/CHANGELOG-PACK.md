@@ -32,7 +32,7 @@
 - **CLI**：`mingdao pack verify <dir> --isolation` 输出纯静态隔离等级报告（不执行 `pack.mjs`）；
   `--runtime` 先打印同一份静态报告，再走既有运行时契约校验（**会执行 `pack.mjs`**，H-9 语义不变）；
   不带 flag 的输出与行为不变。
-- **参考 Pack**：新增 `packs/tcm-intake`（十问完整性、跨患者必填、结论性措辞拦截、受控 API、`eval/cases.json` 样例）。
+- **参考 Pack**：新增 `examples/packs/tcm-intake`（十问完整性、跨患者必填、结论性措辞拦截、受控 API、`eval/cases.json` 样例）。
 - **仍未实现（诚实边界）**：进程级隔离（worker/子进程）、直接 fs/fetch/env 拦截、
   `permissions.fs` 与 `config.fsAllowDirs` 交叉校验、受控 fetch 的 SSRF/出网闸门与账本 `purpose` 强制入账、
   注册表签名、storage 加密。详见 `PACK-API.md §10`。

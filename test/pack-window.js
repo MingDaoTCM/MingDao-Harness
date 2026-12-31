@@ -18,11 +18,19 @@ const packsDir = path.join(root, 'packs');
 let passed = 0;
 const ok = (n) => { passed += 1; console.log(`  ✓ ${n}`); };
 
-const dirs = fs.readdirSync(packsDir).filter((d) => fs.existsSync(path.join(packsDir, d, 'pack.json')));
-assert.ok(dirs.length > 0, '仓库里应至少有一个官方 Pack');
+// v0.16.0：参考 Pack 放在 examples/packs（opt-in，不随内置 packs/ 默认挂载）——窗口同样必须覆盖当前版本，
+// 否则启用参考 Pack 的会话会因引擎窗口不匹配拒绝加载。两处都扫。
+const packRoots = [packsDir, path.join(root, 'examples', 'packs')];
+const packDirs = packRoots.flatMap((/** @type {string} */ base) =>
+  fs.existsSync(base)
+    ? fs.readdirSync(base).filter((d) => fs.existsSync(path.join(base, d, 'pack.json'))).map((d) => path.join(base, d))
+    : []
+);
+assert.ok(packDirs.length > 0, '仓库里应至少有一个官方 Pack');
 
-for (const d of dirs) {
-  const manifest = JSON.parse(fs.readFileSync(path.join(packsDir, d, 'pack.json'), 'utf8'));
+for (const packDir of packDirs) {
+  const d = path.relative(path.join(root, 'packs'), packDir).startsWith('..') ? path.relative(root, packDir) : path.relative(path.join(root, 'packs'), packDir);
+  const manifest = JSON.parse(fs.readFileSync(path.join(packDir, 'pack.json'), 'utf8'));
   const range = manifest?.engines?.mingdao;
   assert.ok(typeof range === 'string' && range.trim(), `${d}：必须声明 engines.mingdao`);
   assert.ok(

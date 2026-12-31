@@ -413,6 +413,27 @@ export async function recordUsageAsync(/** @type {any} */ modelName, /** @type {
   return recordCacheStatsAsync(buildUsageEntry(modelName, usage, perf));
 }
 
+/**
+ * REPL `/cost` 的「费用分账」文本行（v0.16.0 结构收口：从 `commands/repl.js` 的 runRepl 抽出，
+ * 让分口径展示的文案增长不再顶高结构基线；输出与抽出前逐字一致）。
+ * 有子代理数据时分别显示含子代理总命中率与主代理命中率；无子代理时文案保持旧版。
+ * @param {any} bd costBreakdown() 的返回值
+ * @returns {string[]}
+ */
+export function costBoxLines(bd) {
+  const hasSub = Number(bd?.subCalls || 0) > 0 || bd?.subRate != null;
+  const pct = (/** @type {any} */ r) => (r != null ? (r * 100).toFixed(0) + '%' : '暂无缓存数据');
+  return [
+    `累计  ≈¥${bd.totalCost.toFixed(5)} · 今日 ≈¥${bd.today.toFixed(5)}` +
+      `${bd.totalSaved > 0 ? ` · 相比全未命中已省 ≈¥${bd.totalSaved.toFixed(5)}` : ''}`,
+    `缓存命中率${hasSub ? '（含子代理总口径）' : ''}  ${pct(bd.rate)}${bd.batchCost > 0 ? ` · Batch 半价任务 ≈¥${bd.batchCost.toFixed(5)}` : ''}`,
+    ...(hasSub
+      ? [`主代理命中率  ${pct(bd.mainRate)} · 子代理 ${Number(bd.subCalls || 0)} 次${bd.subRate != null ? '（子代理命中率 ' + pct(bd.subRate) + '）' : ''}`]
+      : []),
+    ...bd.byModel.slice(0, 8).map((/** @type {any} */ m) => `  ${m.model}：${m.turns} 轮（${m.batchTurns ? m.batchTurns + ' 批' : ''}）· ↑${m.prompt} ↓${m.completion} · ≈¥${m.cost.toFixed(5)}${m.saved > 0 ? ` · 省 ¥${m.saved.toFixed(5)}` : ''}`),
+  ];
+}
+
 export function formatCacheSummary(/** @type {any} */ sum) {
   const fmt = (/** @type {any} */ n) => (n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n));
   const pct = (/** @type {any} */ r) => (r != null ? (r * 100).toFixed(0) + '%' : '暂无缓存数据');

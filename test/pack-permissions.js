@@ -639,17 +639,20 @@ export function createPack(ctx) {
   }
 
   // =========================================================================
-  // T. 参考 Pack：packs/tcm-intake（十问完整性等约束 + 受控 API + 评测样例实跑）
+  // T. 参考 Pack：examples/packs/tcm-intake（opt-in；不随内置 packs/ 默认挂载）
   // =========================================================================
   {
-    const tcmDir = path.join(repoRoot, 'packs', 'tcm-intake');
+    const tcmDir = path.join(repoRoot, 'examples', 'packs', 'tcm-intake');
+    // v0.16.0：tcm-intake 是 opt-in 参考 Pack（不在内置自动挂载的 packs/ 下），这里显式挂载以注册工具。
+    const tcmMount = await packs.mountPacks({ packs: [tcmDir] }, { cwd: proj });
+    check(tcmMount.mounted.some((/** @type {any} */ p) => p.name === 'tcm-intake'), 'T0：显式挂载 tcm-intake 参考 Pack 应成功', JSON.stringify(tcmMount.mounted.map((/** @type {any} */ p) => p.name)));
     const tcm = await packs.loadPack(tcmDir);
     check(tcm.ok === true, 'T0：参考 Pack tcm-intake 必须加载成功', JSON.stringify(tcm.errors));
     check((tcm.warnings || []).length === 0, 'T0：tcm-intake 只用受控 API，不应产生静态告警', JSON.stringify(tcm.warnings));
     const compiledTcm = C.compileConstraints((tcm.contributions.constraints || []).map((/** @type {any} */ c) => ({ ...c, pack: 'tcm-intake' })));
     check(compiledTcm.active === true && compiledTcm.invalid.length === 0, 'T0：tcm-intake 约束全部编译合法', JSON.stringify(compiledTcm.invalid));
 
-    // 评测样例（packs/tcm-intake/eval/cases.json）实跑：数据驱动，样例与实现不脱节
+    // 评测样例（examples/packs/tcm-intake/eval/cases.json）实跑：数据驱动，样例与实现不脱节
     const cases = JSON.parse(fs.readFileSync(path.join(tcmDir, 'eval', 'cases.json'), 'utf8'));
     let caseCount = 0;
     for (const group of cases.constraints) {
