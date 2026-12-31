@@ -79,6 +79,13 @@ function buildCacheStatsLine(/** @type {any} */ entry) {
     // complete:false / total:null）。旧记录没有该字段 → 读取端按「无明细」容忍，不做 0 填充。
     costBreakdown: entry.costBreakdown && typeof entry.costBreakdown === 'object' ? entry.costBreakdown : undefined,
     costComplete: entry.costComplete === true ? true : undefined,
+    // v0.16.0 U-CACHE：子代理分量（主代理命中率分口径）。仅在有子代理用量时写入——
+    // 无子代理的旧/新记录**逐字不变**；旧记录读取端按 0 处理 → main 口径与总口径一致。
+    subPrompt: entry.subPrompt != null && Number.isFinite(Number(entry.subPrompt)) ? Number(entry.subPrompt) : undefined,
+    subCompletion: entry.subCompletion != null && Number.isFinite(Number(entry.subCompletion)) ? Number(entry.subCompletion) : undefined,
+    subHit: entry.subHit != null && Number.isFinite(Number(entry.subHit)) ? Number(entry.subHit) : undefined,
+    subMiss: entry.subMiss != null && Number.isFinite(Number(entry.subMiss)) ? Number(entry.subMiss) : undefined,
+    subCalls: entry.subCalls != null && Number.isFinite(Number(entry.subCalls)) ? Number(entry.subCalls) : undefined,
     note: entry.note ? String(entry.note).slice(0, 200) : undefined,
   });
 }
@@ -247,13 +254,62 @@ export function listCacheStatsStrict(limit = 2000) {
   }
 }
 
+// v0.16.0 U-CACHE：子代理分量夹取——子账不得超过总账；负数/NaN/异常一律按 0。
+// 旧记录无 sub* 字段 → 全为 0，于是 main 口径与总口径逐字一致、subRate 为 null。
+function subAmount(/** @type {any} */ v, /** @type {any} */ total) {
+  const n = Number(v);
+  const t = Number(total);
+  if (!Number.isFinite(n) || n <= 0 || !Number.isFinite(t) || t <= 0) return 0;
+  return Math.min(n, t);
+}
+
+/**
+ * 拆一条记录的「总量 / 子代理分量 / 主代理分量」（v0.16.0 U-CACHE）。
+ * 纯函数；对旧记录/脏数据（负数、子账 > 总账）安全：子账夹取到 [0, total]。
+ * @param {any} e
+ */
+function attributionOf(/** @type {any} */ e) {
+  const prompt = Number(e?.prompt) || 0;
+  const completion = Number(e?.completion) || 0;
+  const hit = Number(e?.hit) || 0;
+  const miss = Number(e?.miss) || 0;
+  const subPrompt = subAmount(e?.subPrompt, prompt);
+  const subCompletion = subAmount(e?.subCompletion, completion);
+  const subHit = subAmount(e?.subHit, hit);
+  const subMiss = subAmount(e?.subMiss, miss);
+  const subCalls = Math.max(0, Math.trunc(Number(e?.subCalls) || 0));
+  return {
+    prompt, completion, hit, miss,
+    subPrompt, subCompletion, subHit, subMiss, subCalls,
+    mainPrompt: prompt - subPrompt,
+    mainCompletion: completion - subCompletion,
+    mainHit: hit - subHit,
+    mainMiss: miss - subMiss,
+  };
+}
+
 export function summarizeCacheStats(/** @type {any} */ entries) {
-  const sum = /** @type {any} */ ({ turns: entries.length, prompt: 0, completion: 0, hit: 0, miss: 0, cost: 0, saved: 0, steps: 0, llmMs: 0, toolMs: 0, firstTokenCount: 0, firstTokenSumMs: 0 });
+  const sum = /** @type {any} */ ({
+    turns: entries.length, prompt: 0, completion: 0, hit: 0, miss: 0, cost: 0, saved: 0, steps: 0, llmMs: 0, toolMs: 0, firstTokenCount: 0, firstTokenSumMs: 0,
+    // v0.16.0 U-CACHE：分口径聚合（总口径 hit/miss/rate 保持不变；无子代理时 main* 与总口径相同）
+    mainPrompt: 0, mainCompletion: 0, mainHit: 0, mainMiss: 0,
+    subPrompt: 0, subCompletion: 0, subHit: 0, subMiss: 0, subCalls: 0,
+  });
   for (const e of entries) {
     sum.prompt += e.prompt || 0;
     sum.completion += e.completion || 0;
     sum.hit += e.hit || 0;
     sum.miss += e.miss || 0;
+    const a = attributionOf(e);
+    sum.mainPrompt += a.mainPrompt;
+    sum.mainCompletion += a.mainCompletion;
+    sum.mainHit += a.mainHit;
+    sum.mainMiss += a.mainMiss;
+    sum.subPrompt += a.subPrompt;
+    sum.subCompletion += a.subCompletion;
+    sum.subHit += a.subHit;
+    sum.subMiss += a.subMiss;
+    sum.subCalls += a.subCalls;
     sum.cost += e.cost || 0;
     sum.saved += e.saved || 0;
     sum.steps += e.steps || 0;
@@ -265,6 +321,9 @@ export function summarizeCacheStats(/** @type {any} */ entries) {
     }
   }
   sum.rate = sum.hit + sum.miss > 0 ? sum.hit / (sum.hit + sum.miss) : null;
+  // v0.16.0 U-CACHE：rate 仍是含子代理总口径；mainRate 排除子代理（旧记录 === rate）；subRate 无子代理数据时 null。
+  sum.mainRate = sum.mainHit + sum.mainMiss > 0 ? sum.mainHit / (sum.mainHit + sum.mainMiss) : null;
+  sum.subRate = sum.subHit + sum.subMiss > 0 ? sum.subHit / (sum.subHit + sum.subMiss) : null;
   sum.firstTokenAvgMs = sum.firstTokenCount > 0 ? sum.firstTokenSumMs / sum.firstTokenCount : null;
   sum.tokensPerSec = sum.llmMs > 0 ? (sum.completion / (sum.llmMs / 1000)) : null;
   return sum;
@@ -306,6 +365,15 @@ function buildUsageEntry(/** @type {any} */ modelName, /** @type {any} */ usage,
     cost = costBreakdown.complete === true ? costBreakdown.total : null;
     saved = null;
   }
+  // v0.16.0 U-CACHE：子代理分量（perf.subagentUsage → entry.sub*）。合并进总 usage 的语义不变，
+  // 这里只把「其中有多少来自子代理」写进记录，供分口径展示。无子代理用量时**不写字段**（旧契约不变）。
+  const rawSub = perf?.subagentUsage && typeof perf.subagentUsage === 'object' ? perf.subagentUsage : null;
+  const subPrompt = subAmount(rawSub?.prompt_tokens, prompt);
+  const subCompletion = subAmount(rawSub?.completion_tokens, completion);
+  const subHit = subAmount(rawSub?.prompt_cache_hit_tokens, split?.hit ?? 0);
+  const subMiss = subAmount(rawSub?.prompt_cache_miss_tokens, split?.miss ?? 0);
+  const subCalls = Math.max(0, Math.trunc(Number(rawSub?.calls) || 0));
+  const hasSub = !!rawSub && (subCalls > 0 || subPrompt > 0 || subCompletion > 0 || subHit > 0 || subMiss > 0);
   return {
     model: modelName,
     prompt,
@@ -325,6 +393,8 @@ function buildUsageEntry(/** @type {any} */ modelName, /** @type {any} */ usage,
     firstTokenMs: perf?.firstTokenMs ?? undefined,
     reasoning: perf?.reasoningTokens ?? undefined, // 省钱 B3
     byTool: perf?.toolStats ?? undefined, // 省钱 B3
+    // v0.16.0 U-CACHE：仅在有子代理用量时写入（旧记录/无子代理记录逐字不变）
+    ...(hasSub ? { subPrompt, subCompletion, subHit, subMiss, subCalls } : {}),
   };
 }
 
@@ -345,9 +415,15 @@ export async function recordUsageAsync(/** @type {any} */ modelName, /** @type {
 
 export function formatCacheSummary(/** @type {any} */ sum) {
   const fmt = (/** @type {any} */ n) => (n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n));
+  const pct = (/** @type {any} */ r) => (r != null ? (r * 100).toFixed(0) + '%' : '暂无缓存数据');
+  // v0.16.0 U-CACHE：有子代理数据时分口径展示；无子代理时三行文案与旧实现逐字一致。
+  const hasSub = Number(sum.subCalls || 0) > 0 || sum.subRate != null;
   const lines = [
     `轮次  ${sum.turns} · ↑${fmt(sum.prompt)} ↓${fmt(sum.completion)} tokens`,
-    `缓存命中率  ${sum.rate != null ? (sum.rate * 100).toFixed(0) + '%' : '暂无缓存数据'}`,
+    `缓存命中率  ${pct(sum.rate)}`,
+    ...(hasSub
+      ? [`分口径  主代理命中率 ${pct(sum.mainRate)} · 含子代理总命中率 ${pct(sum.rate)}（子代理 ${Number(sum.subCalls || 0)} 次${sum.subRate != null ? ' · 子代理命中率 ' + pct(sum.subRate) : ''}）`]
+      : []),
     `实际费用  ≈¥${sum.cost.toFixed(5)} · 相比全未命中节省 ≈¥${sum.saved.toFixed(5)}`,
   ];
   return lines;
@@ -472,6 +548,16 @@ export function costBreakdown() {
   let batchCost = 0;
   let hit = 0;
   let miss = 0;
+  // v0.16.0 U-CACHE：分口径聚合（总 hit/miss/rate 保持不变；main* 排除子代理分量，sub* 单列）
+  let mainHit = 0;
+  let mainMiss = 0;
+  let mainPrompt = 0;
+  let mainCompletion = 0;
+  let subHit = 0;
+  let subMiss = 0;
+  let subPrompt = 0;
+  let subCompletion = 0;
+  let subCalls = 0;
   let reasoning = 0;
   // v0.13.0（H-03）：明显可见的「未完整计价」信号（只加计数，**不改**金额算法口径）。
   // 旧记录无 costBreakdown → 不计入（不能把旧账当不完整）。
@@ -482,6 +568,16 @@ export function costBreakdown() {
     totalSaved += e.saved || 0;
     hit += e.hit || 0;
     miss += e.miss || 0;
+    const a = attributionOf(e);
+    mainHit += a.mainHit;
+    mainMiss += a.mainMiss;
+    mainPrompt += a.mainPrompt;
+    mainCompletion += a.mainCompletion;
+    subHit += a.subHit;
+    subMiss += a.subMiss;
+    subPrompt += a.subPrompt;
+    subCompletion += a.subCompletion;
+    subCalls += a.subCalls;
     reasoning += e.reasoning || 0;
     if (e.batch) batchCost += e.cost || 0;
     if (e.at >= start) today += e.cost || 0;
@@ -531,6 +627,18 @@ export function costBreakdown() {
     hit,
     miss,
     rate: hit + miss > 0 ? hit / (hit + miss) : null,
+    // v0.16.0 U-CACHE：主代理 / 子代理分口径（rate 仍是含子代理总口径；旧记录 mainRate===rate、subRate===null）
+    mainHit,
+    mainMiss,
+    mainPrompt,
+    mainCompletion,
+    mainRate: mainHit + mainMiss > 0 ? mainHit / (mainHit + mainMiss) : null,
+    subHit,
+    subMiss,
+    subPrompt,
+    subCompletion,
+    subCalls,
+    subRate: subHit + subMiss > 0 ? subHit / (subHit + subMiss) : null,
     reasoning,
     // v0.13.0（H-03）：成本明细含「有用量但未完整计价」的记录数（金额仍只累计已记录费用）
     incompleteCostCount,
@@ -555,7 +663,7 @@ export function costMonthlyReport(/** @type {any} */ month) {
     if (want && key !== want) continue;
     let m = months.get(key);
     if (!m) {
-      m = { month: key, cost: 0, saved: 0, prompt: 0, completion: 0, hit: 0, miss: 0, batchCost: 0, reasoning: 0, days: new Map(), models: new Map(), tools: new Map() };
+      m = { month: key, cost: 0, saved: 0, prompt: 0, completion: 0, hit: 0, miss: 0, batchCost: 0, reasoning: 0, days: new Map(), models: new Map(), tools: new Map(), mainHit: 0, mainMiss: 0, mainPrompt: 0, mainCompletion: 0, subHit: 0, subMiss: 0, subPrompt: 0, subCompletion: 0, subCalls: 0 };
       months.set(key, m);
     }
     m.cost += e.cost || 0;
@@ -564,6 +672,17 @@ export function costMonthlyReport(/** @type {any} */ month) {
     m.completion += e.completion || 0;
     m.hit += e.hit || 0;
     m.miss += e.miss || 0;
+    // v0.16.0 U-CACHE：月度报告同样分主代理 / 子代理口径
+    const a = attributionOf(e);
+    m.mainHit += a.mainHit;
+    m.mainMiss += a.mainMiss;
+    m.mainPrompt += a.mainPrompt;
+    m.mainCompletion += a.mainCompletion;
+    m.subHit += a.subHit;
+    m.subMiss += a.subMiss;
+    m.subPrompt += a.subPrompt;
+    m.subCompletion += a.subCompletion;
+    m.subCalls += a.subCalls;
     m.reasoning += e.reasoning || 0;
     if (e.batch) m.batchCost += e.cost || 0;
     const day = String(p.day).padStart(2, '0');
@@ -594,6 +713,18 @@ export function costMonthlyReport(/** @type {any} */ month) {
       hit: m.hit,
       miss: m.miss,
       rate: m.hit + m.miss > 0 ? m.hit / (m.hit + m.miss) : null,
+      // v0.16.0 U-CACHE：主代理 / 子代理分口径（旧数据 mainRate===rate、subRate===null）
+      mainHit: m.mainHit,
+      mainMiss: m.mainMiss,
+      mainPrompt: m.mainPrompt,
+      mainCompletion: m.mainCompletion,
+      mainRate: m.mainHit + m.mainMiss > 0 ? m.mainHit / (m.mainHit + m.mainMiss) : null,
+      subHit: m.subHit,
+      subMiss: m.subMiss,
+      subPrompt: m.subPrompt,
+      subCompletion: m.subCompletion,
+      subCalls: m.subCalls,
+      subRate: m.subHit + m.subMiss > 0 ? m.subHit / (m.subHit + m.subMiss) : null,
       batchCost: m.batchCost,
       reasoning: m.reasoning,
       days: [...m.days.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([day, cost]) => ({ day, cost })),

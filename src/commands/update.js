@@ -141,9 +141,15 @@ export async function handleUpdateFamily(/** @type {any} */ cmd, /** @type {any}
     }
     if (args.length === 0) {
       const total = rows.reduce((s, r) => s + r.cost, 0);
+      // v0.16.0 U-CACHE：有子代理数据时分开显示「主代理」与「含子代理总」命中率；无子代理保持旧文案。
+      const hitText = (/** @type {any} */ r) => {
+        if (r.rate == null) return '';
+        if (!(Number(r.subCalls || 0) > 0 || r.subRate != null)) return ` · 命中 ${(r.rate * 100).toFixed(0)}%`;
+        return ` · 含子代理总命中 ${(r.rate * 100).toFixed(0)}% · 主代理命中 ${r.mainRate != null ? (r.mainRate * 100).toFixed(0) + '%' : '—'}`;
+      };
       safeLog(`累计费用 ≈¥${total.toFixed(5)}（${rows.length} 个月份）· 最近：`);
       for (const r of rows.slice(-3)) {
-        safeLog(`  ${r.month}：≈¥${r.cost.toFixed(5)}${r.rate != null ? ` · 命中 ${(r.rate * 100).toFixed(0)}%` : ''}`);
+        safeLog(`  ${r.month}：≈¥${r.cost.toFixed(5)}${hitText(r)}`);
       }
       safeLog('月度报告导出：mingdao cost report [YYYY-MM|all]');
       return true;
@@ -152,10 +158,16 @@ export async function handleUpdateFamily(/** @type {any} */ cmd, /** @type {any}
     const md = [];
     for (const r of rows) {
       const maxDay = Math.max(...r.days.map((d) => d.cost), 1e-9);
+      // v0.16.0 U-CACHE：月度报告同样分口径（有子代理数据时）。
+      const subCalls = Number(r.subCalls || 0);
+      const hasSub = subCalls > 0 || r.subRate != null;
       md.push(`# MingDao 费用报告 ${r.month}`);
       md.push('');
       md.push(`- 实际费用 ≈¥${r.cost.toFixed(5)}${r.batchCost > 0 ? `（含 Batch 半价任务 ≈¥${r.batchCost.toFixed(5)}）` : ''}`);
-      md.push(`- 相比全未命中已节省 ≈¥${r.saved.toFixed(5)}${r.rate != null ? ` · 缓存命中率 ${(r.rate * 100).toFixed(0)}%` : ''}`);
+      md.push(`- 相比全未命中已节省 ≈¥${r.saved.toFixed(5)}${r.rate != null ? ` · 缓存命中率${hasSub ? '（含子代理总口径）' : ''} ${(r.rate * 100).toFixed(0)}%` : ''}`);
+      if (hasSub) {
+        md.push(`- 主代理命中率 ${r.mainRate != null ? (r.mainRate * 100).toFixed(0) + '%' : '—'} · 含子代理总命中率 ${r.rate != null ? (r.rate * 100).toFixed(0) + '%' : '—'} · 子代理 ${subCalls} 次${r.subRate != null ? `（子代理命中率 ${(r.subRate * 100).toFixed(0)}%）` : ''}`);
+      }
       md.push(`- Tokens：↑${r.prompt} / ↓${r.completion}${r.reasoning ? ` · 推理 ${r.reasoning}` : ''}`);
       md.push('');
       md.push('## 按模型分账');

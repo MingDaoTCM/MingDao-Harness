@@ -5,6 +5,34 @@
 // 行为与拆分前逐字一致：工厂只做「收 deps → 还闭包」，函数体与 createAgent 内的原实现同源
 // （createAgent 内把可稳定读取的闭包变量在函数开头捕获，其余通过 deps 显式传入）。
 
+// v0.16.0 U-CACHE：子代理子账（与父回合 usage 同生命周期；不往 usage 对象加字段，避免影响既有 deepEqual）。
+/** @returns {{ prompt_tokens: number, completion_tokens: number, prompt_cache_hit_tokens: number, prompt_cache_miss_tokens: number, calls: number }} */
+export function makeSubUsage() {
+  return { prompt_tokens: 0, completion_tokens: 0, prompt_cache_hit_tokens: 0, prompt_cache_miss_tokens: 0, calls: 0 };
+}
+
+/** 子账快照（轮起点/返回值）——浅拷贝，后续累加不会改写已返回的快照。 */
+export function snapshotSubUsage(/** @type {any} */ u) {
+  return {
+    prompt_tokens: u?.prompt_tokens || 0,
+    completion_tokens: u?.completion_tokens || 0,
+    prompt_cache_hit_tokens: u?.prompt_cache_hit_tokens || 0,
+    prompt_cache_miss_tokens: u?.prompt_cache_miss_tokens || 0,
+    calls: u?.calls || 0,
+  };
+}
+
+/** 本轮子代理增量（当前子账 − 轮起点快照）；供 onUsage 第三参与 Web 逐轮入账。 */
+export function subUsageDelta(/** @type {any} */ u, /** @type {any} */ start) {
+  return {
+    prompt_tokens: (u?.prompt_tokens || 0) - (start?.prompt_tokens || 0),
+    completion_tokens: (u?.completion_tokens || 0) - (start?.completion_tokens || 0),
+    prompt_cache_hit_tokens: (u?.prompt_cache_hit_tokens || 0) - (start?.prompt_cache_hit_tokens || 0),
+    prompt_cache_miss_tokens: (u?.prompt_cache_miss_tokens || 0) - (start?.prompt_cache_miss_tokens || 0),
+    calls: (u?.calls || 0) - (start?.calls || 0),
+  };
+}
+
 /**
  * 子任务派发（原 createAgent 内的 spawnTask，v0.15.0 M-08 抽出）。
  * @param {any} deps
@@ -36,6 +64,9 @@ export function makeSpawnTask(deps) {
     getCurrentTurnMaxOutput,
     getCurrentTurnProgress,
     getCurrentUsage,
+    // v0.16.0 U-CACHE：主代理当前 system prompt（共享前缀）与子代理子账累加器；缺省回退旧行为/不记子账。
+    getCurrentSystem,
+    getCurrentSubUsage,
   } = deps;
   return async function spawnTask(/** @type {any} */ prompt, { description = '', readOnly = false } = {}) {
     // 子代理继承用：父回合当前生效的预算/输出上限/进度对象——spawnTask 执行期间父回合这些槽位稳定
@@ -44,6 +75,7 @@ export function makeSpawnTask(deps) {
     const currentTurnMaxOutput = getCurrentTurnMaxOutput();
     const currentTurnProgress = getCurrentTurnProgress();
     const currentUsage = getCurrentUsage();
+    const currentSubUsage = typeof getCurrentSubUsage === 'function' ? getCurrentSubUsage() : null;
     const subIo = createIO({ quiet: true });
     // 只读子代理（评估 A4：可并行）：只读工具自动放行、写类直接拒绝，无交互询问
     const subPermission = readOnly
@@ -97,15 +129,30 @@ export function makeSpawnTask(deps) {
       // 注意：这里**不**透传 onUsage。子代理的消耗改为在下方 runTurn 返回后一次性并入父回合 usage
       // （v0.4.6）。若同时透传 onUsage 又并入总量，WebUI 会对子代理已逐轮入账的部分重复计费。
     });
-    const sys =
+    // v0.16.0 U-CACHE：子代理职责/只读限制/汇报要求（作为 runtime-context 追加进 user 消息）。
+    const subagentBrief =
       `你是主智能体 MingDao 派出的子代理，独立完成一项子任务。` +
       `你与主线程共享同一台电脑与项目（工作目录：${workingDir}）。` +
       (readOnly ? `本次为只读调研任务：只能使用 read/ls/glob/grep/skill/git 工具，不得写入、执行命令或出网。` : '') +
       `完成后用简洁中文汇报结果、关键结论与涉及的文件路径；不要向用户提问。`;
-    const messages = [
-      { role: 'system', content: sys },
-      { role: 'user', content: prompt },
-    ];
+    // v0.16.0 U-CACHE（对齐 DSH 口径）：子代理复用**主代理同一个 system prompt 原文**（不替换 system），
+    // 把「子代理职责/只读限制/汇报要求」作为 runtime-context 追加进 user 消息首部（`<subagent_delegation>`），
+    // 与用户任务清晰分隔。这样同模型前提下 task 首请求能命中主代理已缓存的 system+tools 前缀
+    // （只读子代理 tools 仍按 H-08 裁剪 → 仅 system 部分可命中）。
+    // 拿不到父 system（直接构造 makeSpawnTask 的单测/旧路径）时回退旧行为：独立 system + 原始 user prompt。
+    const parentSystem = typeof getCurrentSystem === 'function' ? String(getCurrentSystem() || '') : '';
+    const messages = parentSystem
+      ? [
+          { role: 'system', content: parentSystem },
+          {
+            role: 'user',
+            content: `<subagent_delegation>\n${subagentBrief}\n</subagent_delegation>\n\n<subagent_task>\n${prompt}\n</subagent_task>`,
+          },
+        ]
+      : [
+          { role: 'system', content: subagentBrief },
+          { role: 'user', content: prompt },
+        ];
     io.print(style(`  ↳ 子任务${description ? '：' + description : ''}`, C.magenta));
     const t0 = Date.now();
     const res = await subAgent.runTurn(messages);
@@ -122,6 +169,15 @@ export function makeSpawnTask(deps) {
       }
       if (Number.isFinite(u.prompt_cache_miss_tokens)) {
         currentUsage.prompt_cache_miss_tokens = (currentUsage.prompt_cache_miss_tokens || 0) + u.prompt_cache_miss_tokens;
+      }
+      // v0.16.0 U-CACHE：子代理子账单独累计（不往 usage 对象加字段，避免影响既有 deepEqual）；
+      // 总账/计费/护栏仍按上方并入父回合后的 usage 走。
+      if (currentSubUsage) {
+        currentSubUsage.prompt_tokens += u.prompt_tokens || 0;
+        currentSubUsage.completion_tokens += u.completion_tokens || 0;
+        if (Number.isFinite(u.prompt_cache_hit_tokens)) currentSubUsage.prompt_cache_hit_tokens += u.prompt_cache_hit_tokens;
+        if (Number.isFinite(u.prompt_cache_miss_tokens)) currentSubUsage.prompt_cache_miss_tokens += u.prompt_cache_miss_tokens;
+        currentSubUsage.calls += 1;
       }
     }
     // v0.4.1：子代理空输出给主线程可用的失败信号（含 note 原因），而非笼统「无输出」——

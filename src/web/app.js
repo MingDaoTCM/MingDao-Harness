@@ -3577,6 +3577,8 @@ async function refreshCostBadge(){
   const r=await fetch('/api/cache-stats',{cache:'no-store'}).catch(()=>null); if(!r) return;
   const j=await r.json().catch(()=>null); if(!j) return;
   const bd=j.breakdown||{}; const gd=j.guard||null; const sm=j.summary||{};
+  // v0.16.0 U-CACHE：有子代理用量时分开显示「主代理」与「含子代理总」命中率；无子代理保持旧文案。
+  const hasSub=Number(bd.subCalls||0)>0||bd.subRate!=null;
   // v0.4.3：本地/自定义模型无定价时费用恒 0——此前显示「¥0.0000」被误读为「无统计」。
   // 有用量但累计费用为 0 即判定为无计价模型，明确标注而非含糊 ¥0。
   let t;
@@ -3584,7 +3586,7 @@ async function refreshCostBadge(){
     t='📊 本地模型不计费 · 累计 ↑'+(sm.prompt||0)+' ↓'+(sm.completion||0)+' tokens';
   } else {
     t='📊 今日 ≈¥'+(bd.today||0).toFixed(4);
-    if(bd.rate!=null) t+=' · 命中 '+(bd.rate*100).toFixed(0)+'%';
+    if(bd.rate!=null) t+=hasSub?(' · 含子代理总命中 '+(bd.rate*100).toFixed(0)+'% · 主代理命中 '+(bd.mainRate!=null?(bd.mainRate*100).toFixed(0)+'%':'—')):(' · 命中 '+(bd.rate*100).toFixed(0)+'%');
     if(gd&&gd.limit>0&&gd.cost!=null) t+=' · 护栏 '+(gd.cost/gd.limit*100).toFixed(0)+'%';
   }
   // v0.13.0 U3-4：今日有「未完整计价」记录时显式说明（金额仍只累计已记录费用，不把未知当 0）。
@@ -4102,6 +4104,11 @@ function barList(items, isCost){
 function renderDashboard(j){
   const s=j.summary||{}; const bd=j.breakdown||{};
   const rate=bd.rate!=null?bd.rate:(s.rate!=null?s.rate:0);
+  // v0.16.0 U-CACHE：有子代理用量时分口径展示（含子代理总 / 主代理）；无子代理保持旧文案与旧行为。
+  const subCalls=Number(bd.subCalls||s.subCalls||0);
+  const hasSub=subCalls>0||bd.subRate!=null||s.subRate!=null;
+  const totalRate=bd.rate!=null?bd.rate:(s.rate!=null?s.rate:null);
+  const mainRate=bd.mainRate!=null?bd.mainRate:(s.mainRate!=null?s.mainRate:null);
   const saved=Number(s.saved||0);
   $('#kpiToday').textContent='¥'+Number(bd.today||0).toFixed(4);
   $('#kpiRate').textContent=(rate*100).toFixed(1)+'%';
@@ -4109,7 +4116,10 @@ function renderDashboard(j){
   $('#kpiTurns').textContent=(s.turns||0)+' / '+(s.steps||0);
   // v0.10.0：缓存一栏的同一句口径说明（与状态栏 #cacheSeg 的 tooltip 同源，文案在 viewmodel.js）。
   // 用户看到 85~90% 会以为"省钱是假的"——这行小字把「命中/总 prompt」与固定尾段说清楚。
-  const cacheNote=$('#dashCacheNote'); if(cacheNote) cacheNote.textContent=CACHE_HIT_TITLE;
+  const cacheNote=$('#dashCacheNote');
+  if(cacheNote) cacheNote.textContent=(hasSub
+    ? '含子代理总命中率 '+(totalRate!=null?(totalRate*100).toFixed(1)+'%':'—')+' · 主代理命中率 '+(mainRate!=null?(mainRate*100).toFixed(1)+'%':'—')+'（子代理 '+subCalls+' 次）· '
+    : '')+CACHE_HIT_TITLE;
   // v0.13.0 U3-4：日上限口径说明——只覆盖已记录费用；今日未完整计价次数显式给出（未知 ≠ 0）。
   const costNote=$('#dashCostNote');
   if(costNote){

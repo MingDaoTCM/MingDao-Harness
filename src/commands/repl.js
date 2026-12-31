@@ -613,10 +613,13 @@ export async function runRepl(ctx) {
         ]);
       } else if (cmd === '/cost') {
         const bd = costBreakdown();
+        // v0.16.0 U-CACHE：有子代理数据时分开显示「含子代理总」与「主代理」命中率；无子代理保持旧文案。
+        const hasSub = Number(bd.subCalls || 0) > 0 || bd.subRate != null;
         io.box('费用分账（含缓存折扣与 Batch 半价的真实口径）', [
           `累计  ≈¥${bd.totalCost.toFixed(5)} · 今日 ≈¥${bd.today.toFixed(5)}` +
             `${bd.totalSaved > 0 ? ` · 相比全未命中已省 ≈¥${bd.totalSaved.toFixed(5)}` : ''}`,
-          `缓存命中率  ${bd.rate != null ? (bd.rate * 100).toFixed(0) + '%' : '暂无缓存数据'}${bd.batchCost > 0 ? ` · Batch 半价任务 ≈¥${bd.batchCost.toFixed(5)}` : ''}`,
+          `缓存命中率${hasSub ? '（含子代理总口径）' : ''}  ${bd.rate != null ? (bd.rate * 100).toFixed(0) + '%' : '暂无缓存数据'}${bd.batchCost > 0 ? ` · Batch 半价任务 ≈¥${bd.batchCost.toFixed(5)}` : ''}`,
+          ...(hasSub ? [`主代理命中率  ${bd.mainRate != null ? (bd.mainRate * 100).toFixed(0) + '%' : '暂无缓存数据'} · 子代理 ${Number(bd.subCalls || 0)} 次${bd.subRate != null ? '（子代理命中率 ' + (bd.subRate * 100).toFixed(0) + '%）' : ''}`] : []),
           ...bd.byModel.slice(0, 8).map((m) => `  ${m.model}：${m.turns} 轮（${m.batchTurns ? m.batchTurns + ' 批' : ''}）· ↑${m.prompt} ↓${m.completion} · ≈¥${m.cost.toFixed(5)}${m.saved > 0 ? ` · 省 ¥${m.saved.toFixed(5)}` : ''}`),
         ]);
         const guard = costGuardStatus(modelName);

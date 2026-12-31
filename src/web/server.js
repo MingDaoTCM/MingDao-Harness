@@ -56,6 +56,7 @@ import { createWebIO } from './web-io.js';
 // v0.6.40：插话的纯语义（上限/字节口径/全量取走）与前端共用同一份实现，避免服务端另写一套。
 import { enqueueSteer, drainSteer, STEER_MAX, STEER_TEXT_MAX } from './viewmodel.js';
 import { installPipeGuards } from '../proc.js';
+import { installProcessGuards } from '../process-guards.js';
 import { startMcpServers } from '../mcp.js';
 import {
   createSession,
@@ -546,11 +547,55 @@ export function createIncrementalMessageCommitter(sessionFile, withSessionLock, 
   };
 }
 
+// v0.16.0 U-CACHE：`/api/chat` 逐轮记账的分口径辅助（模块级，避免把收尾细节塞进 runWebServer/handleChat）。
+// recorded 额外带 `sub` 子账：逐轮已入账的子代理分量（onUsage 第三参）。总账仍由 agent 的 usage 增量决定，
+// 子账只用于把「其中有多少来自子代理」写进每条 cache-stats 记录（perf.subagentUsage）。
+function makeRecordedUsage() {
+  return {
+    prompt_tokens: 0, completion_tokens: 0, prompt_cache_hit_tokens: 0, prompt_cache_miss_tokens: 0,
+    sub: { prompt_tokens: 0, completion_tokens: 0, prompt_cache_hit_tokens: 0, prompt_cache_miss_tokens: 0, calls: 0 },
+  };
+}
+
+/** 累计本轮子代理增量；返回该轮记录要带的 perf（无子代理用量 → null，旧契约不变）。 */
+function recordSubDelta(/** @type {any} */ recorded, /** @type {any} */ subDelta) {
+  const sd = subDelta && typeof subDelta === 'object' ? subDelta : null;
+  if (!sd) return null;
+  recorded.sub.prompt_tokens += sd.prompt_tokens || 0;
+  recorded.sub.completion_tokens += sd.completion_tokens || 0;
+  recorded.sub.prompt_cache_hit_tokens += sd.prompt_cache_hit_tokens || 0;
+  recorded.sub.prompt_cache_miss_tokens += sd.prompt_cache_miss_tokens || 0;
+  recorded.sub.calls += sd.calls || 0;
+  const has = (Number(sd.calls) || 0) > 0 || (Number(sd.prompt_tokens) || 0) > 0 || (Number(sd.completion_tokens) || 0) > 0 ||
+    (Number(sd.prompt_cache_hit_tokens) || 0) > 0 || (Number(sd.prompt_cache_miss_tokens) || 0) > 0;
+  return has ? { subagentUsage: sd } : null;
+}
+
+/** 最终补记用的 perf：用「回合子账总量 − 已逐轮入账的子账」覆盖 subagentUsage，避免重复计入。 */
+function finalUsagePerf(/** @type {any} */ perf, /** @type {any} */ recorded) {
+  if (!perf) return null;
+  const total = perf.subagentUsage;
+  return {
+    ...perf,
+    subagentUsage: {
+      prompt_tokens: Math.max(0, (total?.prompt_tokens || 0) - (recorded.sub.prompt_tokens || 0)),
+      completion_tokens: Math.max(0, (total?.completion_tokens || 0) - (recorded.sub.completion_tokens || 0)),
+      prompt_cache_hit_tokens: Math.max(0, (total?.prompt_cache_hit_tokens || 0) - (recorded.sub.prompt_cache_hit_tokens || 0)),
+      prompt_cache_miss_tokens: Math.max(0, (total?.prompt_cache_miss_tokens || 0) - (recorded.sub.prompt_cache_miss_tokens || 0)),
+      calls: Math.max(0, (total?.calls || 0) - (recorded.sub.calls || 0)),
+    },
+  };
+}
+
 /** @param {{ host?: string, port?: number, authToken?: string|null, onBusy?: (busy: boolean) => void, [key: string]: any }} [opts] */
 export async function runWebServer({ host = '127.0.0.1', port = 3820, authToken, onBusy } = {}) {
   // v0.6.2：常驻服务**不能**因日志管道断开而自杀——重新安装为「静默吞掉 EPIPE」策略。
   // CLI 入口默认是 exitOnEpipe:true（那里对方关了管道就该停），走到服务模式必须改回来。
   installPipeGuards({ exitOnEpipe: false });
+  // v0.16.0（审计 S-2 / X-2）：长驻 Web 服务的全局 unhandledRejection 护栏——记录 + 计数 + 限频告警，
+  // 不退出。只接管 unhandledRejection；uncaughtException 保持 Node 默认（同步崩溃仍退出）。
+  // 入口结构断言见 test/process-guards.js（防止后续重构把护栏静默删掉）。
+  installProcessGuards({ label: 'web' });
   const home = ensureHome();
   const cfg = loadConfig();
   if (!cfg) {
@@ -1240,16 +1285,17 @@ export async function runWebServer({ host = '127.0.0.1', port = 3820, authToken,
     if (!ensureLive()) return;
     // v0.4.4：长任务费用逐轮入账——记录已按轮入账的累计 usage，最终补记最后一轮 + 兜底总结的剩余。
     // v0.4.5：onUsage 收 (modelName, delta)——主/子代理各自按实际模型归属（子代理经 spawnTask 透传，费用不漏计）。
-    const recorded = { prompt_tokens: 0, completion_tokens: 0, prompt_cache_hit_tokens: 0, prompt_cache_miss_tokens: 0 };
+    const recorded = makeRecordedUsage(); // v0.16.0 U-CACHE：另带子代理子账（onUsage 第三参），最终补记算子代理剩余量
     // v0.7.0 §1.4：聊天收尾的用量落盘改**异步**。onUsage 由 agent 在流式循环里同步调用（不能 await），
     // 因此用一条串行链保证"落盘顺序 = 调用顺序"，同时不阻塞事件循环——同步锁争用会冻结所有会话的 SSE。
     let usageWriteChain = /** @type {Promise<any>} */ (Promise.resolve());
-    const onUsage = (/** @type {string} */ modelName, /** @type {any} */ delta) => {
+    const onUsage = (/** @type {string} */ modelName, /** @type {any} */ delta, /** @type {any} */ subDelta) => {
       recorded.prompt_tokens += delta?.prompt_tokens || 0;
       recorded.completion_tokens += delta?.completion_tokens || 0;
       recorded.prompt_cache_hit_tokens += delta?.prompt_cache_hit_tokens || 0;
       recorded.prompt_cache_miss_tokens += delta?.prompt_cache_miss_tokens || 0;
-      usageWriteChain = usageWriteChain.then(() => recordUsageAsync(modelName, delta, null)).catch(() => {});
+      const subPerf = recordSubDelta(recorded, subDelta); // v0.16.0 U-CACHE：第三参=本轮子代理增量，随该轮以 perf.subagentUsage 落账
+      usageWriteChain = usageWriteChain.then(() => recordUsageAsync(modelName, delta, /** @type {any} */ (subPerf))).catch(() => {});
     };
     const agent = createAgent({
       provider: providerNow,
@@ -1301,7 +1347,7 @@ export async function runWebServer({ host = '127.0.0.1', port = 3820, authToken,
         prompt_cache_miss_tokens: Math.max(0, (r.usage?.prompt_cache_miss_tokens || 0) - recorded.prompt_cache_miss_tokens),
       };
       await usageWriteChain; // 先让逐轮入账落完，顺序不颠倒
-      await recordUsageAsync(r.perf?.usedModel || runModel, remaining, /** @type {any} */ (r.perf));
+      await recordUsageAsync(r.perf?.usedModel || runModel, remaining, /** @type {any} */ (finalUsagePerf(r.perf, recorded))); // v0.16.0 U-CACHE：最终记录用剩余子账覆盖，逐轮已入账不重复计
       // v0.3.0 P0-3：轮末提取项目记忆（有工具工作才提，fire-and-forget）。写文件供「未来会话」用，
       // 当前会话用快照（上文已注入），故不会中途改系统提示、不破坏前缀缓存。
       if (io.stats().toolCount > 0) {
