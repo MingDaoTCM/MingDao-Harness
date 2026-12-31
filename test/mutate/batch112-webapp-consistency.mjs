@@ -92,7 +92,7 @@ M.mutate({
 // ---------------------------------------------------------------------------
 M.mutate({
   name: '⑧ 投影退回 String(array)（[object Object] 原缺陷）',
-  file: 'src/web/app-projection.js',
+  file: 'src/content-projection.js',
   from: '  let blocks;\n  if (Array.isArray(content)) blocks = content;\n  else if (typeof content === \'object\') blocks = [content];',
   to: '  if (Array.isArray(content)) { out.text = String(content); return out; }\n  let blocks;\n  if (typeof content === \'object\') blocks = [content];',
   expect: ['text 块按出现顺序拼接'],
@@ -110,7 +110,7 @@ M.mutate({
 
 M.mutate({
   name: '⑩ citation 块不再进参考列表',
-  file: 'src/web/app-projection.js',
+  file: 'src/content-projection.js',
   from: "      if (Array.isArray(block.citations)) for (const c of block.citations) addCitation(c);\n      else addCitation(block);\n      continue;",
   to: "      if (Array.isArray(block.citations)) for (const c of block.citations) addCitation(c);\n      continue; // 变异：不收集 citation 块",
   expect: ['citation 进参考列表'],
@@ -119,7 +119,7 @@ M.mutate({
 
 M.mutate({
   name: '⑪ server_tool_use 搜索分支失效 → 搜索 queries 丢失',
-  file: 'src/web/app-projection.js',
+  file: 'src/content-projection.js',
   from: "      if (action === 'search' || name === 'deepseek_web_search') {",
   to: '      if (false) {',
   expect: ['搜索 queries 保留'],
@@ -128,7 +128,7 @@ M.mutate({
 
 M.mutate({
   name: '⑫ 投影改写传入的 rawBlocks（清空 thinking 原文 → 回放真源被破坏）',
-  file: 'src/web/app-projection.js',
+  file: 'src/content-projection.js',
   from: '      if (t) out.thinking.push(t);',
   to: "      if (t) { out.thinking.push(t); block.thinking = ''; } // 变异：改写原始块",
   // 先失败的是「历史渲染含折叠思考」（thinking 已被清空）——保留 key 关键词，确保命中的是改坏的那条。

@@ -165,7 +165,8 @@ const CASES = [
   },
   {
     name: "⑲ 未知块标签退回「无法显示的历史协议块」",
-    file: "src/web/app-projection.js",
+    // v0.16.0（A-2）：实现迁到 src/content-projection.js（web/app-projection.js 仅 re-export）。
+    file: "src/content-projection.js",
     from: "      label: `暂不支持的协议块（${(type || '未知类型').slice(0, 60)}）——已略过；不影响正文与其他内容。`,",
     to: "      label: `无法显示的历史协议块（${(type || '未知类型').slice(0, 60)}）——已略过；不影响正文与其他内容。`,",
     expect: ["未知块降级为「暂不支持的协议块」并点名类型"],

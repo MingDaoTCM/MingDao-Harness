@@ -26,7 +26,7 @@ const CROSS = () => M.suite('test/cross-mode-projection.js');
 const SANDBOX = () => M.suite('test/sandbox-secrets.js');
 const HEADERS = () => M.suite('test/web-security-headers.js');
 const SERVER = 'src/web/server.js';
-const PROJ = 'src/web/app-projection.js';
+const PROJ = 'src/content-projection.js'; // v0.16.0（A-2）：投影实现迁到内核 src/content-projection.js（web 侧仅 re-export）
 const BASH = 'src/tools/bash.js';
 const CONST = 'src/web/constants.js';
 const API = 'src/web/routes/api.js';
