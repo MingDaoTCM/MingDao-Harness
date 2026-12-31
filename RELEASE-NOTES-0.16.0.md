@@ -86,7 +86,7 @@
 
 ## 4. 未做/未验证（汇总）
 
-见 §1「未做（如实）」；另外本轮把 `packs/tcm-intake` 从内置 `packs/` 移到 `examples/packs/`（opt-in）并同步 `sync-versions.mjs`/`pack-window.js`/`pack-permissions`/PACK-API/CHANGELOG-PACK，原因是默认挂载会向所有会话注入 TCM 提示/约束/5 工具并把全量工具数推高、挤爆紧预算用例；同时发现并修复 A-2 浏览器兼容的一处真实缺口：`viewmodel.js` re-export `../agent-policy.js` 后浏览器请求 `/agent-policy.js` 曾 401 → 整个前端不初始化（由视觉门禁「点击 #cfgBtn 设置面板未打开」暴露；已加入同源伺服白名单 + `test/layering-guard.js` 守卫）。
+见 §1「未做（如实）」；`scripts/coverage-baseline.json` 元数据未刷新到 0.16.0（沿用 v0.14.2 实测；floor 74.8%/52.5%/81.8% 未抬升，CI 本轮实测覆盖率见 §3）。另外本轮把 `packs/tcm-intake` 从内置 `packs/` 移到 `examples/packs/`（opt-in）并同步 `sync-versions.mjs`/`pack-window.js`/`pack-permissions`/PACK-API/CHANGELOG-PACK，原因是默认挂载会向所有会话注入 TCM 提示/约束/5 工具并把全量工具数推高、挤爆紧预算用例；同时发现并修复 A-2 浏览器兼容的一处真实缺口：`viewmodel.js` re-export `../agent-policy.js` 后浏览器请求 `/agent-policy.js` 曾 401 → 整个前端不初始化（由视觉门禁「点击 #cfgBtn 设置面板未打开」暴露；已加入同源伺服白名单 + `test/layering-guard.js` 守卫）。
 
 ---
 
