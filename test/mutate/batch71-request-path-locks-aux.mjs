@@ -75,7 +75,8 @@ M.mutate({
 M.mutate({
   name: '⑧ 聊天收尾退回同步 recordUsage（web/server.js）',
   file: 'src/web/server.js',
-  from: '      usageWriteChain = usageWriteChain.then(() => recordUsageAsync(modelName, delta, null)).catch(() => {});',
+  // v0.16.0（U-CACHE）：onUsage 第三参（子代理子账增量）随该轮以 perf.subagentUsage 落账，锚点同步新文本。
+  from: '      usageWriteChain = usageWriteChain.then(() => recordUsageAsync(modelName, delta, /** @type {any} */ (subPerf))).catch(() => {});',
   to: '      recordUsage(modelName, delta, null);',
   expect: ['web/server.js 不得再调用同步 recordUsage('],
   run: RUN,

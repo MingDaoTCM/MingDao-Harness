@@ -69,8 +69,12 @@ M.mutate({
 M.mutate({
   name: '⑦ 内核 ctx 也一起冻结（两个对象混为一谈，"内核那一份保持可写"的设计被破坏）',
   file: 'src/agent.js',
-  from: '    const ctx = makeCtx();\n    const toolCtx = makeToolCtx(ctx);',
-  to: '    const ctx = Object.freeze(makeCtx());\n    const toolCtx = makeToolCtx(ctx);',
+  // v0.16.0（T-0）：agent.js 在 makeCtx() 后新增 `ctx.getSignal = () => currentAc?.signal ?? null`
+  // （实时 signal getter 的来源）——原锚点两行之间不再相邻。重锚为「在交给 makeToolCtx 之前把内核 ctx 冻上」，
+  // 保持同一变异意图（内核那一份被冻结）；先冻再赋 getSignal 会因 ESM 严格模式直接搬走判据，故冻结放在
+  // makeToolCtx 调用处。
+  from: '    const toolCtx = makeToolCtx(ctx);',
+  to: '    const toolCtx = makeToolCtx(Object.freeze(ctx));',
   expect: ['内核 ctx 不得被冻结'],
   run: SUITE,
 });
