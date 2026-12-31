@@ -26,7 +26,7 @@ const CROSS = () => M.suite('test/cross-mode-projection.js');
 const SANDBOX = () => M.suite('test/sandbox-secrets.js');
 const HEADERS = () => M.suite('test/web-security-headers.js');
 const SERVER = 'src/web/server.js';
-const PROJ = 'src/content-projection.js'; // v0.16.0（A-2）：投影实现迁到内核 src/content-projection.js（web 侧仅 re-export）
+const PROJ = 'src/web/app-projection.js'; // ②–⑥ 锚在 contentForAgent/projectHistoryForAgent（仍在 web/app-projection.js；A-2 只迁走 projectAppContent/appContentToText）
 const BASH = 'src/tools/bash.js';
 const CONST = 'src/web/constants.js';
 const API = 'src/web/routes/api.js';
@@ -130,7 +130,7 @@ M.mutate({
   for (const p of sandboxMaskPaths({ home: opts?.home, mdhHome: opts?.mdhHome, exists: opts?.exists, mdhFilesOnly: cwdInsideMdh })) {
     if (isDirectory(p)) args.push('--tmpfs', p);
     else args.push('--ro-bind', '/dev/null', p);
-  }`
+  }`,
   to: `  // 变异：遮蔽排在 cwd bind 之前——\`--bind $HOME $HOME\` 会把遮蔽盖回去
   for (const p of sandboxMaskPaths({ home: opts?.home, mdhHome: opts?.mdhHome, exists: opts?.exists, mdhFilesOnly: false })) {
     if (isDirectory(p)) args.push('--tmpfs', p);
