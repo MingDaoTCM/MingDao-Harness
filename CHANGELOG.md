@@ -11,6 +11,19 @@
 > tarball 与 tag 树的 sha256，已写入 RELEASE-CHECKLIST），并在下一个版本重新发布修正后的包。
 > 桌面版 / GitHub Release / feed / 镜像的 0.9.0 **没有**此问题。**已在 v0.9.1 修正 npm 包。**
 
+## v0.16.0（2026-12-31）— 审计止血与地基收口 + 垂域 Pack 受约束第一刀 + 小团队编排 + 缓存分口径/子代理共享前缀 + 图片 hasFiles 修复/Web 文档输入
+
+> **minor**。详见 `RELEASE-NOTES-0.16.0.md`。
+>
+> - **用户点名（缓存）**：子代理复用主代理同一 system prompt（职责/只读限制作为 `<subagent_delegation>` 追加 user 消息），同模型首请求命中前缀；子代理 usage 仍并入总账，同时记独立子账；命中率按「含子代理总/主代理/子代理」分口径（WebUI 徽标+仪表盘、`/cost`、月度报告、REPL）；旧记录向后兼容（`mainRate===rate`、`subRate===null`）。
+> - **用户点名（图片/应用）**：根因 `src/web/app-mode-run.js` 调 `streamAppChat` 未传 `hasFiles` → 缺 `anthropic-beta: files-api-2025-04-14`；修复并真机实测（`docs/LIVE-ACCEPTANCE-0.16.0.md`：带头识别出图中文字 `MDH-0.16`；不带头上游报 `Missing or invalid anthropic-beta header`）。新增 Web 应用模式 PDF/Word/PPT 文档输入（`rich_layout_recognition`，单文档 ≤20MB/合计 ≤36MB）、普通模式 vision 指引（真实可用模型列表）、能力矩阵同步（Files WebUI ✓；ASR/TTS 仍 CLI-only 如实标注）。
+> - **审计高优先**：O-0 worker stalled/blocked→failed + 依赖判定 `!stalled`（`workerOutcome`/`dependencySucceeded`）；T-0 AbortSignal 贯穿工具层（工具 ctx 实时只读 `signal` getter；bash 进程组/ MCP `notifications/cancelled` / fetch/safe-fetch/fs/git 中止）；S-1 桌面 js-yaml override → 4.3.3（`dependency-audit` 退出 0、根/desktop audit 0）。
+> - **审计中低**：S-2/X-2 长驻进程 `unhandledRejection` 护栏（Web/桌面/调度守护，记录+计数+限频+不退出）；SE-1 schedule/worker 子进程 env 白名单（`proc.js#buildChildEnv` 单源；env-only Key 不再被后台继承）；X-3 hooks 仅严格 `approve` 放行；O-4 恢复改「锁外规划+锁内重读+指纹校验」；A-2 分层倒置（`agent-policy.js`/`constants.js`/`content-projection.js` + 保留 re-export + 结构守卫；并补 `/agent-policy.js` 同源伺服避免浏览器模块链 401）；S-6 SECURITY/CHANGELOG 文档守卫（`doc-lint-security.mjs`）；S-7 bwrap cwd realpath；X-4 技能描述围栏；X-5 压缩摘要结构化定位 + 旧格式兼容。
+> - **路线图阶段 1 第一刀**：Pack 受控能力面（`readJson`/`writeJsonAtomic`/`fetch`/`env`/`audit`/`storage`）按 `manifest.permissions` 强制（fs realpath 前缀边界 / net 精确与 `*.` 通配 / env 键白名单，fail-closed，拒绝告警+审计）；`pack verify --isolation`（纯静态）/`--runtime`（先报告再执行）；`examples/packs/tcm-intake` opt-in 参考 Pack（5 工具/5 约束/9 评测样例）；受控 API 强制 ≠ 进程沙箱（同进程直接 `node:fs`/`fetch`/`process.env` 仍未拦截，遗留）。`team` 工具：2–5 角色并行 fan-out/fan-in（部分失败/截断显式标注）——最小可用，无 DAG/跨轮记忆。
+> - **结构**：按实测下调 `createAgent 1586→1562`、`runTurnInner 1347→1333`、`runWebServer 986→985`、`handleChat 673→670`、`runRepl 687→683`（抽 `makeTurnPerf`/`createKernelCtxFactory`/`costBoxLines`）。
+> - 门禁：run-all **133/133**、smoke exit 0、视觉 **108/108**、变异 **1670 → 1857 条 / 129 → 136 批**（+7 批 187 条；重锚 batch24/71/113/143）、真机 live 图片链路通过；CI 见 `RELEASE-NOTES-0.16.0.md`。
+> - **发布方式偏离（RELEASE-POLICY §2，按 §7 记录）**：v0.16.0（minor）未走 RC soak 直接发布正式版（同 v0.14.0/v0.15.0；RC 工具链仍未落，S-5 继续列 v0.17.0 前置）。
+
 ## v0.15.0（2026-12-30）— v0.14.2 审计修复（R-01..R-09 / RR-2..RR-6）+ 输入框 UI 去重 + M-08 结构拆分（agent.js）+ Playwright e2e + live 契约扩展 + 修复「关于」版本
 
 > **minor**。详见 `RELEASE-NOTES-0.15.0.md`。
